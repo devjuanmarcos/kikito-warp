@@ -1506,8 +1506,16 @@ impl TerminalModel {
     /// Reacts to the PTY going away. For a shared ambient agent session with shell respawn
     /// enabled, a shell process exit is only announced via [`Event::ShellExitObserved`] so the
     /// owning surface can decide between recovering the shell and calling
-    /// [`Self::finalize_exit`]; every other terminal and reason finalizes immediately.
+    /// [`Self::finalize_exit`]. A recoverable connection loss preserves the visible terminal state.
     pub fn exit(&mut self, reason: ExitReason) {
+        if matches!(reason, ExitReason::RecoveryConnectionLost) {
+            if !self.handled_exit {
+                self.handled_exit = true;
+                self.shell_process_info = None;
+                self.event_proxy.send_app_event(Event::Exit { reason });
+            }
+            return;
+        }
         let ExitReason::ShellProcessExited { status } = reason else {
             self.finalize_exit(reason);
             return;

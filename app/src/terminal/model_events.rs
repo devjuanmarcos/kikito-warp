@@ -205,6 +205,7 @@ impl ModelEventDispatcher {
                 ModelEvent::CompletionsFinished(res, replacement_span)
             }
             Event::MouseCursorDirty => ModelEvent::MouseCursorDirty,
+            Event::RecoveryOutputLost(bytes) => ModelEvent::RecoveryOutputLost(bytes),
             Event::Title(title) => ModelEvent::Title(title),
             Event::VisibleBootstrapBlock => ModelEvent::VisibleBootstrapBlock,
             Event::BlockCompleted(block_completed_event) => {
@@ -380,6 +381,7 @@ enum PromptKind {
 /// PTY output.
 pub enum ModelEvent {
     MouseCursorDirty,
+    RecoveryOutputLost(u64),
     Title(String),
     VisibleBootstrapBlock,
     /// Performs the minimal work necessary to show that a block has completed.

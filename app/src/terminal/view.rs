@@ -12504,6 +12504,13 @@ impl TerminalView {
             }
             ModelEvent::CursorBlinkingChange(_) => {}
             ModelEvent::MouseCursorDirty => {}
+            ModelEvent::RecoveryOutputLost(_) => {
+                self.show_persistent_toast(
+                    "A sessão foi reconectada, mas parte da saída anterior não pôde ser recuperada.".to_owned(),
+                    ToastFlavor::Default,
+                    ctx,
+                );
+            }
             ModelEvent::Bell => {
                 if *TerminalSettings::as_ref(ctx).use_audible_bell
                     && let Err(e) = AudibleBell::as_ref(ctx).ring()
@@ -12528,6 +12535,19 @@ impl TerminalView {
                 }
             }
             ModelEvent::Exit { reason } => {
+                if matches!(reason, ExitReason::RecoveryConnectionLost) {
+                    self.show_persistent_toast(
+                        "A conexão com o terminal foi interrompida. A sessão pode continuar ativa; reinicie o Kikito para tentar reconectar.".to_owned(),
+                        ToastFlavor::Default,
+                        ctx,
+                    );
+                    self.input.update(ctx, |input, ctx| {
+                        input.editor().update(ctx, |editor, ctx| {
+                            editor.set_interaction_state(crate::editor::InteractionState::Disabled, ctx);
+                        });
+                    });
+                    return;
+                }
                 if !self.manual_pty_shutdown_requested
                     && let Some((conversation_id, command)) =
                         self.maybe_send_agent_exited_shell_telemetry(ctx)

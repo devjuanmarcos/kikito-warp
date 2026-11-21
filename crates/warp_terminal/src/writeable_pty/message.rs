@@ -18,6 +18,14 @@ pub enum Message {
     #[cfg_attr(not(windows), allow(dead_code))]
     ChildExited,
 
+    /// Indicates that a recoverable terminal connection was lost.
+    #[cfg(windows)]
+    PtyDisconnected,
+
+    /// Output was discarded while a recoverable terminal was disconnected.
+    #[cfg(windows)]
+    RecoveryOutputLost(u64),
+
     /// Instruction to resize the PTY.
     Resize(SizeInfo),
 }

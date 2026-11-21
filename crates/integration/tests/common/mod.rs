@@ -21,7 +21,7 @@ pub fn run_integration_test(name: &str) -> Result<(), String> {
             // Propagate the PATH to the integration test
             // process, otherwise the shell it spawns might not
             // be able to find the binaries it needs to execute.
-            k == "PATH"
+            k.eq_ignore_ascii_case("PATH")
                 // Propagate any Rust-related variables.
                 || k.starts_with("RUST_")
                 // Propagate any Warp-specific variables.
@@ -39,9 +39,13 @@ pub fn run_integration_test(name: &str) -> Result<(), String> {
                 || k == "XDG_RUNTIME_DIR"
                 // Propagate XAUTHORITY so we can run headless tests using xvfb.
                 || k == "XAUTHORITY"
+                || (cfg!(windows) && ["SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"]
+                    .iter().any(|key| k.eq_ignore_ascii_case(key)))
         });
-        keep_going = match Command::new(env!("CARGO_BIN_EXE_integration"))
-            .arg(name)
+        let mut command = Command::new(env!("CARGO_BIN_EXE_integration"));
+        #[cfg(windows)]
+        command.creation_flags(0);
+        keep_going = match command.arg(name)
             .env_clear()
             .envs(inherited_envs)
             .env("WARP_INTEGRATION", "1")

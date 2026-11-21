@@ -30,6 +30,7 @@ use crate::terminal::shell::ShellType;
 pub enum Event {
     CompletionsFinished(Vec<ShellCompletion>, Option<warp_completer::meta::Span>),
     MouseCursorDirty,
+    RecoveryOutputLost(u64),
     Title(String),
     VisibleBootstrapBlock,
     /// Performs the minimal work necessary to show that a block has completed.
@@ -160,6 +161,7 @@ impl From<warp_terminal::event::Event> for Event {
     fn from(event: warp_terminal::event::Event) -> Self {
         match event {
             warp_terminal::event::Event::MouseCursorDirty => Self::MouseCursorDirty,
+            warp_terminal::event::Event::RecoveryOutputLost(bytes) => Self::RecoveryOutputLost(bytes),
             warp_terminal::event::Event::ClipboardStore(clipboard, text) => {
                 Self::ClipboardStore(clipboard, text)
             }
@@ -419,6 +421,7 @@ impl Debug for Event {
         match self {
             Event::CompletionsFinished(..) => write!(f, "CompletionsFinished"),
             Event::MouseCursorDirty => write!(f, "MouseCursorDirty"),
+            Event::RecoveryOutputLost(bytes) => write!(f, "RecoveryOutputLost({bytes})"),
             Event::BlockCompleted(_) => write!(f, "BlockCompleted"),
             Event::AfterBlockCompleted(_) => write!(f, "AfterBlockCompleted"),
             Event::BlockMetadataReceived(event) => write!(

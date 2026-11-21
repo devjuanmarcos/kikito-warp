@@ -175,6 +175,12 @@ impl TestSetupUtils {
     fn create_temp_dir_for_test(&self) {
         let test_dir = self.root_dir.as_path();
 
+        #[cfg(windows)]
+        if std::env::var_os("KIKITO_INTEGRATION_REUSE_PROFILE").is_some() {
+            assert!(test_dir.is_dir(), "existing isolated test directory is required");
+            return;
+        }
+
         // Remove anything we failed to remove from previous runs of the test.
         match fs::remove_dir_all(test_dir) {
             Ok(_) => (),
@@ -218,6 +224,29 @@ impl TestSetupUtils {
                 .canonicalize()
                 .unwrap_or_else(|_| self.test_dir());
             self.set_env("HOME", Some(canonical_test_dir));
+        }
+        #[cfg(all(windows, not(debug_assertions)))]
+        panic!("Windows integration tests require data-profile isolation");
+        #[cfg(all(windows, debug_assertions))]
+        {
+            let test_dir = self.test_dir().canonicalize().unwrap_or_else(|_| self.test_dir());
+            fs::create_dir_all(test_dir.join("AppData/Local"))
+                .expect("failed to create isolated local application data directory");
+            fs::create_dir_all(test_dir.join("AppData/Roaming"))
+                .expect("failed to create isolated roaming application data directory");
+            let profile = match std::env::var("KIKITO_INTEGRATION_REUSE_PROFILE") {
+                Ok(profile) => {
+                    let suffix = profile.strip_prefix("integration-test-")
+                        .expect("reused profile must be an integration test profile");
+                    assert!(suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()));
+                    profile
+                }
+                Err(std::env::VarError::NotPresent) => format!("integration-test-{:016x}", rand::random::<u64>()),
+                Err(error) => panic!("invalid integration test profile: {error}"),
+            };
+            self.set_env("WARP_DATA_PROFILE", Some(profile));
+            self.set_env("HOME", Some(test_dir.clone()));
+            self.set_env("USERPROFILE", Some(test_dir));
         }
     }
 

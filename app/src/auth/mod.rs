@@ -281,7 +281,7 @@ pub fn log_out(app: &mut AppContext) {
 
     // As part of Logout v0, we remove sqlite3 so sessions and cloud objects don't persist between accounts.
     // TODO: Implement per-user scoping of sqlite3.
-    persistence::remove(&global_resource_handles.model_event_sender);
+    persistence::remove(&global_resource_handles.model_event_sender, &global_resource_handles.snapshot_sender);
 
     AuthManager::handle(app).update(app, |auth_manager, ctx| {
         auth_manager.log_out(ctx);

@@ -89,10 +89,15 @@ impl ChannelEventListener {
         // active receivers. This avoids an unnecessary allocation of the bytes vector.
         // Note that we don't simply close the sending side since receivers
         // might come alive at some point in the future.
-        if self.pty_reads_tx.receiver_count() > 0
-            && let Err(e) = self.pty_reads_tx.try_broadcast(Arc::new(bytes.to_vec()))
-        {
-            log::warn!("Failed to send pty read event: {e:?}");
+        if self.pty_reads_tx.receiver_count() > 0 {
+            let mut copy = Vec::new();
+            if copy.try_reserve_exact(bytes.len()).is_err() {
+                return;
+            }
+            copy.extend_from_slice(bytes);
+            if let Err(e) = self.pty_reads_tx.try_broadcast(Arc::new(copy)) {
+                log::warn!("Failed to send pty read event: {e:?}");
+            }
         }
     }
 }

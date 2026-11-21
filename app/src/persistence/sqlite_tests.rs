@@ -14,7 +14,7 @@ use warp_graphql::scalars::time::ServerTimestamp;
 use super::{
     app_database_file_path, database_file_path_for_current_scope, database_file_path_for_scope,
     decode_path, deduplicate_events, encode_path, get_all_codebase_index_metadata,
-    read_sqlite_data, save_app_state, save_codebase_index_metadata, schema, setup_database,
+    read_sqlite_data, reconnect_writer, save_app_state, save_codebase_index_metadata, schema, setup_database,
     start_writer,
 };
 use crate::app_state::{
@@ -340,7 +340,7 @@ fn test_deduplicate_snapshots() {
         },
     ];
 
-    let filtered_events = deduplicate_events(original_events);
+    let filtered_events = deduplicate_events(original_events.into_iter().collect());
     assert_eq!(filtered_events.len(), 5);
 
     assert!(matches!(
@@ -369,7 +369,7 @@ fn test_deduplicate_no_snapshots() {
         block: Default::default(),
         is_local: true,
     })];
-    let filtered_events = deduplicate_events(original_events);
+    let filtered_events = deduplicate_events(original_events.into_iter().collect());
     assert_eq!(filtered_events.len(), 1);
     assert!(matches!(&filtered_events[0], &ModelEvent::SaveBlock(_)));
 }
@@ -455,6 +455,302 @@ fn test_sqlite_round_trips_vertical_tabs_panel_open() {
             .collect::<Vec<_>>(),
         vec![false, true]
     );
+}
+
+#[test]
+fn sqlite_full_preserves_previously_saved_app_state() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let database_path = tempdir.path().join("warp.sqlite");
+    let mut conn = setup_database(&database_path).expect("database should initialize");
+    let mut app_state = AppState {
+        windows: vec![test_terminal_window_snapshot(false)],
+        active_window_index: Some(0),
+        block_lists: Default::default(),
+        running_mcp_servers: Default::default(),
+    };
+    app_state.windows[0].tabs[0].custom_title = Some("Original".to_owned());
+    save_app_state(&mut conn, &app_state).expect("initial app state should save");
+    conn.batch_execute("CREATE TABLE disk_full_probe (data BLOB);")
+        .expect("probe table should be created");
+    conn.batch_execute("PRAGMA max_page_count = 1;")
+        .expect("database size should be limited");
+    let probe_error = conn
+        .batch_execute("INSERT INTO disk_full_probe VALUES (zeroblob(4194304));")
+        .expect_err("database should reject growth beyond its limit");
+    assert!(probe_error.to_string().to_lowercase().contains("full"));
+
+    app_state.windows[0].tabs[0].custom_title = Some("x".repeat(4 * 1024 * 1024));
+    let error = save_app_state(&mut conn, &app_state).expect_err("database should be full");
+    eprintln!("SQLite write failure: {error:#}");
+
+    let restored = read_sqlite_data(&mut conn, None, PersistedDataScope::Full)
+        .expect("previous state should remain readable")
+        .app_state
+        .expect("previous state should remain present");
+    assert_eq!(restored.windows.len(), 1);
+    assert_eq!(restored.windows[0].tabs.len(), 1);
+    assert_eq!(restored.windows[0].tabs[0].custom_title.as_deref(), Some("Original"));
+    conn.batch_execute("PRAGMA max_page_count = 1073741823;")
+        .expect("database limit should be raised");
+    reconnect_writer(&mut conn, &database_path).expect("writer connection should reopen");
+    app_state.windows[0].tabs[0].custom_title = Some("Recovered".to_owned());
+    save_app_state(&mut conn, &app_state).expect("writes should recover when space is available");
+}
+
+#[test]
+fn writer_retries_snapshot_after_database_full() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let database_path = tempdir.path().join("warp.sqlite");
+    let mut conn = setup_database(&database_path).expect("database should initialize");
+    let mut app_state = AppState {
+        windows: vec![test_terminal_window_snapshot(false)],
+        active_window_index: Some(0),
+        block_lists: Default::default(),
+        running_mcp_servers: Default::default(),
+    };
+    save_app_state(&mut conn, &app_state).expect("initial app state should save");
+    conn.batch_execute("PRAGMA max_page_count = 1;")
+        .expect("database size should be limited");
+    let title = "x".repeat(1024 * 1024);
+    app_state.windows[0].tabs[0].custom_title = Some(title.clone());
+    let writer = start_writer(conn, database_path.clone()).expect("writer should start");
+    writer.snapshot_sender.submit(app_state).expect("snapshot should be queued");
+
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let producer_stop = stop.clone();
+    let producer_sender = writer.sender.clone();
+    let producer = std::thread::spawn(move || {
+        while !producer_stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = producer_sender.try_send(ModelEvent::SnapshotWake);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+
+    let deadline = instant::Instant::now() + std::time::Duration::from_secs(25);
+    let mut reader = super::establish_ro_connection(database_path.to_str().unwrap())
+        .expect("reader should open");
+    let saved = loop {
+        let restored = read_sqlite_data(&mut reader, None, PersistedDataScope::Full)
+            .expect("database should remain readable")
+            .app_state
+            .expect("app state should remain present");
+        if restored.windows[0].tabs[0].custom_title.as_deref() == Some(title.as_str()) {
+            break true;
+        }
+        if instant::Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    producer.join().expect("producer should stop");
+    writer.sender.send(ModelEvent::Terminate).expect("writer should stop");
+    writer.handle.join().expect("writer should terminate");
+    assert!(saved, "writer did not retry the snapshot under continuous traffic");
+}
+
+#[test]
+fn writer_reopens_database_with_special_characters_in_path() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let directory = tempdir.path().join("workspace #100%");
+    std::fs::create_dir(&directory).expect("database directory should be created");
+    let database_path = directory.join("warp.sqlite");
+    let mut conn = setup_database(&database_path).expect("database should initialize");
+    reconnect_writer(&mut conn, &database_path).expect("writer should reopen the database");
+    read_sqlite_data(&mut conn, None, PersistedDataScope::Full)
+        .expect("reopened database should be readable");
+}
+
+#[test]
+fn local_workspace_operation_is_rejected_when_writer_queue_is_full() {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    sender.send(ModelEvent::Terminate).expect("queue should fill");
+    let (result_sender, result_receiver) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = crate::persistence::apply_local_workspace_operation(
+            &sender,
+            crate::persistence::LocalWorkspaceOperation::Select {
+                organization_id: None,
+                project_id: None,
+            },
+        );
+        let _ = result_sender.send(result);
+    });
+    let result = result_receiver.recv_timeout(std::time::Duration::from_secs(2));
+    assert!(matches!(receiver.try_recv(), Ok(ModelEvent::Terminate)));
+    drop(receiver);
+    worker.join().expect("submission thread should stop");
+    assert!(result.expect("submission should not wait for the writer").is_err());
+}
+
+#[test]
+fn snapshot_submission_keeps_latest_state_when_writer_queue_is_full() {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    sender.send(ModelEvent::Terminate).expect("queue should fill");
+    let pending = Arc::new(std::sync::Mutex::new(crate::persistence::SnapshotState {
+        pending: None,
+        accepting: true,
+        generation: 0,
+    }));
+    let snapshots = crate::persistence::SnapshotSender::new(sender, pending.clone());
+    let mut app_state = AppState {
+        windows: vec![test_terminal_window_snapshot(false)],
+        active_window_index: Some(0),
+        block_lists: Default::default(),
+        running_mcp_servers: Default::default(),
+    };
+    app_state.windows[0].tabs[0].custom_title = Some("first".to_owned());
+    snapshots.submit(app_state.clone()).expect("first snapshot should be retained");
+    app_state.windows[0].tabs[0].custom_title = Some("latest".to_owned());
+    snapshots.submit(app_state).expect("latest snapshot should replace the first");
+    let saved = pending.lock().unwrap().pending.take().expect("latest snapshot should remain pending");
+    assert_eq!(saved.windows[0].tabs[0].custom_title.as_deref(), Some("latest"));
+    assert!(matches!(receiver.try_recv(), Ok(ModelEvent::Terminate)));
+}
+
+#[test]
+fn snapshot_submission_discards_old_state_across_pause_and_resume() {
+    let (sender, _receiver) = std::sync::mpsc::sync_channel(1);
+    let state = Arc::new(std::sync::Mutex::new(crate::persistence::SnapshotState {
+        pending: None,
+        accepting: true,
+        generation: 0,
+    }));
+    let snapshots = crate::persistence::SnapshotSender::new(sender, state.clone());
+    let mut app_state = AppState {
+        windows: vec![test_terminal_window_snapshot(false)],
+        active_window_index: Some(0),
+        block_lists: Default::default(),
+        running_mcp_servers: Default::default(),
+    };
+    app_state.windows[0].tabs[0].custom_title = Some("old account".to_owned());
+    snapshots.submit(app_state.clone()).expect("old state should submit");
+    snapshots.pause();
+    snapshots.submit(app_state.clone()).expect("paused submissions should be ignored");
+    assert!(state.lock().unwrap().pending.is_none());
+    assert_eq!(snapshots.resume(), 1);
+    app_state.windows[0].tabs[0].custom_title = Some("new account".to_owned());
+    snapshots.submit(app_state).expect("new state should submit");
+    let saved = state.lock().unwrap().pending.take().expect("new state should be pending");
+    assert_eq!(saved.windows[0].tabs[0].custom_title.as_deref(), Some("new account"));
+}
+
+#[test]
+fn writer_saves_submitted_snapshot_before_termination() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let database_path = tempdir.path().join("warp.sqlite");
+    let conn = setup_database(&database_path).expect("database should initialize");
+    let writer = start_writer(conn, database_path.clone()).expect("writer should start");
+    let mut app_state = AppState {
+        windows: vec![test_terminal_window_snapshot(false)],
+        active_window_index: Some(0),
+        block_lists: Default::default(),
+        running_mcp_servers: Default::default(),
+    };
+    app_state.windows[0].tabs[0].custom_title = Some("last state".to_owned());
+    writer.snapshot_sender.submit(app_state).expect("snapshot should be submitted");
+    writer.sender.send(ModelEvent::Terminate).expect("writer should stop");
+    writer.handle.join().expect("writer should terminate");
+    let mut conn = setup_database(&database_path).expect("database should reopen");
+    let restored = read_sqlite_data(&mut conn, None, PersistedDataScope::Full)
+        .expect("state should load")
+        .app_state
+        .expect("state should be present");
+    assert_eq!(restored.windows[0].tabs[0].custom_title.as_deref(), Some("last state"));
+}
+
+#[test]
+fn full_writer_queue_eventually_saves_latest_submitted_snapshot() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let database_path = tempdir.path().join("warp.sqlite");
+    let conn = setup_database(&database_path).expect("database should initialize");
+    let writer = start_writer(conn, database_path.clone()).expect("writer should start");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    writer.sender.send(ModelEvent::SnapshotTestBarrier { entered: entered_tx, release: std::sync::Mutex::new(release_rx) })
+        .expect("barrier should queue");
+    entered_rx.recv_timeout(std::time::Duration::from_secs(5)).expect("writer should block");
+    for _ in 0..super::CHANNEL_SIZE {
+        writer.sender.try_send(ModelEvent::SnapshotWake).expect("queue should fill");
+    }
+    let mut app_state = AppState {
+        windows: vec![test_terminal_window_snapshot(false)],
+        active_window_index: Some(0),
+        block_lists: Default::default(),
+        running_mcp_servers: Default::default(),
+    };
+    app_state.windows[0].tabs[0].custom_title = Some("old".to_owned());
+    writer.snapshot_sender.submit(app_state.clone()).expect("first snapshot should not block");
+    app_state.windows[0].tabs[0].custom_title = Some("latest".to_owned());
+    writer.snapshot_sender.submit(app_state).expect("latest snapshot should not block");
+    release_tx.send(()).expect("writer should resume");
+    let (saved_tx, saved_rx) = std::sync::mpsc::channel();
+    let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+    writer.sender.send(ModelEvent::SnapshotTestBarrier { entered: saved_tx, release: std::sync::Mutex::new(finish_rx) })
+        .expect("completion barrier should queue");
+    saved_rx.recv_timeout(std::time::Duration::from_secs(10)).expect("writer should reach completion barrier");
+    let mut reader = super::establish_ro_connection(database_path.to_str().unwrap())
+        .expect("reader should open");
+    let restored = read_sqlite_data(&mut reader, None, PersistedDataScope::Full)
+        .expect("state should load").app_state.expect("state should be present");
+    assert_eq!(restored.windows[0].tabs[0].custom_title.as_deref(), Some("latest"));
+    finish_tx.send(()).expect("writer should finish");
+    writer.sender.send(ModelEvent::Terminate).expect("writer should stop");
+    writer.handle.join().expect("writer should terminate");
+}
+
+#[test]
+fn stale_snapshot_wake_does_not_write_new_account_state_before_reconstruction() {
+    fn queue_barrier(sender: &std::sync::mpsc::SyncSender<ModelEvent>) -> (
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        sender.send(ModelEvent::SnapshotTestBarrier { entered: entered_tx, release: std::sync::Mutex::new(release_rx) })
+            .expect("barrier should be queued");
+        (entered_rx, release_tx)
+    }
+
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let database_path = tempdir.path().join("warp.sqlite");
+    let mut conn = setup_database(&database_path).expect("database should initialize");
+    let mut app_state = AppState {
+        windows: vec![test_terminal_window_snapshot(false)],
+        active_window_index: Some(0),
+        block_lists: Default::default(),
+        running_mcp_servers: Default::default(),
+    };
+    app_state.windows[0].tabs[0].custom_title = Some("old account".to_owned());
+    save_app_state(&mut conn, &app_state).expect("old state should save");
+    let writer = start_writer(conn, database_path.clone()).expect("writer should start");
+    let (entered, release) = queue_barrier(&writer.sender);
+    entered.recv_timeout(std::time::Duration::from_secs(5)).expect("writer should reach barrier");
+
+    writer.snapshot_sender.submit(app_state.clone()).expect("old state should queue");
+    writer.snapshot_sender.pause();
+    let generation = writer.snapshot_sender.resume();
+    let (checked, continue_writer) = queue_barrier(&writer.sender);
+    writer.sender.send(ModelEvent::ReconstructAndResume { generation })
+        .expect("reconstruction should queue");
+    app_state.windows[0].tabs[0].custom_title = Some("new account".to_owned());
+    writer.snapshot_sender.submit(app_state).expect("new state should queue");
+    let (saved, finish_writer) = queue_barrier(&writer.sender);
+    release.send(()).expect("writer should resume");
+    checked.recv_timeout(std::time::Duration::from_secs(5)).expect("writer should reach check");
+    let mut reader = super::establish_ro_connection(database_path.to_str().unwrap())
+        .expect("reader should open");
+    let before = read_sqlite_data(&mut reader, None, PersistedDataScope::Full)
+        .expect("old database should load").app_state.expect("old state should exist");
+    assert_eq!(before.windows[0].tabs[0].custom_title.as_deref(), Some("old account"));
+    continue_writer.send(()).expect("writer should continue");
+    saved.recv_timeout(std::time::Duration::from_secs(5)).expect("writer should save new state");
+    let after = read_sqlite_data(&mut reader, None, PersistedDataScope::Full)
+        .expect("database should load").app_state.expect("new state should exist");
+    assert_eq!(after.windows[0].tabs[0].custom_title.as_deref(), Some("new account"));
+    finish_writer.send(()).expect("writer should finish");
+    writer.sender.send(ModelEvent::Terminate).expect("writer should stop");
+    writer.handle.join().expect("writer should terminate");
 }
 
 #[test]

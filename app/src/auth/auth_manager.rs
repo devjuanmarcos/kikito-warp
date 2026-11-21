@@ -523,7 +523,7 @@ impl AuthManager {
                 // As part of Logout v0:
                 // Reconstruct the database if it was removed.
                 // Do nothing if the database was not removed.
-                persistence::reconstruct(&global_resource_handles.model_event_sender);
+                persistence::reconstruct(&global_resource_handles.model_event_sender, &global_resource_handles.snapshot_sender);
                 if let Some(model_event_sender) = &global_resource_handles.model_event_sender
                     && let Err(e) =
                         model_event_sender.send(ModelEvent::UpsertCurrentUserInformation {

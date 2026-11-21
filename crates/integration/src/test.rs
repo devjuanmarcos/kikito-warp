@@ -22,6 +22,8 @@ mod notebooks;
 mod orchestration_navigation;
 mod osc8_hyperlinks;
 mod pane_restoration;
+#[cfg(windows)]
+mod recovery_terminal;
 #[cfg(target_os = "macos")]
 mod preview_config_migration;
 mod remote_server;
@@ -72,6 +74,8 @@ pub use notebooks::*;
 pub use orchestration_navigation::*;
 pub use osc8_hyperlinks::*;
 pub use pane_restoration::*;
+#[cfg(windows)]
+pub use recovery_terminal::*;
 use parking_lot::Mutex;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;

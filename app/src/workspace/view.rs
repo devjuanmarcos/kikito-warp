@@ -1988,6 +1988,27 @@ impl Workspace {
         }
     }
 
+    #[cfg(feature = "integration_tests")]
+    pub fn prepare_recovery_test_project(
+        &mut self,
+        path: PathBuf,
+        ctx: &mut ViewContext<Self>,
+    ) -> Result<(), String> {
+        self.persist_local_workspace_organization("Recovery test".to_owned(), "blue".to_owned(), None, ctx)?;
+        let organization = self.local_workspace.as_ref(ctx).selected_organization()
+            .ok_or_else(|| "test organization was not selected".to_owned())?;
+        self.submit_local_workspace_change(
+            &local_workspace::create_dialog::CreateDialogKind::CreateProject(organization),
+            "Recovery project".to_owned(),
+            Some(path),
+            "blue".to_owned(),
+            None,
+            ctx,
+        )?;
+        self.assign_active_tab_to_local_workspace_project(ctx);
+        Ok(())
+    }
+
     fn persist_local_workspace_organization(
         &mut self,
         name: String,
@@ -5798,6 +5819,7 @@ impl Workspace {
     ) -> Self {
         let GlobalResourceHandles {
             model_event_sender,
+            snapshot_sender: _,
             local_workspace,
             tips_completed,
             user_default_shell_unsupported_banner_model_handle,

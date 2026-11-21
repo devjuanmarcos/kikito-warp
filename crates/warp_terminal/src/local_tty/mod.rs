@@ -77,6 +77,11 @@ pub trait EventedPty: EventedReadWrite {
     /// dimensions and line/column counts.
     fn on_resize(&mut self, size: &SizeInfo);
 
+    /// Whether an I/O failure should terminate the underlying process.
+    fn kill_on_io_error(&self) -> bool {
+        true
+    }
+
     /// Terminate the PTY process
     fn kill(self) -> Result<()>;
 }

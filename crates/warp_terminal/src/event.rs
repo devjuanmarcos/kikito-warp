@@ -131,6 +131,8 @@ pub enum ExitReason {
     PtySpawnFailed,
     /// PTY connection was lost/disconnected
     PtyDisconnected,
+    /// The connection to a recoverable terminal was lost while its process may still be alive.
+    RecoveryConnectionLost,
     /// Process was killed/terminated
     ProcessKilled,
     /// Shell could not be found/determined
@@ -187,6 +189,8 @@ pub enum InBandCommandOutputDecodingError {
 #[derive(Clone)]
 pub enum Event {
     MouseCursorDirty,
+    /// Some terminal output was no longer available during recovery.
+    RecoveryOutputLost(u64),
     ClipboardStore(ClipboardType, String),
     ClipboardLoad(
         ClipboardType,

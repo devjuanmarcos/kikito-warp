@@ -869,6 +869,14 @@ pub fn run() -> Result<()> {
 /// Runs a parsed Warp worker command.
 fn run_worker_command(worker: &warp_cli::WorkerCommand) -> Result<()> {
     match worker {
+        #[cfg(all(windows, feature = "local_tty"))]
+        warp_cli::WorkerCommand::RecoveryPtyHost { pipe_name } => {
+            warp_terminal::local_tty::windows::run_recovery_host(pipe_name)
+        }
+        #[cfg(all(windows, not(feature = "local_tty")))]
+        warp_cli::WorkerCommand::RecoveryPtyHost { .. } => {
+            anyhow::bail!("Recovery PTY host is unavailable without local terminals")
+        }
         #[cfg(all(feature = "local_tty", unix))]
         warp_cli::WorkerCommand::TerminalServer(args) => {
             crate::terminal::local_tty::run_terminal_server(args);
@@ -1651,6 +1659,7 @@ pub(crate) fn initialize_app(
     let persistence_writer = PersistenceWriter::new(writer_handles);
 
     let model_event_sender = persistence_writer.sender();
+    let snapshot_sender = persistence_writer.snapshot_sender();
 
     let referral_theme_status = ctx.add_model(ReferralThemeStatus::new);
     let tips_handle = ctx.add_model(|_| user_defaults_on_startup.tips_data);
@@ -1687,6 +1696,7 @@ pub(crate) fn initialize_app(
     ctx.add_singleton_model(move |_ctx| {
         GlobalResourceHandlesProvider::new(GlobalResourceHandles {
             model_event_sender,
+            snapshot_sender,
             local_workspace,
             tips_completed: tips_handle,
             referral_theme_status,

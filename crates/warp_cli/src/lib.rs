@@ -495,6 +495,14 @@ impl Args {
 /// These subcommands run those worker processes, which are bundled into the Warp binary.
 #[derive(Debug, Clone, Subcommand)]
 pub enum WorkerCommand {
+    /// Run a recoverable Windows PTY host.
+    #[cfg(windows)]
+    #[clap(hide = true)]
+    RecoveryPtyHost {
+        /// Named pipe for the session.
+        pipe_name: String,
+    },
+
     /// Run the terminal server.
     #[clap(hide = true)]
     #[cfg(unix)]

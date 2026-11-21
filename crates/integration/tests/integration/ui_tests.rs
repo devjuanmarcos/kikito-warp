@@ -6,6 +6,12 @@
 
 use super::integration_tests;
 
+#[cfg(windows)]
+#[test]
+fn test_recoverable_windows_terminal_executes_command() -> Result<(), String> {
+    crate::common::run_integration_test("test_recoverable_windows_terminal_executes_command")
+}
+
 integration_tests! {
     test_add_many_sessions,
     test_child_pill_after_reopening_closed_parent_tab,

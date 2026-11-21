@@ -370,6 +370,7 @@ pub fn initialize_app(app: &mut App) {
         app.add_model(|_| UserDefaultShellUnsupportedBannerState::default_value());
     app.add_singleton_model(move |_ctx| {
         GlobalResourceHandlesProvider::new(GlobalResourceHandles {
+            snapshot_sender: None,
             model_event_sender: None, // No persistence in tests
             local_workspace,
             tips_completed: tips_handle,

@@ -1,3 +1,7 @@
+#[cfg(windows)]
+use std::alloc::{GlobalAlloc, Layout, System};
+#[cfg(windows)]
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
@@ -17,6 +21,37 @@ const HEX_ENCODED_JSON_DCS_START: &[u8] = &[0x1b, 0x50, 0x24, 0x64];
 const UNENCODED_JSON_DCS_START: &[u8] = &[0x1b, 0x50, 0x24, 0x66];
 const DCS_END: &[u8] = &[0x9c];
 const DCS_END_7BIT: &[u8] = &[0x1b, 0x5c];
+
+#[cfg(windows)]
+thread_local! {
+    static FAIL_SYNC_OUTPUT_ALLOCATION: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(windows)]
+struct SyncOutputTestAllocator;
+
+#[cfg(windows)]
+unsafe impl GlobalAlloc for SyncOutputTestAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let should_fail = layout.size() == 2 * 1024 * 1024
+            && FAIL_SYNC_OUTPUT_ALLOCATION
+                .try_with(Cell::get)
+                .unwrap_or(false);
+        if should_fail {
+            std::ptr::null_mut()
+        } else {
+            unsafe { System.alloc(layout) }
+        }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[cfg(windows)]
+#[global_allocator]
+static TEST_ALLOCATOR: SyncOutputTestAllocator = SyncOutputTestAllocator;
 
 struct MockHandler {
     index: CharsetIndex,
@@ -317,6 +352,70 @@ impl Default for MockHandler {
 fn hex_encoded_dcs_string(dcs_payload: &str) -> Vec<u8> {
     let encoded_dcs_string = hex::encode(dcs_payload).into_bytes();
     [HEX_ENCODED_JSON_DCS_START, &encoded_dcs_string, DCS_END].concat()
+}
+
+#[test]
+fn synchronized_output_is_processed_after_the_frame_ends() {
+    let (mut parser, mut handler) = parse_bytes(b"\x1b[?2026h\x1b[1m");
+
+    assert_eq!(handler.attr, None);
+    assert_eq!(parser.sync_output_buffer_len(), Some(4));
+
+    parser.parse_bytes(&mut handler, b"\x1b[?2026l", &mut io::sink());
+
+    assert_eq!(handler.attr, Some(Attr::Bold));
+    assert_eq!(parser.sync_output_buffer_len(), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn synchronized_output_allocation_failure_keeps_processing() {
+    const CHILD_FLAG: &str = "KIKITO_TEST_SYNC_OUTPUT_ALLOCATION_FAILURE";
+    if std::env::var_os(CHILD_FLAG).is_none() {
+        let output = command::blocking::Command::new(std::env::current_exe().unwrap())
+            .creation_flags(0)
+            .args([
+                "--exact",
+                "model::ansi::tests::synchronized_output_allocation_failure_keeps_processing",
+                "--nocapture",
+            ])
+            .env(CHILD_FLAG, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "allocation failure terminated the test process"
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("SYNC_OUTPUT_ALLOCATION_HANDLED"));
+        return;
+    }
+
+    unsafe {
+        windows::Win32::System::Diagnostics::Debug::SetErrorMode(
+            windows::Win32::System::Diagnostics::Debug::SEM_NOGPFAULTERRORBOX,
+        );
+    }
+    let mut parser = Processor::new();
+    let mut handler = MockHandler::default();
+    FAIL_SYNC_OUTPUT_ALLOCATION.with(|fail| fail.set(true));
+    parser.parse_bytes(&mut handler, b"\x1b[?2026h\x1b[1m", &mut io::sink());
+    FAIL_SYNC_OUTPUT_ALLOCATION.with(|fail| fail.set(false));
+
+    assert_eq!(parser.sync_output_buffer_len(), None);
+    assert_eq!(handler.attr, Some(Attr::Bold));
+
+    let (sender, mut receiver) = async_broadcast::broadcast(2);
+    let listener = crate::event_listener::ChannelEventListener::builder_for_test::<crate::event::Event>()
+        .with_pty_bytes_read_tx(sender)
+        .build();
+    let bytes = vec![0; 2 * 1024 * 1024];
+    FAIL_SYNC_OUTPUT_ALLOCATION.with(|fail| fail.set(true));
+    listener.send_pty_read_event(&bytes);
+    FAIL_SYNC_OUTPUT_ALLOCATION.with(|fail| fail.set(false));
+    assert!(receiver.try_recv().is_err());
+    listener.send_pty_read_event(b"still running");
+    assert_eq!(receiver.try_recv().unwrap().as_slice(), b"still running");
+    println!("SYNC_OUTPUT_ALLOCATION_HANDLED");
 }
 
 fn parse_bytes(bytes: &[u8]) -> (Processor, MockHandler) {

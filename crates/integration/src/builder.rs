@@ -41,7 +41,9 @@ impl Default for Builder {
 
 impl Builder {
     pub fn new() -> Self {
-        let tmp_fs = PathBuf::from(cargo_target_tmpdir::get());
+        let tmp_fs = std::env::var_os("KIKITO_INTEGRATION_TMP_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(cargo_target_tmpdir::get()));
         let mut builder = integration::Builder::new(tmp_fs).with_timeout(TEST_TIMEOUT);
 
         if std::env::var("WARPUI_USE_REAL_DISPLAY_IN_INTEGRATION_TESTS").is_ok() {
@@ -201,6 +203,15 @@ impl Builder {
         // temporary directory.  We can now construct a file containing any
         // initial user preferences that are needed for the test.
         let file_path = warp::settings::user_preferences_file_path();
+        #[cfg(windows)]
+        {
+            let profile = std::env::var("WARP_DATA_PROFILE").expect("integration test profile is required");
+            assert!(profile.starts_with("integration-test-"));
+            assert!(
+                file_path.to_string_lossy().contains(&profile),
+                "integration preferences are not isolated: {file_path:?}, profile: {profile}"
+            );
+        }
         // Use println because logging may not have been initialized yet.
         println!("Initializing preferences file at {file_path:?}");
         let prefs = match FileBackedUserPreferences::new(file_path.clone()) {

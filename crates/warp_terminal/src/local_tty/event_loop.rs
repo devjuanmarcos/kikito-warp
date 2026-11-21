@@ -137,7 +137,7 @@ impl Writing {
 
 enum ChannelResult {
     Continue,
-    TerminateLoop { child_exited: bool },
+    TerminateLoop { child_exited: bool, close_pty: bool },
 }
 
 impl<P, M> EventLoop<P, M>
@@ -171,10 +171,15 @@ where
                 Message::Shutdown => {
                     return ChannelResult::TerminateLoop {
                         child_exited: false,
+                        close_pty: true,
                     };
                 }
                 Message::Resize(size) => self.pty.on_resize(&size),
-                Message::ChildExited => return ChannelResult::TerminateLoop { child_exited: true },
+                Message::ChildExited => return ChannelResult::TerminateLoop { child_exited: true, close_pty: false },
+                #[cfg(windows)]
+                Message::PtyDisconnected => return ChannelResult::TerminateLoop { child_exited: false, close_pty: false },
+                #[cfg(windows)]
+                Message::RecoveryOutputLost(bytes) => self.event_listener.send_terminal_event(crate::event::Event::RecoveryOutputLost(bytes)),
             }
         }
 
@@ -366,6 +371,8 @@ where
                 // True if the child exiting caused the event loop to wind down
                 // (e.g. CTRL D or `exit`) rather than the inverse.
                 let mut child_exited = false;
+                let preserve_on_disconnect = !self.pty.kill_on_io_error();
+                let mut close_pty = !preserve_on_disconnect;
 
                 'event_loop: loop {
                     // Clear the events so that we can reliably equate the absence of events
@@ -403,7 +410,9 @@ where
                                     ChannelResult::Continue => {}
                                     ChannelResult::TerminateLoop {
                                         child_exited: exited,
+                                        close_pty: close,
                                     } => {
+                                        close_pty = close;
                                         if exited {
                                             self.terminal.lock().exit(
                                                 ExitReason::ShellProcessExited {
@@ -492,14 +501,19 @@ where
                 let _ = self.pty.deregister(&self.poll);
 
                 // Terminate the PTY process, if it's not the initiator of the shutdown.
-                if !child_exited {
+                if close_pty && !child_exited {
                     let res = self.pty.kill();
                     if let Err(err) = res {
                         log::warn!("Failed to kill PTY process: {err:#}");
                     }
                 }
                 if !child_exited {
-                    self.terminal.lock().exit(ExitReason::PtyDisconnected);
+                    let reason = if preserve_on_disconnect && !close_pty {
+                        ExitReason::RecoveryConnectionLost
+                    } else {
+                        ExitReason::PtyDisconnected
+                    };
+                    self.terminal.lock().exit(reason);
                 }
                 self.rx
             })

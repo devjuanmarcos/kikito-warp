@@ -3,6 +3,20 @@ mod conpty_api;
 mod environment;
 mod pipes;
 mod proc_thread_attribute_list;
+mod recovery_bootstrap;
+mod recovery_bridge;
+mod recovery_buffer;
+mod recovery_client;
+mod recovery_connection;
+mod recovery_dispatch;
+mod recovery_host;
+mod recovery_launch;
+mod recovery_protocol;
+mod recovery_pty;
+mod recovery_server;
+mod recovery_session;
+mod recovery_store;
+mod recovery_transport;
 
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStrExt;
@@ -34,6 +48,11 @@ use super::{EventedPty, EventedReadWrite, PtyOptions, SizeInfo, mio_channel};
 use crate::local_tty::spawner::{PtySpawnInfo, PtySpawner};
 use crate::local_tty::windows::proc_thread_attribute_list::ProcThreadAttributeList;
 use crate::writeable_pty;
+
+/// Runs the process that owns a recoverable Windows terminal.
+pub fn run_recovery_host(pipe_name: &str) -> anyhow::Result<()> {
+    recovery_server::run_from_stdio(pipe_name)
+}
 
 trait ToCoord {
     fn to_coord(&self) -> COORD;
@@ -165,6 +184,14 @@ pub(super) fn spawn(
     options: PtyOptions,
     event_loop_tx: mio_channel::Sender<writeable_pty::Message>,
 ) -> Result<PtySpawnInfo, PtySpawnError> {
+    spawn_with_flags(options, event_loop_tx, CREATE_BREAKAWAY_FROM_JOB)
+}
+
+fn spawn_with_flags(
+    options: PtyOptions,
+    event_loop_tx: mio_channel::Sender<writeable_pty::Message>,
+    process_flags: PROCESS_CREATION_FLAGS,
+) -> Result<PtySpawnInfo, PtySpawnError> {
     let conpty_api = unsafe { ConptyApi::load() }?;
     let environment_block = get_shell_environment_variables(&options);
 
@@ -240,7 +267,7 @@ pub(super) fn spawn(
             PROCESS_CREATION_FLAGS(0)
                 | EXTENDED_STARTUPINFO_PRESENT
                 | CREATE_UNICODE_ENVIRONMENT
-                | CREATE_BREAKAWAY_FROM_JOB,
+                | process_flags,
             Some(environment_block.as_ptr() as *const std::ffi::c_void),
             start_directory
                 .as_ref()
@@ -371,7 +398,7 @@ fn append_quoted(arg: &OsStr, cmdline: &mut Vec<u16>) {
     cmdline.push('"' as u16);
 }
 
-pub struct Pty {
+struct DirectPty {
     child_exit_watcher: ChildExitWatcher,
     handle: Box<dyn PtyHandle>,
     /// An arbitrary type on Windows used to interact with the psuedoconsole.
@@ -382,8 +409,8 @@ pub struct Pty {
     pty_closed: bool,
 }
 
-impl Pty {
-    pub fn new(
+impl DirectPty {
+    fn new(
         options: PtyOptions,
         hooks: &dyn super::spawner::PtySpawnHooks,
         event_loop_tx: mio_channel::Sender<writeable_pty::Message>,
@@ -419,7 +446,7 @@ impl Pty {
             )
     }
 
-    pub fn get_pid(&self) -> u32 {
+    fn get_pid(&self) -> u32 {
         self.handle.pid()
     }
 
@@ -453,7 +480,7 @@ impl Pty {
     }
 }
 
-impl EventedReadWrite for Pty {
+impl EventedReadWrite for DirectPty {
     type Reader = mio::windows::NamedPipe;
     type Writer = mio::windows::NamedPipe;
 
@@ -499,7 +526,7 @@ impl EventedReadWrite for Pty {
     }
 }
 
-impl EventedPty for Pty {
+impl EventedPty for DirectPty {
     fn child_event_token(&self) -> mio::Token {
         SIGNALS_TOKEN
     }
@@ -522,8 +549,211 @@ impl EventedPty for Pty {
     }
 }
 
-impl Drop for Pty {
+impl Drop for DirectPty {
     fn drop(&mut self) {
         self.close_pseudoconsole();
+    }
+}
+
+pub struct Pty(PtyInner);
+
+/// Identifies a Windows terminal that can reconnect after its UI process exits.
+pub struct RecoverableSession {
+    endpoint: recovery_launch::RecoveryEndpoint,
+    key: String,
+    needs_start: bool,
+}
+
+impl RecoverableSession {
+    /// Loads a previously saved session for a terminal pane.
+    pub fn load(key: &str) -> std::io::Result<Option<Self>> {
+        let store = Self::store()?;
+        match recovery_launch::RecoveryEndpoint::load(&store, key) {
+            Ok(endpoint) => Ok(Some(Self { endpoint, key: key.to_owned(), needs_start: false })),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn store() -> std::io::Result<recovery_store::RecoveryStore> {
+        let root = warp_core::paths::state_dir();
+        if root.as_os_str().is_empty() {
+            return Err(std::io::Error::other("terminal recovery storage is unavailable"));
+        }
+        Ok(recovery_store::RecoveryStore::new(root.join("terminal-recovery-v1")))
+    }
+
+    /// Loads an existing session or reserves a new one for this terminal pane.
+    pub fn load_or_prepare(key: &str, shell_starter: ShellStarter) -> std::io::Result<Self> {
+        if let Some(session) = Self::load(key)? {
+            return Ok(session);
+        }
+        let endpoint = recovery_launch::RecoveryEndpoint::prepare(shell_starter)?;
+        endpoint.save(&Self::store()?, key)?;
+        Ok(Self { endpoint, key: key.to_owned(), needs_start: true })
+    }
+
+    /// Returns the shell identity associated with this session.
+    pub fn shell_starter(&self) -> &ShellStarter {
+        &self.endpoint.shell_starter
+    }
+
+    /// Whether this session still needs to start its shell.
+    pub fn needs_start(&self) -> bool {
+        self.needs_start
+    }
+
+    /// Removes the reservation when no host has been started.
+    pub fn discard_unstarted(&self) -> std::io::Result<()> {
+        if self.needs_start {
+            self.endpoint.remove_if_matching(&Self::store()?, &self.key)?;
+        }
+        Ok(())
+    }
+
+    /// Starts or reconnects the terminal process.
+    pub fn open(
+        &mut self,
+        options: PtyOptions,
+        event_loop_tx: mio_channel::Sender<writeable_pty::Message>,
+    ) -> std::io::Result<Pty> {
+        let redraw = (!self.needs_start).then_some(options.size);
+        if self.needs_start {
+            let store = Self::store()?;
+            match recovery_launch::RecoveryEndpoint::load(&store, &self.key) {
+                Ok(current) if self.endpoint.matches(&current) => {}
+                Ok(_) => return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => self.endpoint.save(&store, &self.key)?,
+                Err(error) => return Err(error),
+            }
+            if let Err(failure) = self.endpoint.launch(options, &self.key) {
+                if failure.may_be_running {
+                    self.needs_start = false;
+                }
+                return Err(failure.error);
+            }
+            self.needs_start = false;
+        }
+        let pty = recovery_pty::RecoveryPty::connect(&self.endpoint, event_loop_tx, redraw.as_ref())?;
+        Ok(Pty(PtyInner::Recovery(pty)))
+    }
+}
+
+enum PtyInner {
+    Direct(DirectPty),
+    Recovery(recovery_pty::RecoveryPty),
+}
+
+impl Pty {
+    pub fn new(
+        options: PtyOptions,
+        hooks: &dyn super::spawner::PtySpawnHooks,
+        event_loop_tx: mio_channel::Sender<writeable_pty::Message>,
+        ctx: &mut AppContext,
+    ) -> anyhow::Result<Self> {
+        DirectPty::new(options, hooks, event_loop_tx, ctx).map(|pty| Self(PtyInner::Direct(pty)))
+    }
+
+    pub fn get_pid(&self) -> u32 {
+        match &self.0 {
+            PtyInner::Direct(pty) => pty.get_pid(),
+            PtyInner::Recovery(pty) => pty.pid(),
+        }
+    }
+
+    /// Returns the number of output bytes discarded before reconnection.
+    pub fn lost_output_bytes(&self) -> u64 {
+        match &self.0 {
+            PtyInner::Direct(_) => 0,
+            PtyInner::Recovery(pty) => pty.lost_bytes(),
+        }
+    }
+}
+
+impl EventedReadWrite for Pty {
+    type Reader = mio::windows::NamedPipe;
+    type Writer = mio::windows::NamedPipe;
+
+    fn register(&mut self, poll: &mio::Poll, interest: mio::Interest) -> std::io::Result<()> {
+        match &mut self.0 {
+            PtyInner::Direct(pty) => pty.register(poll, interest),
+            PtyInner::Recovery(pty) => pty.register(poll, interest),
+        }
+    }
+
+    fn reregister(&mut self, poll: &mio::Poll, interest: mio::Interest) -> std::io::Result<()> {
+        match &mut self.0 {
+            PtyInner::Direct(pty) => pty.reregister(poll, interest),
+            PtyInner::Recovery(pty) => pty.reregister(poll, interest),
+        }
+    }
+
+    fn deregister(&mut self, poll: &mio::Poll) -> std::io::Result<()> {
+        match &mut self.0 {
+            PtyInner::Direct(pty) => pty.deregister(poll),
+            PtyInner::Recovery(pty) => pty.deregister(poll),
+        }
+    }
+
+    fn reader(&mut self) -> &mut Self::Reader {
+        match &mut self.0 {
+            PtyInner::Direct(pty) => pty.reader(),
+            PtyInner::Recovery(pty) => pty.reader(),
+        }
+    }
+
+    fn read_token(&self) -> mio::Token {
+        match &self.0 {
+            PtyInner::Direct(pty) => pty.read_token(),
+            PtyInner::Recovery(pty) => pty.read_token(),
+        }
+    }
+
+    fn writer(&mut self) -> &mut Self::Writer {
+        match &mut self.0 {
+            PtyInner::Direct(pty) => pty.writer(),
+            PtyInner::Recovery(pty) => pty.writer(),
+        }
+    }
+
+    fn write_token(&self) -> mio::Token {
+        match &self.0 {
+            PtyInner::Direct(pty) => pty.write_token(),
+            PtyInner::Recovery(pty) => pty.write_token(),
+        }
+    }
+}
+
+impl EventedPty for Pty {
+    fn kill_on_io_error(&self) -> bool {
+        matches!(&self.0, PtyInner::Direct(_))
+    }
+
+    fn child_event_token(&self) -> mio::Token {
+        match &self.0 {
+            PtyInner::Direct(pty) => pty.child_event_token(),
+            PtyInner::Recovery(pty) => pty.child_event_token(),
+        }
+    }
+
+    fn next_child_event(&mut self) -> Option<super::ChildEvent> {
+        match &mut self.0 {
+            PtyInner::Direct(pty) => pty.next_child_event(),
+            PtyInner::Recovery(pty) => pty.next_child_event(),
+        }
+    }
+
+    fn on_resize(&mut self, size: &crate::SizeInfo) {
+        match &mut self.0 {
+            PtyInner::Direct(pty) => pty.on_resize(size),
+            PtyInner::Recovery(pty) => pty.on_resize(size),
+        }
+    }
+
+    fn kill(self) -> anyhow::Result<()> {
+        match self.0 {
+            PtyInner::Direct(pty) => pty.kill(),
+            PtyInner::Recovery(pty) => pty.kill(),
+        }
     }
 }

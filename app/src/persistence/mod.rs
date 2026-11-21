@@ -4,6 +4,7 @@ cfg_if::cfg_if! {
     if #[cfg(feature = "local_fs")] {
         pub mod agent;
         mod block_list;
+        mod event_batch;
         mod local_workspace;
         #[cfg(test)]
         #[path = "local_workspace_tests.rs"]
@@ -22,8 +23,8 @@ pub mod testing;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::SyncSender;
-use std::sync::{Arc, OnceLock};
+use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
 use ai::project_context::model::ProjectRulePath;
@@ -40,6 +41,8 @@ pub use sqlite::database_file_path_for_current_scope;
 pub use sqlite::database_file_path_for_scope;
 #[cfg(any(feature = "local_fs", feature = "integration_tests"))]
 pub use sqlite::establish_ro_connection;
+#[cfg(all(feature = "local_fs", feature = "integration_tests"))]
+pub use sqlite::read_integration_test_app_state;
 use uuid::Uuid;
 use warp_core::command::ExitCode;
 use warp_errors::report_error;
@@ -190,7 +193,10 @@ pub fn initialize(
 // Remove sqlite database as part of Logout v0.
 // TODO: Implement per user scoping of sqlite.
 #[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
-pub fn remove(sender: &Option<SyncSender<ModelEvent>>) {
+pub fn remove(sender: &Option<SyncSender<ModelEvent>>, snapshots: &Option<SnapshotSender>) {
+    if let Some(snapshots) = snapshots {
+        snapshots.pause();
+    }
     cfg_if::cfg_if! {
         if #[cfg(feature = "local_fs")] {
             if let Some(sender) = sender.clone() {
@@ -204,11 +210,12 @@ pub fn remove(sender: &Option<SyncSender<ModelEvent>>) {
 
 // Reconstruct sqlite database as part of Logout v0.
 #[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
-pub fn reconstruct(sender: &Option<SyncSender<ModelEvent>>) {
+pub fn reconstruct(sender: &Option<SyncSender<ModelEvent>>, snapshots: &Option<SnapshotSender>) {
+    let generation = snapshots.as_ref().map_or(0, SnapshotSender::resume);
     cfg_if::cfg_if! {
         if #[cfg(feature = "local_fs")] {
             if let Some(sender) = sender.clone() {
-                sqlite::reconstruct(sender);
+                sqlite::reconstruct(sender, generation);
             }
         } else {
             log::info!("Local filesystem persistence is not enabled.");
@@ -220,6 +227,51 @@ pub fn reconstruct(sender: &Option<SyncSender<ModelEvent>>) {
 pub struct WriterHandles {
     pub handle: JoinHandle<()>,
     pub sender: SyncSender<ModelEvent>,
+    pub snapshot_sender: SnapshotSender,
+}
+
+#[derive(Clone)]
+pub struct SnapshotSender {
+    sender: SyncSender<ModelEvent>,
+    state: Arc<Mutex<SnapshotState>>,
+}
+
+struct SnapshotState {
+    pending: Option<AppState>,
+    accepting: bool,
+    generation: u64,
+}
+
+impl SnapshotSender {
+    fn new(sender: SyncSender<ModelEvent>, state: Arc<Mutex<SnapshotState>>) -> Self {
+        Self { sender, state }
+    }
+
+    pub fn submit(&self, snapshot: AppState) -> anyhow::Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if !state.accepting {
+            return Ok(());
+        }
+        state.pending = Some(snapshot);
+        drop(state);
+        match self.sender.try_send(ModelEvent::SnapshotWake) {
+            Ok(()) | Err(TrySendError::Full(_)) => Ok(()),
+            Err(TrySendError::Disconnected(_)) => Err(anyhow::anyhow!("SQLite writer is unavailable")),
+        }
+    }
+
+    fn pause(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.accepting = false;
+        state.pending = None;
+        state.generation = state.generation.wrapping_add(1);
+    }
+
+    fn resume(&self) -> u64 {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.accepting = true;
+        state.generation
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -298,6 +350,7 @@ pub struct LocalWorkspaceData {
 pub struct PersistenceWriter {
     thread_handle: Option<JoinHandle<()>>,
     model_event_sender: Option<SyncSender<ModelEvent>>,
+    snapshot_sender: Option<SnapshotSender>,
 }
 
 #[cfg(feature = "local_fs")]
@@ -307,7 +360,7 @@ pub fn apply_local_workspace_operation(
 ) -> Result<(), String> {
     let (response_tx, response_rx) = std::sync::mpsc::sync_channel(0);
     sender
-        .send(ModelEvent::LocalWorkspace {
+        .try_send(ModelEvent::LocalWorkspace {
             operation,
             response: response_tx,
         })
@@ -317,19 +370,24 @@ pub fn apply_local_workspace_operation(
 
 impl PersistenceWriter {
     pub fn new(handle: Option<WriterHandles>) -> Self {
-        let (thread_handle, model_event_sender) = match handle {
-            Some(handle) => (Some(handle.handle), Some(handle.sender)),
-            None => (None, None),
+        let (thread_handle, model_event_sender, snapshot_sender) = match handle {
+            Some(handle) => (Some(handle.handle), Some(handle.sender), Some(handle.snapshot_sender)),
+            None => (None, None, None),
         };
         Self {
             thread_handle,
             model_event_sender,
+            snapshot_sender,
         }
     }
 
     /// Sending half for sending model updates to the persistence writer thread.
     pub fn sender(&self) -> Option<SyncSender<ModelEvent>> {
         self.model_event_sender.clone()
+    }
+
+    pub fn snapshot_sender(&self) -> Option<SnapshotSender> {
+        self.snapshot_sender.clone()
     }
 
     /// Synchronously terminate the SQLite writer thread.
@@ -443,6 +501,12 @@ pub enum ModelEvent {
     SaveBlock(BlockCompleted),
     DeleteBlocks(Vec<u8>),
     Snapshot(AppState),
+    SnapshotWake,
+    #[cfg(test)]
+    SnapshotTestBarrier {
+        entered: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    },
     UpsertWorkflows(Vec<CloudWorkflow>),
     UpsertNotebooks(Vec<CloudNotebook>),
     UpsertFolders(Vec<CloudFolder>),
@@ -506,7 +570,7 @@ pub enum ModelEvent {
     // does not continue writing to the DB after the user has logged out and the DB is deleted.
     PauseAndRemoveDatabase,
     #[cfg(feature = "local_fs")]
-    ReconstructAndResume,
+    ReconstructAndResume { generation: u64 },
     InsertObjectAction {
         object_action: ObjectAction,
     },

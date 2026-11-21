@@ -4,7 +4,7 @@ use warpui::{Entity, ModelHandle, SingletonEntity};
 
 use crate::banner::BannerState;
 use crate::local_workspace::model::WorkspaceModel;
-use crate::persistence::ModelEvent;
+use crate::persistence::{ModelEvent, SnapshotSender};
 use crate::referral_theme_status::ReferralThemeStatus;
 use crate::resource_center::TipsCompleted;
 use crate::settings::SettingsFileError;
@@ -52,6 +52,7 @@ use crate::settings::SettingsFileError;
 #[derive(Clone)]
 pub struct GlobalResourceHandles {
     pub model_event_sender: Option<SyncSender<ModelEvent>>,
+    pub snapshot_sender: Option<SnapshotSender>,
     pub local_workspace: ModelHandle<WorkspaceModel>,
     pub tips_completed: ModelHandle<TipsCompleted>,
     pub referral_theme_status: ModelHandle<ReferralThemeStatus>,
@@ -70,6 +71,7 @@ impl GlobalResourceHandles {
 
         GlobalResourceHandles {
             model_event_sender: None,
+            snapshot_sender: None,
             local_workspace,
             tips_completed,
             referral_theme_status,

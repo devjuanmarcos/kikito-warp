@@ -158,6 +158,8 @@ impl EventLoop {
                         }
                         // TODO(alokedesai): Implement shutdown on the network backed PTY.
                         EventLoopMessage::Shutdown | EventLoopMessage::ChildExited => {}
+                        #[cfg(windows)]
+                        EventLoopMessage::PtyDisconnected | EventLoopMessage::RecoveryOutputLost(_) => {}
                     }
                 }
             })

@@ -49,6 +49,8 @@ use crate::terminal::event_listener::ChannelEventListener;
 #[cfg(unix)]
 use crate::terminal::local_tty::terminal_attributes::Event as TerminalAttributesPollerEvent;
 use crate::terminal::local_tty::{Pty, PtyOptions};
+#[cfg(windows)]
+use crate::terminal::local_tty::RecoverableSession;
 use crate::terminal::model::session::{Sessions, SessionsEvent};
 #[cfg(unix)]
 use crate::terminal::model::terminal_model::BlockIndex;
@@ -853,6 +855,31 @@ fn on_shell_determined<S: TerminalSurface>(
         shell_starter_source,
         Some(ShellStarterSource::Fallback { .. })
     );
+
+    #[cfg(windows)]
+    let recovery_key = if std::env::var_os("KIKITO_RECOVERY_EXPERIMENTAL").is_some() {
+        match env_vars.get(std::ffi::OsStr::new("WARP_TERMINAL_SESSION_UUID")).and_then(|value| value.to_str()) {
+            Some(key) => Some(key.to_owned()),
+            None => {
+                on_pty_start_failed(manager, anyhow::anyhow!("terminal recovery requires a pane identifier"), ctx);
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let saved_session = match recovery_key.as_deref().map(RecoverableSession::load).transpose() {
+        Ok(session) => session.flatten(),
+        Err(error) => {
+            on_pty_start_failed(manager, error.into(), ctx);
+            return;
+        }
+    };
+    #[cfg(windows)]
+    let shell_starter = saved_session.as_ref().map(|session| session.shell_starter().clone())
+        .or_else(|| shell_starter_source.map(|source| get_shell_starter_internal(source, bg_executor, auth_state)));
+    #[cfg(not(windows))]
     let shell_starter = shell_starter_source
         .map(|source| get_shell_starter_internal(source, bg_executor, auth_state));
     let shell_starter = match shell_starter {
@@ -871,6 +898,23 @@ fn on_shell_determined<S: TerminalSurface>(
             manager.model().lock().exit(ExitReason::ShellNotFound);
             return;
         }
+    };
+
+    #[cfg(windows)]
+    let (shell_starter, mut recovery_session) = if let Some(key) = recovery_key {
+        let result = match saved_session {
+            Some(session) => Ok(session),
+            None => RecoverableSession::load_or_prepare(&key, shell_starter.clone()),
+        };
+        match result {
+            Ok(session) => (session.shell_starter().clone(), Some(session)),
+            Err(error) => {
+                on_pty_start_failed(manager, error.into(), ctx);
+                return;
+            }
+        }
+    } else {
+        (shell_starter, None)
     };
 
     // In WSL, default to the WSL home directory, not the native Windows home directory.
@@ -917,46 +961,99 @@ fn on_shell_determined<S: TerminalSurface>(
 
     // Enqueue the init shell script (for shells that need it), then create
     // the PTY and start its corresponding event loop.
-    let ShellStartupResources {
-        event_loop_rx,
-        channel_event_proxy,
-        #[cfg(unix)]
-        model_events,
-    } = shell_startup_resources;
     manager.recovery_resources = Some(ShellRecoveryResources {
         starter: shell_starter.clone(),
         original_env: env_vars.clone(),
-        channel_event_proxy: channel_event_proxy.clone(),
+        channel_event_proxy: shell_startup_resources.channel_event_proxy.clone(),
         #[cfg(unix)]
-        model_events: model_events.clone(),
+        model_events: shell_startup_resources.model_events.clone(),
     });
     let model = manager.model();
     #[cfg(windows)]
     let event_loop_tx = manager.event_loop_tx.clone();
-    let pty = match manager
-        .enqueue_init_script(&shell_starter, generated_session_id)
-        .context("Failed to write shell init script to the pty")
-        .and_then(|_| {
-            TerminalManager::<S>::create_pty(
-                startup_directory,
-                shell_starter,
-                env_vars,
-                model.clone(),
-                #[cfg(windows)]
-                event_loop_tx,
-                ctx,
-            )
-        }) {
+    #[cfg(windows)]
+    let needs_init_script = recovery_session.as_ref().is_none_or(RecoverableSession::needs_start);
+    #[cfg(not(windows))]
+    let needs_init_script = true;
+    let init_result = if needs_init_script {
+        manager.enqueue_init_script(&shell_starter, generated_session_id)
+    } else {
+        Ok(())
+    }.context("Failed to write shell init script to the pty");
+    if let Err(error) = init_result {
+        #[cfg(windows)]
+        if let Some(session) = &recovery_session {
+            let _ = session.discard_unstarted();
+        }
+        on_pty_start_failed(manager, error, ctx);
+        return;
+    }
+
+    #[cfg(windows)]
+    if let Some(mut session) = recovery_session.take() {
+        let (options, _) = TerminalManager::<S>::pty_options(
+            startup_directory, shell_starter, env_vars, model, ctx,
+        );
+        ctx.spawn(
+            async move { session.open(options, event_loop_tx) },
+            move |manager: &mut Box<dyn TerminalManagerTrait>, result, ctx| {
+                let Some(manager) = TerminalManagerTrait::as_any_mut(manager.as_mut()).downcast_mut::<TerminalManager<S>>() else {
+                    return;
+                };
+                match result {
+                    Ok(pty) if ctx.is_window_open(manager.view.window_id(ctx)) => {
+                        finish_pty_startup(manager, pty, shell_startup_resources, shell_launch_data, ctx);
+                    }
+                    Ok(_) => {}
+                    Err(error) => on_pty_start_failed(manager, error.into(), ctx),
+                }
+            },
+        );
+        return;
+    }
+
+    let pty = match TerminalManager::<S>::create_pty(
+        startup_directory,
+        shell_starter,
+        env_vars,
+        model,
+        #[cfg(windows)]
+        event_loop_tx,
+        ctx,
+    ) {
         Ok(pty) => pty,
         Err(err) => {
-            report_error!(&err);
-            manager.view.update(ctx, |surface, ctx| {
-                surface.on_pty_spawn_failed(err, ctx);
-            });
-            manager.model().lock().exit(ExitReason::PtySpawnFailed);
+            on_pty_start_failed(manager, err, ctx);
             return;
         }
     };
+
+    finish_pty_startup(manager, pty, shell_startup_resources, shell_launch_data, ctx);
+}
+
+fn on_pty_start_failed<S: TerminalSurface>(
+    manager: &mut TerminalManager<S>,
+    error: anyhow::Error,
+    ctx: &mut ModelContext<Box<dyn TerminalManagerTrait>>,
+) where
+    <S as Entity>::Event: PtyIntentEvent,
+{
+    report_error!(&error);
+    manager.view.update(ctx, |surface, ctx| surface.on_pty_spawn_failed(error, ctx));
+    manager.model().lock().exit(ExitReason::PtySpawnFailed);
+}
+
+fn finish_pty_startup<S: TerminalSurface>(
+    manager: &mut TerminalManager<S>,
+    pty: Pty,
+    resources: ShellStartupResources,
+    shell_launch_data: crate::terminal::shell::ShellLaunchData,
+    ctx: &mut ModelContext<Box<dyn TerminalManagerTrait>>,
+) where
+    <S as Entity>::Event: PtyIntentEvent,
+{
+    let ShellStartupResources { event_loop_rx, channel_event_proxy, #[cfg(unix)] model_events } = resources;
+    let model = manager.model();
 
     let pid = pty.get_pid();
     #[cfg(unix)]
@@ -1054,6 +1151,23 @@ impl<S> TerminalManager<S> {
         #[cfg(windows)] event_loop_tx: mio_channel::Sender<Message>,
         ctx: &mut AppContext,
     ) -> anyhow::Result<Pty> {
+        let (options, hooks) = Self::pty_options(startup_directory, shell_starter, env_vars, model, ctx);
+        Pty::new(
+            options,
+            &hooks,
+            #[cfg(windows)]
+            event_loop_tx,
+            ctx,
+        )
+    }
+
+    fn pty_options(
+        startup_directory: Option<PathBuf>,
+        shell_starter: ShellStarter,
+        env_vars: HashMap<OsString, OsString>,
+        model: Arc<FairMutex<TerminalModel>>,
+        ctx: &mut AppContext,
+    ) -> (PtyOptions, AppPtySpawnHooks) {
         let is_shell_debug_mode_enabled = *DebugSettings::as_ref(ctx)
             .is_shell_debug_mode_enabled
             .value();
@@ -1114,13 +1228,7 @@ impl<S> TerminalManager<S> {
         let hooks = AppPtySpawnHooks {
             is_crash_reporting_enabled,
         };
-        Pty::new(
-            options,
-            &hooks,
-            #[cfg(windows)]
-            event_loop_tx,
-            ctx,
-        )
+        (options, hooks)
     }
 
     /// Start's the PTY event loop, returning a sender for the event loop and the event loop's join handle.

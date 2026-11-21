@@ -78,8 +78,8 @@ impl PtyHandle for DirectPtyHandle {
 }
 
 #[cfg(target_os = "windows")]
-struct DirectPtyHandle {
-    child: PseudoConsoleChild,
+pub(super) struct DirectPtyHandle {
+    pub(super) child: PseudoConsoleChild,
 }
 
 #[cfg(target_os = "windows")]

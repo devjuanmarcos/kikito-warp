@@ -1994,6 +1994,20 @@ fn terminal_exit_absorbs_later_lifecycle_inputs() {
     assert_eq!(terminal.block_list().blocks().len(), block_count);
     assert_eq!(terminal.pending_session_id(), pending_session_id);
 }
+
+#[test]
+fn recoverable_disconnect_preserves_the_running_block_and_alternate_screen() {
+    let mut terminal = TerminalModel::mock(None, None);
+    terminal.simulate_long_running_block("interactive command", "output");
+    let block_id = terminal.active_block_id().clone();
+    terminal.enter_alt_screen(true);
+    assert!(terminal.is_alt_screen_active());
+    terminal.exit(ExitReason::RecoveryConnectionLost);
+    assert!(terminal.is_read_only());
+    assert!(terminal.is_alt_screen_active());
+    assert_eq!(terminal.active_block_id(), &block_id);
+    assert!(!terminal.block_list().active_block().finished());
+}
 #[test]
 fn observed_shell_exit_is_finalized_once_after_recovery_decision() {
     let _respawn_enabled = FeatureFlag::CloudAgentShellRespawn.override_enabled(true);

@@ -65,6 +65,8 @@ pub fn main() -> Result<()> {
             WorkerCommand::RemoteServerProxy(_) | WorkerCommand::RemoteServerDaemon(_) => {
                 return warp::run();
             }
+            #[cfg(windows)]
+            WorkerCommand::RecoveryPtyHost { .. } => return warp::run(),
             #[allow(unreachable_patterns)]
             other => panic!("Worker not supported in integration tests: {other:?}"),
         }

@@ -12,7 +12,7 @@ use warp_core::channel::{Channel, ChannelConfig, ChannelState, OzConfig, WarpSer
 /// The Warp integration test runner.
 #[derive(Debug, Default, Parser, Clone)]
 #[command(name = "warp-integration-test")]
-#[clap(args_conflicts_with_subcommands = true)]
+#[clap(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct Args {
     #[command(subcommand)]
     command: Option<WorkerCommand>,
@@ -72,6 +72,8 @@ pub fn main() -> Result<()> {
                 warp::terminal::local_tty::run_terminal_server(args);
                 return Ok(());
             }
+            #[cfg(windows)]
+            WorkerCommand::RecoveryPtyHost { .. } => return warp::run(),
             #[allow(unreachable_patterns)]
             other => panic!("Worker not supported in integration tests: {other:?}"),
         }
@@ -100,6 +102,13 @@ pub fn main() -> Result<()> {
                 "Integration test binary should have set an ORIGINAL_HOME environment variable",
             );
             assert_ne!(home, original_home, "HOME should not be the same as ORIGINAL_HOME!");
+        } else if #[cfg(windows)] {
+            let home = std::env::var_os("HOME").expect("integration test home is required");
+            let profile = std::env::var("WARP_DATA_PROFILE").expect("integration test profile is required");
+            assert_eq!(std::env::var_os("USERPROFILE"), Some(home));
+            assert!(profile.starts_with("integration-test-"));
+            assert_eq!(ChannelState::data_profile().as_deref(), Some(profile.as_str()));
+            assert!(warp_core::paths::state_dir().to_string_lossy().contains(&profile));
         } else {
             unimplemented!("Need to add support for hermetic integration tests for the current platform!");
         }
@@ -126,6 +135,8 @@ fn register_tests() -> HashMap<&'static str, BoxedBuilderFn> {
     }
 
     // Add new tests here
+    #[cfg(windows)]
+    register_test!(test_recoverable_windows_terminal_executes_command);
     register_test!(test_single_command);
     register_test!(test_add_and_close_session);
     register_test!(test_child_pill_after_reopening_closed_parent_tab);

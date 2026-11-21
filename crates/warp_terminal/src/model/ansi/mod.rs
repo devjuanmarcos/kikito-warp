@@ -276,13 +276,20 @@ impl SyncOutputState {
         matches!(self, Self::Active { .. })
     }
 
-    fn activate(&mut self) {
+    fn activate(&mut self) -> bool {
         match self {
             Self::Inactive => {
-                *self = Self::Active {
-                    buffer: Vec::with_capacity(SYNC_OUTPUT_MAX_BUFFER_SIZE.as_u64() as usize),
-                    last_activated_at: Instant::now(),
+                let mut buffer = Vec::new();
+                if buffer
+                    .try_reserve_exact(SYNC_OUTPUT_MAX_BUFFER_SIZE.as_u64() as usize)
+                    .is_err()
+                {
+                    return false;
                 }
+                *self = Self::Active {
+                    buffer,
+                    last_activated_at: Instant::now(),
+                };
             }
             Self::Active {
                 last_activated_at, ..
@@ -290,6 +297,7 @@ impl SyncOutputState {
                 *last_activated_at = Instant::now();
             }
         }
+        true
     }
 
     fn deactivate(&mut self) -> Option<Vec<u8>> {
@@ -1363,9 +1371,8 @@ where
                 for param in params_iter.map(|param| param[0]) {
                     match Mode::from_primitive(intermediate, param) {
                         Some(mode) => {
-                            handler.set_mode(mode);
-                            if mode == Mode::SyncOutput {
-                                self.state.sync_output.activate();
+                            if mode != Mode::SyncOutput || self.state.sync_output.activate() {
+                                handler.set_mode(mode);
                             }
                         }
                         None => unhandled!(),
