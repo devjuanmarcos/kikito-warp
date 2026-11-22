@@ -1994,8 +1994,16 @@ impl Workspace {
         path: PathBuf,
         ctx: &mut ViewContext<Self>,
     ) -> Result<(), String> {
-        self.persist_local_workspace_organization("Recovery test".to_owned(), "blue".to_owned(), None, ctx)?;
-        let organization = self.local_workspace.as_ref(ctx).selected_organization()
+        self.persist_local_workspace_organization(
+            "Recovery test".to_owned(),
+            "blue".to_owned(),
+            None,
+            ctx,
+        )?;
+        let organization = self
+            .local_workspace
+            .as_ref(ctx)
+            .selected_organization()
             .ok_or_else(|| "test organization was not selected".to_owned())?;
         self.submit_local_workspace_change(
             &local_workspace::create_dialog::CreateDialogKind::CreateProject(organization),
@@ -2196,8 +2204,7 @@ impl Workspace {
                     }
                 });
                 self.refresh_local_project_paths(ctx);
-                #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
-                self.refresh_selected_local_workspace_git(ctx);
+                self.select_local_workspace(Some(*organization_id), Some(id as u64), ctx);
                 Ok(())
             }
             Kind::EditProject(id) => {
@@ -10259,7 +10266,8 @@ impl Workspace {
         if FeatureFlag::TabConfigs.is_enabled() {
             menu_items.push(MenuItem::Separator);
             menu_items.push(
-                MenuItemFields::new_submenu("Nova configuração de worktree")
+                MenuItemFields::new("Nova configuração de worktree")
+                    .with_on_select_action(WorkspaceAction::OpenNewWorktreeModal)
                     .with_icon(icons::Icon::Dataflow02)
                     .into_item(),
             );

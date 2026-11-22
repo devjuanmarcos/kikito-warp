@@ -1,0 +1,76 @@
+{
+  "source": {
+    "archive": "C:\\Users\\Marcos\\Downloads\\✅ Kikito Terminal.zip",
+    "sha256": "8CCDB225255F422E72B13915DE815911B62092345B73F31374B98BA6A8D09474",
+    "extracted_files": 275,
+    "uncompressed_bytes": 12694287,
+    "entrypoint": "ui_kits/workspace/index.html"
+  },
+  "reference_capture": {
+    "authority": "controlled-replay",
+    "evidence_id": "ev_49641ae7be03581eab1adc2cf794d70442e1484a269dde6315a425cdae6a836e",
+    "url": "http://127.0.0.1:8731/ui_kits/workspace/index.html",
+    "browser": "Chromium 155.0.8059.80",
+    "viewport_css_px": { "width": 1280, "height": 800 },
+    "device_scale_factor": 1,
+    "color_scheme": "dark",
+    "reduced_motion": "reduce",
+    "storage": "empty isolated browser context",
+    "state": "Home; preset Jarvis; railNames false; nestedTabs false",
+    "screenshot": "reference-home-1280x800.png",
+    "screenshot_sha256": "6a6f48d88f0431dd765128b4785ba94a2ec47d6f5ed592182f2bfa1b8426697c",
+    "screenshot_bytes": 83967,
+    "capture_completeness": "complete",
+    "limitations": [
+      "No full-workspace reference screenshot is shipped in the ZIP; this is a deterministic live render of the prototype.",
+      "The Home state contains sample data and is not product data.",
+      "This capture records Home only; no 98% implementation-parity claim is made."
+    ]
+  },
+  "native_baseline": {
+    "executable": "D:\\DEVJUANMARCOS\\PROJETOS\\KIKITO WARP\\target\\debug\\warp-oss.exe",
+    "pid": 31200,
+    "window_title": "Kikito Terminal",
+    "profile": "kikito-workspace-review-20261019",
+    "viewport_px": { "width": 1280, "height": 800 },
+    "state": "Empty Home with no organization or project data",
+    "screenshot": "native-home-baseline.png",
+    "screenshot_sha256": "ce56b19cc3ee29c3d3653f165ef34d35bfdd9f2fcb6915de2fb73e4a653417ee",
+    "screenshot_bytes": 23133,
+    "observed_gap": "Project sidebar is rendered on Home and shifts the main content. The ZIP Home has no project sidebar.",
+    "disposition": "Closed after baseline capture; isolated profile only."
+  },
+  "native_organization_creation_observation": {
+    "executable": "D:\\DEVJUANMARCOS\\PROJETOS\\KIKITO WARP\\target\\debug\\warp-oss.exe",
+    "profile": "kikito-workspace-review-20261019",
+    "viewport_px": { "width": 1280, "height": 800 },
+    "actions": [
+      "Clicked the rail add-organization target.",
+      "Entered Keener in the organization dialog.",
+      "Submitted and observed the organization in the rail and project sidebar."
+    ],
+    "screenshot": "native-org-created.png",
+    "screenshot_sha256": "3076CD54928158E5BEC7C8BAA60A5536A44469FBA438D9E59F60708876AD57B1",
+    "screenshot_bytes": 28023,
+    "observed_gap": "The organization is selected and its sidebar is shown, but the main panel still renders Home. The design shows the organization empty state and a New Project action.",
+    "disposition": "Review profile only; the processes launched for this capture were closed."
+  },
+  "native_organization_empty_state_after_route_fix": {
+    "executable": "D:\\DEVJUANMARCOS\\PROJETOS\\KIKITO WARP\\target\\debug\\warp-oss.exe",
+    "profile": "kikito-routefix-20261019-b",
+    "viewport_px": { "width": 1280, "height": 800 },
+    "state": "Organization RouteCheck selected with zero projects",
+    "screenshot": "native-org-empty-routecheck.png",
+    "screenshot_sha256": "C61BAD198BB10D8F45996B9006BAE11F8F33920ED5D291984C077E8AC1F2D304",
+    "screenshot_bytes": 27988,
+    "observed": "The panel now shows the organization title, search affordance, empty message and New Project action. The rail tile and centering still visibly differ from the reference and remain under the rail gate.",
+    "disposition": "Isolated debug data profile; no installed-app profile was opened."
+  },
+  "supplemental_reference": {
+    "source_entry": "uploads/pasted-1792329106410-0.png",
+    "artifact": "vscode-source-control-reference.png",
+    "sha256": "aec8c23738044c18eeb9f75ca5fd460375a908fc776d9133dac440f05eede583",
+    "dimensions_px": { "width": 366, "height": 1000 },
+    "role": "Visual and workflow reference for Source Control only"
+  }
+}
