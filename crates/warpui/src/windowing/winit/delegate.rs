@@ -138,12 +138,32 @@ pub fn open_url_in_system(url: &str) -> bool {
 
     #[cfg(windows)]
     {
-        match open::that_detached(url) {
-            Ok(_) => true,
-            Err(e) => {
-                log::warn!("Unable to open url {e:?}");
-                false
-            }
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::PCWSTR;
+
+        if url.contains('\0') {
+            return false;
+        }
+        let url: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR::null(),
+                PCWSTR(url.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result.0 as isize <= 32 {
+            log::warn!(
+                "Unable to open url: ShellExecuteW returned {}",
+                result.0 as isize
+            );
+            false
+        } else {
+            true
         }
     }
 

@@ -2,7 +2,7 @@ use tauri_winrt_notification::Toast;
 use winit::event_loop::EventLoopProxy;
 
 use crate::WindowId;
-use crate::notification::NotificationSendError;
+use crate::notification::{NotificationResponse, NotificationSendError};
 use crate::windowing::winit::app::CustomEvent;
 use crate::windowing::winit::notifications::NotificationInfo;
 
@@ -21,12 +21,17 @@ pub(super) async fn send_notification(
         .ok()
         .unwrap_or(powershell_app_id);
     let proxy_clone = proxy.clone();
+    let notification_data = notification_content.data().map(str::to_owned);
+    let sent_date = chrono::Utc::now().naive_utc();
     let toast = Toast::new(&app_id)
         .title(notification_content.title())
         .text1(notification_content.body())
         .on_activated(move |_activated_arguments| {
             let _ = proxy_clone
-                .send_event(CustomEvent::FocusWindow { window_id })
+                .send_event(CustomEvent::NotificationClicked {
+                    window_id,
+                    response: NotificationResponse::new(sent_date, notification_data.clone()),
+                })
                 .map_err(|err| {
                     log::warn!("Unable to focus window after event loop closed: {err:?}");
                 });
