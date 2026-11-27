@@ -19,8 +19,7 @@ use crate::workspace::action::WorkspaceAction;
 use crate::workspace::view::local_workspace::context_menu::{MenuItem, menu};
 use crate::workspace::view::local_workspace::ws_style::{mouse_state, neutral, radius, sized_icon};
 
-/// Two 16px lines plus padding and border, the kit textarea's resting height.
-const MESSAGE_MIN_HEIGHT: f32 = 48.;
+const MESSAGE_MIN_HEIGHT: f32 = 26.;
 const BUTTON_HEIGHT: f32 = 24.;
 const MENU_TOGGLE_WIDTH: f32 = 28.;
 const COMMIT_MENU_WIDTH: f32 = 200.;
@@ -36,7 +35,7 @@ pub(super) fn render(
     let pending = source_control.operation_pending;
     let staged = status.staged_path_count();
     let changed = status.changed_path_count();
-    let can_commit = !pending && !source_control.commit_message_empty && changed > 0;
+    let can_commit = !pending && changed > 0;
     let commit_action = if staged > 0 {
         WorkspaceAction::CommitLocalGit
     } else {
@@ -63,8 +62,8 @@ pub(super) fn render(
                     )
                     .set_background(theme.background().into())
                     .set_padding(Coords {
-                        top: 7.,
-                        bottom: 7.,
+                        top: 3.,
+                        bottom: 3.,
                         left: 8.,
                         right: 8.,
                     }),
@@ -104,7 +103,7 @@ pub(super) fn render(
             ConstrainedBox::new(primary_button(
                 Some(Icon::ChevronDown),
                 None,
-                can_commit,
+                !pending,
                 CornerRadius::with_right(Radius::Pixels(4.)),
                 WorkspaceAction::ToggleLocalGitCommitMenu,
                 ("git-commit-menu", 0),
@@ -115,7 +114,7 @@ pub(super) fn render(
         )
         .finish();
     let mut split_with_menu = Stack::new().with_child(split);
-    if source_control.panel.commit_menu_open && can_commit {
+    if source_control.panel.commit_menu_open && !pending {
         split_with_menu.add_positioned_overlay_child(
             menu(
                 commit_menu_items(status, staged > 0),

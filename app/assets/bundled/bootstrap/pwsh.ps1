@@ -855,6 +855,11 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
                 }
                 foreach ($match in $completion.CompletionMatches) {
                     Write-Host -NoNewline "$([char]0x1b)]9280;C;$(Warp-Encode-HexString $match.CompletionText)$oscEnd"
+                    if ($match.ResultType -eq [System.Management.Automation.CompletionResultType]::ProviderContainer) {
+                        Write-Host -NoNewline "$([char]0x1b)]9280;D?file_type;directory$oscEnd"
+                    } elseif ($match.ResultType -eq [System.Management.Automation.CompletionResultType]::ProviderItem) {
+                        Write-Host -NoNewline "$([char]0x1b)]9280;D?file_type;file$oscEnd"
+                    }
                     if (-not [string]::IsNullOrEmpty($match.ToolTip) -and $match.ToolTip -ne $match.CompletionText) {
                         # Cmdlet/parameter tooltips can span multiple lines; collapse to one line.
                         $description = ($match.ToolTip -split '\r?\n' | Where-Object { $_.Trim() -ne '' }) -join ' '

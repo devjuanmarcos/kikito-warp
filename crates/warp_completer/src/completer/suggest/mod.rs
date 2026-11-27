@@ -345,7 +345,7 @@ impl SuggestionResults {
             let query_for_suggestion = if suggestion.suggestion.file_type.is_some() {
                 if self
                     .match_strategy
-                    .get_match_type(query, suggestion.replacement())
+                    .get_path_match_type(query, suggestion.replacement())
                     .is_none()
                 {
                     continue;
@@ -355,10 +355,14 @@ impl SuggestionResults {
                 query
             };
 
-            if let Some(match_type) = self
-                .match_strategy
-                .get_match_type(query_for_suggestion, suggestion.display())
-            {
+            let match_type = if suggestion.suggestion.file_type.is_some() {
+                self.match_strategy
+                    .get_path_match_type(query_for_suggestion, suggestion.display())
+            } else {
+                self.match_strategy
+                    .get_match_type(query_for_suggestion, suggestion.display())
+            };
+            if let Some(match_type) = match_type {
                 // If the suggestion is hidden, we should only show it if it's an exact match.
                 if suggestion.suggestion.is_hidden && !matches!(match_type, Match::Exact { .. }) {
                     continue;

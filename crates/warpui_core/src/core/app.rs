@@ -930,6 +930,10 @@ impl AppContext {
         &mut self,
         alert_data: AlertDialogWithCallbacks<AppModalCallback>,
     ) {
+        if alert_data.button_data.is_empty() {
+            report_error!("Cannot display a native modal without buttons");
+            return;
+        }
         let id = ModalId::new();
         let (button_titles, button_callbacks) = alert_data
             .button_data

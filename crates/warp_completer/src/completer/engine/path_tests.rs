@@ -106,6 +106,27 @@ fn dir_entry(file_name: &str) -> EngineDirEntry {
     }
 }
 
+#[test]
+fn wildcard_directory_completion_finds_front_projects() {
+    let ctx = MockPathCompletionContext::default().with_entries_in_pwd([
+        dir_entry("agora-vai-front"),
+        dir_entry("agora-vai-back"),
+        file_entry("notes-front"),
+    ]);
+    let suggestions = warpui_core::r#async::block_on(sorted_directories_relative_to(
+        &ParsedToken::new("*front"),
+        MatchStrategy::CaseInsensitive,
+        &ctx,
+    ));
+    assert_eq!(
+        suggestions
+            .iter()
+            .map(|item| item.suggestion.display.as_str())
+            .collect_vec(),
+        vec!["agora-vai-front/"]
+    );
+}
+
 #[cfg_attr(
     windows,
     ignore = "CORE-3696: path sorting comparison function needs separators"

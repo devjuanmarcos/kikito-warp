@@ -1151,7 +1151,9 @@ pub struct Workspace {
     /// Files of the expanded graph commit, keyed by its hash.
     local_workspace_git_commit_files: Option<(String, Vec<crate::local_git::CommitFile>)>,
     /// Changed file whose context menu is open: path, untracked, click position.
-    local_workspace_git_file_menu: Option<(String, bool, Vector2F)>,
+    local_workspace_git_file_menu: Option<(String, bool, bool, Vector2F)>,
+    local_workspace_git_context_menu: ViewHandle<Menu<WorkspaceAction>>,
+    local_workspace_git_menu_focus: (bool, bool),
     /// Click position of the open "⋯" menu of remote operations.
     local_workspace_git_sync_menu: Option<Vector2F>,
     local_workspace_git_name_form: Option<local_workspace::GitNameForm>,
@@ -2815,10 +2817,12 @@ impl Workspace {
             refresh.abort();
         }
         drop(self.local_workspace_git_watcher.take());
+        self.dismiss_local_git_menus(ctx);
         self.local_workspace_git_status = None;
         self.local_workspace_git_branches.clear();
         self.local_workspace_git_history.clear();
         self.local_workspace_git_panel.expanded_commit = None;
+        self.local_workspace_git_panel.history_menu = None;
         self.local_workspace_git_stashes.clear();
         self.local_workspace_git_remote_branches.clear();
         self.local_workspace_git_merging = None;
@@ -3034,6 +3038,12 @@ impl Workspace {
             .local_workspace_commit_input
             .as_ref(ctx)
             .buffer_text(ctx);
+        if message.trim().is_empty() {
+            self.local_workspace_git_error = Some(crate::local_git::GitError::EmptyCommitMessage.to_string());
+            ctx.focus(&self.local_workspace_commit_input);
+            ctx.notify();
+            return;
+        }
         let committed_files = self
             .local_workspace_git_status
             .as_ref()
@@ -3117,6 +3127,146 @@ impl Workspace {
         ));
     }
 
+    #[cfg(all(windows, feature = "local_fs"))]
+    fn show_local_git_discard_confirmation(&mut self, all: bool, ctx: &mut ViewContext<Self>) {
+        use warpui::modals::ModalButton;
+
+        let repository = self.local_workspace_git_path.clone();
+        let expected_path = self.local_workspace_git_discard_confirmation.clone();
+        let expected_confirmation = self.local_workspace_git_confirmation.clone();
+        let targets = if all {
+            let Some(status) = self.local_workspace_git_status.as_ref() else { return; };
+            status.discardable_paths(true)
+        } else {
+            expected_path.clone().into_iter().collect()
+        };
+        let (message, detail, primary_label) = if all {
+            let tracked = targets.iter().filter(|(_, untracked)| !untracked).count();
+            let untracked = targets.len() - tracked;
+            let total = targets.len();
+            if total == 0 { return; }
+            let mut paragraphs = Vec::new();
+            if untracked > 0 {
+                paragraphs.push(format!(
+                    "Tem certeza de que deseja EXCLUIR {} arquivo(s) não rastreado(s)? Você pode restaurá-los da Lixeira.",
+                    untracked,
+                ));
+            }
+            if tracked > 0 {
+                paragraphs.push(format!(
+                    "Tem certeza de que deseja descartar as alterações em {} arquivo(s) rastreado(s)?\n\nIsso é IRREVERSÍVEL!\nAs alterações da sua cópia de trabalho serão PERDIDAS se você continuar.",
+                    tracked,
+                ));
+            }
+            let label = if tracked == 0 { "Mover para a Lixeira".to_owned() } else { format!("Descartar todos os {total} arquivos") };
+            (paragraphs.join("\n\n"), "", label)
+        } else if let Some((path, untracked)) = &expected_path {
+            let name = Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+            if *untracked {
+                (
+                    format!("Tem certeza de que deseja EXCLUIR o arquivo não rastreado '{name}'?"),
+                    "Você pode restaurar este arquivo da Lixeira.",
+                    "Mover para a Lixeira".to_owned(),
+                )
+            } else {
+                (format!("Tem certeza de que deseja descartar as alterações em '{name}'?"), "", "Descartar arquivo".to_owned())
+            }
+        } else {
+            return;
+        };
+        let tracked_button = if all {
+            self.local_workspace_git_status.as_ref().and_then(|status| {
+                let tracked = status.discardable_paths(false).len();
+                (tracked > 0 && !status.untracked.is_empty()).then(|| {
+                    let repository = repository.clone();
+                    let expected_confirmation = expected_confirmation.clone();
+                    let targets = targets.iter().filter(|(_, untracked)| !untracked).cloned().collect::<Vec<_>>();
+                    ModalButton::for_view(
+                        format!("Descartar {tracked} arquivo(s) rastreado(s)"),
+                        move |workspace: &mut Self, ctx| {
+                            if workspace.local_workspace_git_path == repository
+                                && workspace.local_workspace_git_confirmation == expected_confirmation
+                            {
+                                workspace.handle_action(&WorkspaceAction::ConfirmDiscardLocalGitPaths(targets.clone()), ctx);
+                            }
+                        },
+                    )
+                })
+            })
+        } else { None };
+        let mut buttons = Vec::new();
+        if let Some(button) = tracked_button { buttons.push(button); }
+        buttons.extend(vec![
+                ModalButton::for_view(
+                    primary_label,
+                    move |workspace: &mut Self, ctx| {
+                        let same_target = workspace.local_workspace_git_path == repository
+                            && workspace.local_workspace_git_discard_confirmation == expected_path
+                            && workspace.local_workspace_git_confirmation == expected_confirmation;
+                        if same_target {
+                            workspace.handle_action(
+                                &WorkspaceAction::ConfirmDiscardLocalGitPaths(targets.clone()),
+                                ctx,
+                            );
+                        }
+                    },
+                ),
+                ModalButton::for_view("Cancelar", move |workspace: &mut Self, ctx| {
+                    workspace.handle_action(
+                        &if all { WorkspaceAction::CancelLocalGitConfirmation } else { WorkspaceAction::CancelDiscardLocalGitPath },
+                        ctx,
+                    );
+                }),
+        ]);
+        let dialog = AlertDialogWithCallbacks::for_view(
+            message,
+            detail,
+            buttons,
+            |_, _| {},
+        );
+        ctx.show_native_platform_modal(dialog);
+    }
+
+    fn dismiss_local_git_menus(&mut self, ctx: &mut ViewContext<Self>) {
+        self.local_workspace_git_file_menu = None;
+        self.local_workspace_git_sync_menu = None;
+        self.local_workspace_git_branch_menu = None;
+        self.local_workspace_git_panel.history_menu = None;
+        self.local_workspace_git_panel.commit_menu_open = false;
+        self.local_workspace_git_context_menu.update(ctx, |menu, ctx| menu.set_items(Vec::new(), ctx));
+        if self.local_workspace_git_context_menu.is_focused(ctx) {
+            if self.local_workspace_source_control_open && self.local_workspace_git_menu_focus.0 {
+                ctx.focus(&self.local_workspace_commit_input);
+            } else if self.local_workspace_source_control_open && self.local_workspace_git_menu_focus.1 {
+                ctx.focus(&self.local_workspace_git_branch_name_input);
+            } else if self.tabs.get(self.active_tab_index).is_some() {
+                ctx.focus(self.active_tab_pane_group());
+            } else {
+                ctx.focus_self();
+            }
+        }
+    }
+
+    fn open_local_git_context_menu(
+        &mut self,
+        items: Vec<MenuItem<WorkspaceAction>>,
+        position: Vector2F,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if !self.local_workspace_git_context_menu.is_focused(ctx) {
+            self.local_workspace_git_menu_focus = (
+                self.local_workspace_commit_input.is_focused(ctx),
+                self.local_workspace_git_branch_name_input.is_focused(ctx),
+            );
+        }
+        self.local_workspace_git_context_menu.update(ctx, |menu, ctx| {
+            menu.set_items(items, ctx);
+            menu.set_origin(Some(position));
+        });
+        ctx.focus(&self.local_workspace_git_context_menu);
+        ctx.notify();
+    }
+
     #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
     fn run_local_workspace_git_discard(&mut self, ctx: &mut ViewContext<Self>) {
         let Some((relative_path, untracked)) = self.local_workspace_git_discard_confirmation.take()
@@ -3142,6 +3292,7 @@ impl Workspace {
                     &repository_path,
                     Path::new(&relative_path),
                     untracked,
+                    crate::local_git::UntrackedDisposition::RecycleBin,
                 )
                 .await?;
                 crate::local_git::read_status(&repository_path).await
@@ -6447,6 +6598,8 @@ impl Workspace {
             local_workspace_git_confirmation: None,
             local_workspace_git_commit_files: None,
             local_workspace_git_file_menu: None,
+            local_workspace_git_context_menu: Self::build_local_git_context_menu(ctx),
+            local_workspace_git_menu_focus: (false, false),
             local_workspace_git_sync_menu: None,
             local_workspace_git_name_form: None,
             local_workspace_git_history_limit: GIT_HISTORY_LIMIT,
@@ -9445,6 +9598,23 @@ impl Workspace {
         ctx.subscribe_to_view(&menu, |me, _, event, ctx| {
             if let MenuEvent::Close { .. } = event {
                 me.show_header_toolbar_context_menu = None;
+                ctx.notify();
+            }
+        });
+        menu
+    }
+
+    fn build_local_git_context_menu(ctx: &mut ViewContext<Self>) -> ViewHandle<Menu<WorkspaceAction>> {
+        let menu = ctx.add_typed_action_view(|_| {
+            Menu::new()
+                .with_width(280.)
+                .with_drop_shadow()
+                .with_safe_triangle()
+                .prevent_interaction_with_other_elements()
+        });
+        ctx.subscribe_to_view(&menu, |workspace, _, event, ctx| {
+            if let MenuEvent::Close { .. } = event {
+                workspace.dismiss_local_git_menus(ctx);
                 ctx.notify();
             }
         });
@@ -15508,7 +15678,15 @@ impl Workspace {
             });
         }
 
+        let active_tab_ordering = index.cmp(&self.active_tab_index);
         let tab_data = self.tabs.remove(index);
+        // Close callbacks and empty-project landing can inspect the active pane before full
+        // activation below, so keep its positional index valid throughout the transition.
+        self.active_tab_index = match active_tab_ordering {
+            Ordering::Less => self.active_tab_index - 1,
+            Ordering::Equal => index.min(self.tabs.len() - 1),
+            Ordering::Greater => self.active_tab_index,
+        };
         let removed_workspace_tab_id = tab_data.workspace_tab_id.clone();
 
         let removed_pane_group_id = tab_data.pane_group.id();
@@ -15530,7 +15708,7 @@ impl Workspace {
             });
         }
 
-        match index.cmp(&self.active_tab_index) {
+        match active_tab_ordering {
             Ordering::Equal => {
                 // Activate the tab that was immediately after the closed one — to the
                 // right for horizontal tabs, below for vertical tabs. After removal that
@@ -15548,12 +15726,7 @@ impl Workspace {
                     self.activate_tab_internal(active_index, ctx);
                 }
             }
-            Ordering::Less => {
-                // If we are closing a tab before the active tab we need to adjust
-                // the active tab index.
-                self.active_tab_index -= 1;
-            }
-            _ => {}
+            Ordering::Less | Ordering::Greater => {}
         }
 
         self.remove_closed_local_workspace_tab(&removed_workspace_tab_id, ctx);
@@ -27591,6 +27764,9 @@ impl TypedActionView for Workspace {
             ToggleLocalWorkspaceSourceControl => {
                 self.local_workspace_source_control_open =
                     !self.local_workspace_source_control_open;
+                if !self.local_workspace_source_control_open {
+                    self.dismiss_local_git_menus(ctx);
+                }
                 ctx.notify();
             }
             ToggleLocalWorkspaceSourceControlForProject(project_id) => {
@@ -27603,6 +27779,9 @@ impl TypedActionView for Workspace {
                     self.select_local_workspace(Some(organization_id), Some(*project_id), ctx);
                     self.local_workspace_source_control_open =
                         !self.local_workspace_source_control_open;
+                    if !self.local_workspace_source_control_open {
+                        self.dismiss_local_git_menus(ctx);
+                    }
                     ctx.notify();
                 }
             }
@@ -27648,14 +27827,36 @@ impl TypedActionView for Workspace {
                 ctx.notify();
             }
             RequestLocalGitConfirmation(confirmation) => {
+                self.dismiss_local_git_menus(ctx);
                 self.local_workspace_git_confirmation = Some(confirmation.clone());
-                self.local_workspace_git_file_menu = None;
-                self.local_workspace_git_sync_menu = None;
+                #[cfg(all(windows, feature = "local_fs"))]
+                if matches!(confirmation, LocalGitConfirmation::DiscardAll) {
+                    self.show_local_git_discard_confirmation(true, ctx);
+                }
                 ctx.notify();
             }
             CancelLocalGitConfirmation => {
                 self.local_workspace_git_confirmation = None;
                 ctx.notify();
+            }
+            ConfirmDiscardLocalGitPaths(targets) => {
+                #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+                {
+                    self.local_workspace_git_confirmation = None;
+                    self.local_workspace_git_discard_confirmation = None;
+                    let targets = targets.clone();
+                    self.run_local_workspace_git_task(
+                        "Alterações descartadas",
+                        move |repository| async move {
+                            crate::local_git::discard_paths(
+                                &repository,
+                                &targets,
+                                crate::local_git::UntrackedDisposition::RecycleBin,
+                            ).await
+                        },
+                        ctx,
+                    );
+                }
             }
             ConfirmLocalGitAction => {
                 #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
@@ -27665,7 +27866,11 @@ impl TypedActionView for Workspace {
                             .run_local_workspace_git_task(
                                 "Alterações descartadas",
                                 |repository| async move {
-                                    crate::local_git::discard_all(&repository, true).await
+                                    crate::local_git::discard_all(
+                                        &repository,
+                                        true,
+                                        crate::local_git::UntrackedDisposition::RecycleBin,
+                                    ).await
                                 },
                                 ctx,
                             ),
@@ -27849,14 +28054,43 @@ impl TypedActionView for Workspace {
             }
             OpenLocalGitFileMenu {
                 path,
+                staged,
                 untracked,
                 position,
             } => {
-                self.local_workspace_git_file_menu = Some((path.clone(), *untracked, *position));
+                self.dismiss_local_git_menus(ctx);
+                self.local_workspace_git_file_menu = Some((path.clone(), *staged, *untracked, *position));
+                #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+                if let Some(repository) = &self.local_workspace_git_path {
+                    let items = local_workspace::git_file_menu_items(
+                        Path::new(repository), path, *staged, *untracked,
+                        self.local_workspace_git_operation_pending,
+                    );
+                    self.open_local_git_context_menu(items, *position, ctx);
+                }
                 ctx.notify();
             }
             DismissLocalGitFileMenu => {
                 self.local_workspace_git_file_menu = None;
+                ctx.notify();
+            }
+            OpenLocalGitHistoryMenu { commit, position } => {
+                self.dismiss_local_git_menus(ctx);
+                self.local_workspace_git_panel.history_menu = Some((commit.clone(), *position));
+                #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+                if let Some(commit) = self.local_workspace_git_history.iter().find(|entry| entry.hash == *commit) {
+                    let items = local_workspace::git_history_menu_items(
+                        commit,
+                        &self.local_workspace_git_branches,
+                        !self.local_workspace_git_remotes.is_empty(),
+                        self.local_workspace_git_operation_pending,
+                    );
+                    self.open_local_git_context_menu(items, *position, ctx);
+                }
+                ctx.notify();
+            }
+            DismissLocalGitHistoryMenu => {
+                self.local_workspace_git_panel.history_menu = None;
                 ctx.notify();
             }
             IgnoreLocalGitPath(path) => {
@@ -27895,6 +28129,7 @@ impl TypedActionView for Workspace {
                 }
             }
             OpenLocalGitSyncMenu(position) => {
+                self.dismiss_local_git_menus(ctx);
                 self.local_workspace_git_sync_menu = Some(*position);
                 ctx.notify();
             }
@@ -28162,8 +28397,10 @@ impl TypedActionView for Workspace {
                 ctx.notify();
             }
             RequestDiscardLocalGitPath { path, untracked } => {
-                self.local_workspace_git_file_menu = None;
+                self.dismiss_local_git_menus(ctx);
                 self.local_workspace_git_discard_confirmation = Some((path.clone(), *untracked));
+                #[cfg(all(windows, feature = "local_fs"))]
+                self.show_local_git_discard_confirmation(false, ctx);
                 ctx.notify();
             }
             ConfirmDiscardLocalGitPath => {
@@ -28213,6 +28450,7 @@ impl TypedActionView for Workspace {
                 );
             }
             OpenLocalGitBranchMenu(branch) => {
+                self.dismiss_local_git_menus(ctx);
                 self.local_workspace_git_branch_menu = Some(branch.clone());
                 ctx.notify();
             }
@@ -31324,21 +31562,11 @@ impl View for Workspace {
                         branch_name_input: self.local_workspace_git_branch_name_input.clone(),
                         error: git_status_error,
                         commit_input: self.local_workspace_commit_input.clone(),
-                        commit_message_empty: self
-                            .local_workspace_commit_input
-                            .as_ref(app)
-                            .buffer_text(app)
-                            .trim()
-                            .is_empty(),
                         commit_focused: self.local_workspace_commit_input.is_focused(app),
                         diff_preview: git_diff_preview,
                         amend_confirmation: self.local_workspace_git_amend_confirmation,
                         undo_confirmation: self.local_workspace_git_undo_confirmation,
                         revert_confirmation: self.local_workspace_git_revert_confirmation,
-                        discard_confirmation: self
-                            .local_workspace_git_discard_confirmation
-                            .as_ref()
-                            .map(|(path, untracked)| (path.as_str(), *untracked)),
                         operation_pending: git_operation_pending,
                         panel: &self.local_workspace_git_panel,
                         stashes: git_stashes,
@@ -31351,7 +31579,7 @@ impl View for Workspace {
                         history_truncated: self.local_workspace_git_history.len()
                             >= self.local_workspace_git_history_limit,
                         scroll_state: self.local_workspace_source_control_scroll.clone(),
-                        width: local_workspace::source_control_width(
+                        maximum_width: local_workspace::maximum_source_control_width(
                             local_workspace_model,
                             app.window_bounds(&self.window_id)
                                 .map_or(1280., |bounds| bounds.width()),
@@ -32618,14 +32846,14 @@ impl View for Workspace {
                 ),
             );
         }
-        if let (Some((path, untracked, position)), Some(repository)) = (
-            &self.local_workspace_git_file_menu,
-            self.local_workspace_git_path.as_deref(),
-        ) {
+        let git_menu_position = self.local_workspace_git_panel.history_menu.as_ref()
+            .map(|(_, position)| *position)
+            .or_else(|| self.local_workspace_git_file_menu.as_ref().map(|(_, _, _, position)| *position));
+        if let Some(position) = git_menu_position {
             stack.add_positioned_overlay_child(
-                local_workspace::git_file_menu(Path::new(repository), path, *untracked, appearance),
+                ChildView::new(&self.local_workspace_git_context_menu).finish(),
                 OffsetPositioning::offset_from_parent(
-                    *position,
+                    position,
                     ParentOffsetBounds::WindowByPosition,
                     ParentAnchor::TopLeft,
                     ChildAnchor::TopLeft,
@@ -32655,6 +32883,24 @@ impl View for Workspace {
                     PositionedElementOffsetBounds::WindowByPosition,
                     PositionedElementAnchor::BottomRight,
                     ChildAnchor::TopRight,
+                ),
+            );
+        }
+
+        #[cfg(not(windows))]
+        if let Some(dialog) = local_workspace::git_discard_dialog(
+            self.local_workspace_git_discard_confirmation.as_ref().map(|(path, untracked)| (path.as_str(), *untracked)),
+            matches!(self.local_workspace_git_confirmation, Some(LocalGitConfirmation::DiscardAll)),
+            self.local_workspace_git_operation_pending,
+            appearance,
+        ) {
+            stack.add_positioned_overlay_child(
+                dialog,
+                OffsetPositioning::offset_from_parent(
+                    vec2f(0., 0.),
+                    ParentOffsetBounds::WindowByPosition,
+                    ParentAnchor::Center,
+                    ChildAnchor::Center,
                 ),
             );
         }

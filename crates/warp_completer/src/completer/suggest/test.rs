@@ -28,6 +28,163 @@ mod windows_constants {
 #[cfg(windows)]
 use windows_constants::*;
 
+#[test]
+fn powershell_cd_wildcard_uses_bundled_signature_and_alias() {
+    for with_alias in [false, true] {
+        for has_matches in [false, true] {
+            let mut entries = vec![EngineDirEntry::test_dir("backend")];
+            if has_matches {
+                entries.extend([
+                    EngineDirEntry::test_dir("agora-vai-front"),
+                    EngineDirEntry::test_dir("other-front"),
+                ]);
+            }
+            let aliases = if with_alias {
+                HashMap::from([("cd".into(), "Set-Location".into())])
+            } else {
+                HashMap::new()
+            };
+            let ctx = FakeCompletionContext::new(CommandRegistry::default())
+                .with_shell_family(warp_util::path::ShellFamily::PowerShell)
+                .with_aliases(aliases)
+                .with_path_completion_context(
+                    MockPathCompletionContext::default().with_entries_in_pwd(entries),
+                );
+            let line = "cd *front";
+            let results = suggestions_for_test(
+                line,
+                line.len(),
+                CompleterOptions {
+                    match_strategy: MatchStrategy::Fuzzy,
+                    fallback_strategy: CompletionsFallbackStrategy::FilePaths,
+                    suggest_file_path_completions_only: false,
+                    parse_quotes_as_literals: false,
+                },
+                &ctx,
+            );
+            let Some(results) = results else {
+                assert!(
+                    !has_matches,
+                    "matching directories must produce completions"
+                );
+                continue;
+            };
+            assert_eq!(results.replacement_span, Span::new(3, 9));
+            let mut candidates = results
+                .prepare_for_query(results.replacement_span.slice(line), &['/'])
+                .into_iter()
+                .map(|item| item.suggestion.display.to_string())
+                .collect::<Vec<_>>();
+            candidates.sort();
+            let expected = if has_matches {
+                vec!["agora-vai-front/", "other-front/"]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                candidates, expected,
+                "alias={with_alias}, matches={has_matches}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wildcard_path_completions_survive_menu_filtering() {
+    let path_ctx = MockPathCompletionContext::default().with_entries_in_pwd([
+        EngineDirEntry::test_dir("agora-vai-front"),
+        EngineDirEntry::test_dir("agora-vai-back"),
+        EngineDirEntry::test_file("notes-front"),
+    ]);
+    let ctx = FakeCompletionContext::new(create_test_command_registry([cd_signature()]))
+        .with_path_completion_context(path_ctx);
+    assert_eq!(
+        get_filtered_suggestions_with_query(
+            "cd *front",
+            "*front",
+            MatchStrategy::CaseInsensitive,
+            &ctx,
+        ),
+        vec![((10..15).collect(), "agora-vai-front/".to_owned())],
+    );
+}
+
+#[test]
+fn wildcard_path_completion_tab_opens_matching_directories() {
+    let path_ctx = MockPathCompletionContext::default().with_entries_in_pwd([
+        EngineDirEntry::test_dir("agora-vai-front"),
+        EngineDirEntry::test_dir("agora-vai-frontend"),
+        EngineDirEntry::test_dir("painel front"),
+        EngineDirEntry::test_dir("ação-front"),
+        EngineDirEntry::test_dir("backend"),
+        EngineDirEntry::test_dir(".front"),
+        EngineDirEntry::test_file("notes-front"),
+    ]);
+    let ctx = FakeCompletionContext::new(create_test_command_registry([cd_signature()]))
+        .with_path_completion_context(path_ctx);
+    for query in ["*front", "*FRONT", "*front*"] {
+        let line = format!("cd {query}");
+        let result = suggestions_for_test(
+            &line,
+            line.len(),
+            CompleterOptions {
+                match_strategy: MatchStrategy::CaseInsensitive,
+                fallback_strategy: CompletionsFallbackStrategy::FilePaths,
+                suggest_file_path_completions_only: false,
+                parse_quotes_as_literals: false,
+            },
+            &ctx,
+        )
+        .unwrap();
+        let super::ExplicitTabCompletion::Open {
+            suggestions,
+            replacement_span,
+        } = result.explicit_tab_completion(query, &['/'])
+        else {
+            panic!("wildcard completion must open the directory picker for {query}");
+        };
+        assert_eq!(replacement_span, Span::new(3, line.len()));
+        let mut displayed = suggestions
+            .iter()
+            .map(|item| item.suggestion.display.as_str())
+            .collect::<Vec<_>>();
+        displayed.sort_unstable();
+        assert_eq!(
+            displayed,
+            vec![
+                "agora-vai-front/",
+                "agora-vai-frontend/",
+                "ação-front/",
+                "painel front/",
+            ],
+            "{query}"
+        );
+        let spaced = suggestions
+            .iter()
+            .find(|item| item.suggestion.display == "painel front/")
+            .unwrap();
+        assert_eq!(spaced.suggestion.replacement.as_str(), r"painel\ front/");
+        for suggestion in &suggestions {
+            let display_len = suggestion.suggestion.display.chars().count();
+            assert!(
+                suggestion
+                    .matching_indices
+                    .iter()
+                    .all(|index| *index < display_len)
+            );
+        }
+    }
+    assert_eq!(
+        complete_at_end_of_line_with_query(
+            "cd *missing",
+            "*missing",
+            MatchStrategy::CaseInsensitive,
+            &ctx
+        ),
+        Vec::<String>::new(),
+    );
+}
+
 #[cfg(unix)]
 mod unix_constants {
     pub(super) const TEST_WORK_DIR: &str = "/home/";

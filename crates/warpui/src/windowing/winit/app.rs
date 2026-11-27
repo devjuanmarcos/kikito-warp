@@ -49,6 +49,11 @@ pub enum CustomEvent {
     ActiveWindowChanged,
     /// Update the UI App using the given closure.
     UpdateUIApp(#[derivative(Debug = "ignore")] Box<dyn FnOnce(&mut AppContext) + Send + Sync>),
+    #[cfg(windows)]
+    NativePlatformModalResponse {
+        id: crate::modals::ModalId,
+        button_index: usize,
+    },
     RequestUserAttention {
         window_id: WindowId,
     },

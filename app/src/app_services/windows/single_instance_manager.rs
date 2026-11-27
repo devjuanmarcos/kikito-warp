@@ -45,7 +45,17 @@ static SOLE_INSTANCE_MUTEX: LazyLock<Mutex<Result<Option<MutexHandle>, Error>>> 
     LazyLock::new(|| Mutex::new(try_create_mutex()));
 
 pub(super) fn uri_named_pipe_name() -> String {
-    format!("Warp{:?}_URI_CHANNEL", ChannelState::channel())
+    profile_instance_name(
+        &format!("Warp{:?}_URI_CHANNEL", ChannelState::channel()),
+        ChannelState::data_profile().as_deref(),
+    )
+}
+
+fn profile_instance_name(base: &str, profile: Option<&str>) -> String {
+    match profile {
+        Some(profile) => format!("{base}-{}", url::form_urlencoded::byte_serialize(profile.as_bytes()).collect::<String>()),
+        None => base.to_owned(),
+    }
 }
 
 fn try_create_mutex() -> Result<Option<MutexHandle>, Error> {
@@ -57,7 +67,10 @@ fn try_create_mutex() -> Result<Option<MutexHandle>, Error> {
     // NOTE: This lock name must stay in sync with `AppMutexName` in
     // `script/windows/windows-installer.iss`, which the installer uses to detect whether Warp is
     // running.
-    let name = format!("Local\\Warp{:?}_SingleInstance", ChannelState::channel())
+    let name = profile_instance_name(
+        &format!("Local\\Warp{:?}_SingleInstance", ChannelState::channel()),
+        ChannelState::data_profile().as_deref(),
+    )
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect::<Vec<u16>>();
@@ -152,3 +165,7 @@ impl Entity for SingleInstanceManager {
 }
 
 impl SingletonEntity for SingleInstanceManager {}
+
+#[cfg(test)]
+#[path = "single_instance_manager_tests.rs"]
+mod tests;

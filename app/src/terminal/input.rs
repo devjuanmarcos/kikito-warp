@@ -9149,7 +9149,9 @@ impl Input {
                         replacement_start, ..
                     } => {
                         let replacement_start = *replacement_start;
-                        if self.is_classic_completions_enabled(ctx) {
+                        if self.is_classic_completions_enabled(ctx)
+                            || self.is_wildcard_path_completion_cycle(ctx)
+                        {
                             self.editor.update(ctx, |editor, ctx| {
                                 let cursor_end_offset =
                                     editor.end_byte_index_of_last_selection(ctx);
@@ -12302,7 +12304,7 @@ impl Input {
         // then we should close the completion menu because the result set
         // was based on a different query.
         //
-        // Classic completions get an exemption from this check, but only for
+        // Classic completions and wildcard path cycling get an exemption, but only for
         // system-applied edits: when the completion system cycles through fuzzy
         // matches it rewrites the buffer to each candidate, and the text up to the
         // cursor may no longer start with the original buffer text. Keeping the
@@ -12313,7 +12315,9 @@ impl Input {
         // Backspace past the replacement boundary would leave stale suggestions on
         // screen (and an empty prefix would re-show the entire original result set).
         if !text_up_to_cursor.starts_with(buffer_text_original)
-            && (!self.is_classic_completions_enabled(ctx) || is_user_edit)
+            && (!(self.is_classic_completions_enabled(ctx)
+                || self.is_wildcard_path_completion_cycle(ctx))
+                || is_user_edit)
         {
             // Close the input suggestions since the buffer was edited to no longer
             // contain the text that triggered tab completion.
@@ -12323,11 +12327,13 @@ impl Input {
             // cursor
             let current_word = &editor_text[replacement_start..cursor_position.as_usize()];
 
-            if self.is_classic_completions_enabled(ctx) {
+            if self.is_classic_completions_enabled(ctx)
+                || self.is_wildcard_path_completion_cycle(ctx)
+            {
                 let current_selected_item =
                     self.input_suggestions.as_ref(ctx).get_selected_item_text();
                 if current_selected_item.is_some_and(|selected| selected == current_word) {
-                    // If we're in classic completion mode and the selected item is equal
+                    // If we're cycling completions and the selected item is equal
                     // to the current word, then we should keep the menu open; the user is cycling.
                     // We early-return because we don't want to filter the menu based on the
                     // selected item.
@@ -12651,6 +12657,26 @@ impl Input {
         (FeatureFlag::ClassicCompletions.is_enabled()
             && *InputSettings::as_ref(ctx).classic_completions_mode)
             || FeatureFlag::ForceClassicCompletions.is_enabled()
+    }
+
+    fn is_wildcard_path_completion_cycle(&self, ctx: &AppContext) -> bool {
+        let InputSuggestionsMode::CompletionSuggestions {
+            buffer_text_original,
+            completion_results,
+            trigger: CompletionsTrigger::Keybinding,
+            ..
+        } = self.suggestions_mode_model.as_ref(ctx).mode()
+        else {
+            return false;
+        };
+        completion_results
+            .replacement_span
+            .slice(buffer_text_original)
+            .contains(['*', '?'])
+            && completion_results
+                .suggestions
+                .iter()
+                .any(|item| item.suggestion.file_type.is_some())
     }
 
     fn should_expand_aliases(&self, ctx: &mut ViewContext<Self>) -> bool {
@@ -13227,7 +13253,15 @@ impl Input {
                 let buffer_text_original = buffer_text
                     [0..self.start_byte_index_of_last_selection(ctx).as_usize()]
                     .to_string();
-                let decision = if completions_trigger == CompletionsTrigger::Keybinding {
+                let cycle_wildcard_paths = completions_trigger == CompletionsTrigger::Keybinding
+                    && query.contains(['*', '?'])
+                    && results
+                        .prepare_for_query(query, self.path_separators(ctx).all)
+                        .iter()
+                        .any(|item| item.suggestion.file_type.is_some());
+                let decision = if completions_trigger == CompletionsTrigger::Keybinding
+                    && !cycle_wildcard_paths
+                {
                     results.explicit_tab_completion(query, self.path_separators(ctx).all)
                 } else {
                     ExplicitTabCompletion::Open {
@@ -13236,7 +13270,7 @@ impl Input {
                         replacement_span: results.replacement_span,
                     }
                 };
-                let prepared_suggestions: Vec<PreparedSuggestion> = match decision {
+                let mut prepared_suggestions: Vec<PreparedSuggestion> = match decision {
                     ExplicitTabCompletion::NoAction => {
                         self.suggestions_mode_model.update(ctx, |model, ctx| {
                             model.set_mode(InputSuggestionsMode::Closed, ctx);
@@ -13271,6 +13305,12 @@ impl Input {
                     }
                     ExplicitTabCompletion::Open { suggestions, .. } => suggestions,
                 };
+                if cycle_wildcard_paths {
+                    prepared_suggestions.retain(|item| item.suggestion.file_type.is_some());
+                    prepared_suggestions.sort_by(|left, right| {
+                        left.suggestion.display.cmp(&right.suggestion.display)
+                    });
+                }
 
                 // If not using completions as you type, then
                 // clear any autosuggestions when tab completions are open.
@@ -13316,11 +13356,12 @@ impl Input {
                     );
                 });
 
-                let preselect_option = if self.is_classic_completions_enabled(ctx) {
-                    TabCompletionsPreselectOption::Unselected
-                } else {
-                    TabCompletionsPreselectOption::First
-                };
+                let preselect_option =
+                    if self.is_classic_completions_enabled(ctx) && !cycle_wildcard_paths {
+                        TabCompletionsPreselectOption::Unselected
+                    } else {
+                        TabCompletionsPreselectOption::First
+                    };
 
                 self.input_suggestions
                     .update(ctx, |input_suggestions, ctx| {
@@ -13680,6 +13721,11 @@ impl Input {
             None
         };
         if let Some(replacement_start) = replacement_start_opt {
+            if self.is_wildcard_path_completion_cycle(ctx) {
+                self.input_suggestions
+                    .update(ctx, |suggestions, ctx| suggestions.select_next(ctx));
+                return;
+            }
             // The completions menu is already open, in which there are two cases.
             // Case 1: There is a common prefix amongst filtered suggestions that we could fill; so
             //         we fill it in buffer.
@@ -13818,6 +13864,14 @@ impl Input {
         };
         let completions_while_typing = self.is_completions_while_typing_turned_on(app);
         let selected_item = self.input_suggestions.as_ref(app).get_selected_item_text();
+        if self.is_wildcard_path_completion_cycle(app) {
+            let buffer_text = self.editor.as_ref(app).buffer_text(app);
+            if selected_item
+                .is_some_and(|selected| buffer_text.get(*replacement_start..) == Some(selected))
+            {
+                return false;
+            }
+        }
 
         // If classic completions is enabled, accept the suggestion if an item is selected.
         if self.is_classic_completions_enabled(app) {

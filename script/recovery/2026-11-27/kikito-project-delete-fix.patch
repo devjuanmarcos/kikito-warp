@@ -1,0 +1,108 @@
+diff --git a/app/src/workspace/view.rs b/app/src/workspace/view.rs
+index 8235f9021..0e0003386 100644
+--- a/app/src/workspace/view.rs
++++ b/app/src/workspace/view.rs
+@@ -15508,7 +15508,15 @@ impl Workspace {
+             });
+         }
+ 
++        let active_tab_ordering = index.cmp(&self.active_tab_index);
+         let tab_data = self.tabs.remove(index);
++        // Close callbacks and empty-project landing can inspect the active pane before full
++        // activation below, so keep its positional index valid throughout the transition.
++        self.active_tab_index = match active_tab_ordering {
++            Ordering::Less => self.active_tab_index - 1,
++            Ordering::Equal => index.min(self.tabs.len() - 1),
++            Ordering::Greater => self.active_tab_index,
++        };
+         let removed_workspace_tab_id = tab_data.workspace_tab_id.clone();
+ 
+         let removed_pane_group_id = tab_data.pane_group.id();
+@@ -15530,7 +15538,7 @@ impl Workspace {
+             });
+         }
+ 
+-        match index.cmp(&self.active_tab_index) {
++        match active_tab_ordering {
+             Ordering::Equal => {
+                 // Activate the tab that was immediately after the closed one — to the
+                 // right for horizontal tabs, below for vertical tabs. After removal that
+@@ -15548,12 +15556,7 @@ impl Workspace {
+                     self.activate_tab_internal(active_index, ctx);
+                 }
+             }
+-            Ordering::Less => {
+-                // If we are closing a tab before the active tab we need to adjust
+-                // the active tab index.
+-                self.active_tab_index -= 1;
+-            }
+-            _ => {}
++            Ordering::Less | Ordering::Greater => {}
+         }
+ 
+         self.remove_closed_local_workspace_tab(&removed_workspace_tab_id, ctx);
+diff --git a/app/src/workspace/view_tests.rs b/app/src/workspace/view_tests.rs
+index 9aaa0f350..162a27718 100644
+--- a/app/src/workspace/view_tests.rs
++++ b/app/src/workspace/view_tests.rs
+@@ -2810,6 +2810,60 @@ fn test_confirmation_dialog_dont_show_again() {
+     });
+ }
+ 
++#[test]
++fn test_remove_project_with_active_last_tab_keeps_workspace_open() {
++    App::test((), |mut app| async move {
++        initialize_app(&mut app);
++        let workspace = mock_workspace(&mut app);
++
++        workspace.update(&mut app, |workspace, ctx| {
++            workspace.add_terminal_tab(false, ctx);
++            let first_tab = workspace.tabs[0].workspace_tab_id.clone();
++            let last_tab = workspace.tabs[1].workspace_tab_id.clone();
++            let surviving_pane_group = workspace.tabs[0].pane_group.id();
++            let project = workspace.local_workspace.update(ctx, |model, ctx| {
++                let organization = model.add_organization("Crash regression").unwrap();
++                let surviving = model
++                    .add_project(organization, "Keep", "C:/kikito-regression/keep")
++                    .unwrap();
++                let removed = model
++                    .add_project(organization, "Remove", "C:/kikito-regression/remove")
++                    .unwrap();
++                let first = model.ensure_tab_identity(&first_tab).unwrap();
++                let last = model.ensure_tab_identity(&last_tab).unwrap();
++                model.assign_tab(surviving, first).unwrap();
++                model.assign_tab(removed, last).unwrap();
++                model.select_project(removed).unwrap();
++                ctx.notify();
++                removed
++            });
++            workspace.activate_tab(1, ctx);
++
++            workspace
++                .submit_local_workspace_change(
++                    &local_workspace::create_dialog::CreateDialogKind::RemoveProject(project),
++                    String::new(),
++                    None,
++                    String::new(),
++                    None,
++                    ctx,
++                )
++                .unwrap();
++
++            assert!(
++                workspace
++                    .local_workspace
++                    .as_ref(ctx)
++                    .project(project)
++                    .is_none()
++            );
++            assert_eq!(workspace.tabs[0].pane_group.id(), surviving_pane_group);
++            assert_eq!(workspace.active_tab_pane_group().id(), surviving_pane_group);
++            assert_eq!(workspace.tab_count(), 2);
++        });
++    });
++}
++
+ #[test]
+ fn test_close_last_tab_skip_confirmation() {
+     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);

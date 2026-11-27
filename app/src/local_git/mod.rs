@@ -1,10 +1,13 @@
 mod diff;
+mod contents;
 mod errors;
 mod operations;
 mod repository;
 mod status;
 
 use std::path::{Path, PathBuf};
+
+pub(crate) use contents::{GitDiffComparison, GitDiffContents, read_diff_contents};
 
 pub(crate) use diff::{DiffLine, DiffLineKind};
 pub(crate) use diff::{parse_diff_hunks, parse_unified_diff};
@@ -54,6 +57,12 @@ pub(crate) struct LocalCommit {
     /// Decorations as `git log --format=%D` prints them, e.g. `HEAD -> main`, `origin/main`,
     /// `tag: v1.4.0`.
     pub refs: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UntrackedDisposition {
+    RecycleBin,
+    Permanent,
 }
 
 impl LocalGitService {
@@ -198,8 +207,23 @@ impl LocalGitService {
         self.unstage(Path::new(".")).await
     }
 
-    async fn discard_worktree(&self, path: &Path, untracked: bool) -> Result<(), GitError> {
+    async fn discard_worktree(
+        &self,
+        path: &Path,
+        untracked: bool,
+        disposition: UntrackedDisposition,
+    ) -> Result<(), GitError> {
         operations::validate_path(path)?;
+        let status = self.status().await?;
+        if status.conflicted.iter().any(|file| Path::new(&file.path) == path) {
+            return Err(GitError::UnresolvedConflict);
+        }
+        if untracked && disposition == UntrackedDisposition::RecycleBin {
+            if !status.untracked.iter().any(|file| Path::new(&file.path) == path) {
+                return Err(GitError::InvalidReference);
+            }
+            return recycle_paths(vec![self.root.join(path)]).await;
+        }
         execute(
             &self.root,
             GitOperation::DiscardWorktree {
@@ -443,10 +467,11 @@ pub(crate) async fn discard_worktree(
     repository: &Path,
     path: &Path,
     untracked: bool,
+    disposition: UntrackedDisposition,
 ) -> Result<(), GitError> {
     LocalGitService::open(repository)
         .await?
-        .discard_worktree(path, untracked)
+        .discard_worktree(path, untracked, disposition)
         .await
 }
 
@@ -564,13 +589,58 @@ fn parse_history(output: &str) -> Result<Vec<LocalCommit>, GitError> {
 mod tests;
 
 /// Discards every working-tree change; `remove_untracked` also deletes untracked files.
-pub(crate) async fn discard_all(repository: &Path, remove_untracked: bool) -> Result<(), GitError> {
+pub(crate) async fn discard_all(
+    repository: &Path,
+    remove_untracked: bool,
+    disposition: UntrackedDisposition,
+) -> Result<(), GitError> {
     let service = LocalGitService::open(repository).await?;
-    service.run(GitOperation::RestoreAllWorktree).await?;
-    if remove_untracked {
-        service.run(GitOperation::CleanUntracked).await?;
+    let status = service.status().await?;
+    let targets = status.discardable_paths(remove_untracked);
+    discard_paths(repository, &targets, disposition).await
+}
+
+pub(crate) async fn discard_paths(
+    repository: &Path,
+    targets: &[(String, bool)],
+    disposition: UntrackedDisposition,
+) -> Result<(), GitError> {
+    let service = LocalGitService::open(repository).await?;
+    let status = service.status().await?;
+    let mut recycle = Vec::new();
+    for (path, untracked) in targets {
+        operations::validate_path(Path::new(path))?;
+        if status.conflicted.iter().any(|file| file.path == *path) {
+            return Err(GitError::UnresolvedConflict);
+        }
+        if path == "." || status.untracked.iter().any(|file| file.path == *path) != *untracked {
+            return Err(GitError::InvalidReference);
+        }
+        if *untracked && disposition == UntrackedDisposition::RecycleBin {
+            recycle.push(service.root.join(path));
+        }
+    }
+    recycle_paths(recycle).await?;
+    for (path, untracked) in targets {
+        if *untracked && disposition == UntrackedDisposition::RecycleBin {
+            continue;
+        }
+        if !*untracked && !status.unstaged.iter().chain(&status.conflicted).any(|file| file.path == *path) {
+            continue;
+        }
+        service.discard_worktree(Path::new(path), *untracked, disposition).await?;
     }
     Ok(())
+}
+
+async fn recycle_paths(paths: Vec<PathBuf>) -> Result<(), GitError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    blocking::unblock(move || {
+        trash::delete_all(paths).map_err(|_| GitError::RecycleBinUnavailable)
+    })
+    .await
 }
 
 pub(crate) async fn delete_local_branch(

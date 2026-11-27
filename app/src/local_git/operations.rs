@@ -99,6 +99,13 @@ pub(super) enum GitOperation {
     CherryPick { commit: String },
     RevertCommit { commit: String },
     CommitFiles { commit: String },
+    CommitParents { commit: String },
+    ReadTreeEntry { revision: String, path: PathBuf },
+    ReadIndexEntry { path: PathBuf },
+    ReadBlob { object: String },
+    DiffRenames { before: String, after: String },
+    ReadFileMode,
+    ReadDiffAttribute { path: PathBuf },
     ResolveConflict { path: PathBuf, theirs: bool },
     Init,
 }
@@ -117,7 +124,14 @@ impl GitOperation {
             | Self::Remotes
             | Self::RemoteUrl { .. }
             | Self::StashList
-            | Self::CommitFiles { .. } => OperationKind::LocalRead,
+            | Self::CommitFiles { .. }
+            | Self::CommitParents { .. }
+            | Self::ReadTreeEntry { .. }
+            | Self::ReadIndexEntry { .. }
+            | Self::ReadBlob { .. }
+            | Self::DiffRenames { .. }
+            | Self::ReadFileMode
+            | Self::ReadDiffAttribute { .. } => OperationKind::LocalRead,
             Self::Diff { .. } => OperationKind::LocalRead,
             Self::Stage { .. }
             | Self::CheckoutBranch { .. }
@@ -164,6 +178,13 @@ impl GitOperation {
 
     pub(super) fn arguments(&self) -> Vec<String> {
         match self {
+            Self::CommitParents { commit } => vec!["rev-list".into(), "--parents".into(), "--max-count=1".into(), commit.clone(), "--".into()],
+            Self::ReadTreeEntry { revision, path } => vec!["ls-tree".into(), "-z".into(), revision.clone(), "--".into(), literal_pathspec(path)],
+            Self::ReadIndexEntry { path } => vec!["ls-files".into(), "--stage".into(), "-z".into(), "--".into(), literal_pathspec(path)],
+            Self::ReadBlob { object } => vec!["cat-file".into(), "blob".into(), object.clone()],
+            Self::DiffRenames { before, after } => vec!["diff-tree".into(), "--no-commit-id".into(), "-r".into(), "--name-status".into(), "-z".into(), "-M".into(), before.clone(), after.clone(), "--".into()],
+            Self::ReadFileMode => vec!["config".into(), "--type=bool".into(), "--default=true".into(), "core.filemode".into()],
+            Self::ReadDiffAttribute { path } => vec!["check-attr".into(), "-z".into(), "diff".into(), "--".into(), path.to_string_lossy().into_owned()],
             Self::Status => vec![
                 "status".into(),
                 "--porcelain=v2".into(),
@@ -393,6 +414,11 @@ impl GitOperation {
 
     pub(super) fn label(&self) -> &'static str {
         match self {
+            Self::CommitParents { .. } => "ler o commit e seus pais",
+            Self::ReadTreeEntry { .. } | Self::ReadIndexEntry { .. } | Self::ReadBlob { .. } => "ler o conteúdo do arquivo no Git",
+            Self::DiffRenames { .. } => "ler os renomes da comparação",
+            Self::ReadFileMode => "ler a configuração de modo dos arquivos",
+            Self::ReadDiffAttribute { .. } => "ler o atributo de comparação do arquivo",
             Self::Status => "ler o estado do repositório",
             Self::DiscoverRepository => "identificar o repositório local",
             Self::LocalBranches => "listar as branches locais",

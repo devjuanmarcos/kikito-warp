@@ -1,15 +1,25 @@
 mod changes;
 mod commit;
+#[cfg(not(windows))]
+mod confirmation;
 mod diff;
 mod extras;
 mod graph;
+mod menus;
 mod refs;
+
+pub(crate) use menus::{file_items, history_items};
+
+#[cfg(not(windows))]
+pub(crate) use confirmation::discard_dialog;
 
 use crate::appearance::Appearance;
 use crate::editor::EditorView;
 use crate::local_git::{CommitFile, LocalBranch, LocalCommit, LocalStash, RepositoryStatus};
 use warpui::ViewHandle;
-use warpui::elements::{ClippedScrollStateHandle, Element};
+use warpui::elements::{
+    ClippedScrollStateHandle, Element, ResizableStateHandle, resizable_state_handle,
+};
 
 #[derive(Clone, Default)]
 pub(crate) struct DiffPreview {
@@ -70,6 +80,8 @@ pub enum GitRemoteAction {
 /// Presentation state of the panel, kept apart from the repository data.
 #[derive(Clone, Default)]
 pub(crate) struct GitPanelState {
+    pub layout: GitPanelLayout,
+    pub history_menu: Option<(String, warpui::geometry::vector::Vector2F)>,
     pub repositories_collapsed: bool,
     pub changes_collapsed: bool,
     pub stashes_collapsed: bool,
@@ -84,6 +96,23 @@ pub(crate) struct GitPanelState {
     pub note: Option<String>,
     /// Unix time in milliseconds of the last successful fetch.
     pub last_fetch_ms: Option<i64>,
+}
+
+#[derive(Clone)]
+pub(crate) struct GitPanelLayout {
+    pub width: ResizableStateHandle,
+    pub changes_height: ResizableStateHandle,
+    pub graph_scroll: ClippedScrollStateHandle,
+}
+
+impl Default for GitPanelLayout {
+    fn default() -> Self {
+        Self {
+            width: resizable_state_handle(380.),
+            changes_height: resizable_state_handle(360.),
+            graph_scroll: ClippedScrollStateHandle::default(),
+        }
+    }
 }
 
 /// One repository found in the project folder, as the "Repositórios" list shows it.
@@ -112,13 +141,11 @@ pub(crate) struct SourceControl<'a> {
     pub branch_name_input: ViewHandle<EditorView>,
     pub error: Option<&'a str>,
     pub commit_input: ViewHandle<EditorView>,
-    pub commit_message_empty: bool,
     pub commit_focused: bool,
     pub diff_preview: Option<&'a DiffPreview>,
     pub amend_confirmation: bool,
     pub undo_confirmation: bool,
     pub revert_confirmation: bool,
-    pub discard_confirmation: Option<(&'a str, bool)>,
     pub operation_pending: bool,
     pub panel: &'a GitPanelState,
     pub stashes: &'a [LocalStash],
@@ -135,13 +162,7 @@ pub(crate) struct SourceControl<'a> {
     /// The graph shows the newest commits only; more can be loaded.
     pub history_truncated: bool,
     pub scroll_state: ClippedScrollStateHandle,
-    /// Panel width, see [`panel_width`].
-    pub width: f32,
-}
-
-/// The kit sizes the panel to 34% of the main area, clamped to 300–380px.
-pub(crate) fn panel_width(main_area_width: f32) -> f32 {
-    (main_area_width * 0.34).clamp(300., 380.)
+    pub maximum_width: f32,
 }
 
 pub(super) fn render(

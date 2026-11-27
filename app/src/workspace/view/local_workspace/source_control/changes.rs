@@ -6,7 +6,8 @@ use warp_core::ui::theme::Fill;
 use warpui::elements::new_scrollable::{NewScrollable, ScrollableAppearance, SingleAxisConfig};
 use warpui::elements::{
     Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, Element, Expanded, Flex,
-    Hoverable, MainAxisAlignment, MainAxisSize, ParentElement, ScrollbarWidth, Shrinkable, Text,
+    DragBarSide, Hoverable, MainAxisAlignment, MainAxisSize, ParentElement, Resizable,
+    ScrollbarWidth, Shrinkable, Text,
     Wrap,
 };
 use warpui::fonts::{Properties, Weight};
@@ -27,7 +28,7 @@ use crate::workspace::view::local_workspace::ws_style::{
 const HEADER_HEIGHT: f32 = 35.;
 const SECTION_HEADER_HEIGHT: f32 = 27.;
 const LIST_HEADER_HEIGHT: f32 = 22.;
-const FILE_ROW_HEIGHT: f32 = 24.;
+const FILE_ROW_HEIGHT: f32 = 22.;
 const FOOTER_HEIGHT: f32 = 29.;
 const VISIBLE_REFS: usize = 2;
 
@@ -128,7 +129,6 @@ pub(super) fn render(
     sections.add_child(changes_section(&source_control, appearance));
     if source_control.status.is_some() {
         sections.add_child(super::extras::stash_section(&source_control, appearance));
-        sections.add_child(graph_section(&source_control, appearance));
     }
     let scrollable = NewScrollable::vertical(
         SingleAxisConfig::Clipped {
@@ -142,20 +142,59 @@ pub(super) fn render(
     .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, true))
     .finish();
 
-    let panel = Flex::column()
+    let mut panel = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(header(&source_control, appearance))
-        .with_child(Expanded::new(1., scrollable).finish())
-        .with_child(footer(&source_control, appearance))
+        .with_child(header(&source_control, appearance));
+    if source_control.status.is_some() && !source_control.panel.graph_collapsed {
+        panel.add_child(
+            Resizable::new(
+                source_control.panel.layout.changes_height.clone(),
+                ConstrainedBox::new(scrollable)
+                    .with_height(source_control.panel.layout.changes_height.lock().unwrap().size())
+                    .finish(),
+            )
+                .with_dragbar_side(DragBarSide::Bottom)
+                .on_resize(|ctx, _| ctx.notify())
+                .with_bounds_callback(Box::new(|window| {
+                    let maximum = (window.y() - 200.).max(80.);
+                    (80., maximum)
+                }))
+                .finish(),
+        );
+        let graph = NewScrollable::vertical(
+            SingleAxisConfig::Clipped {
+                handle: source_control.panel.layout.graph_scroll.clone(),
+                child: graph_section(&source_control, appearance),
+            },
+            theme.sub_text_color(background).into(),
+            theme.font_color(background).into(),
+            warpui::elements::Fill::None,
+        )
+        .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, true))
         .finish();
-    ConstrainedBox::new(
-        Container::new(panel)
+        panel.add_child(Expanded::new(1., graph).finish());
+    } else {
+        panel.add_child(Expanded::new(1., scrollable).finish());
+        if source_control.status.is_some() {
+            panel.add_child(graph_section(&source_control, appearance));
+        }
+    }
+    panel.add_child(footer(&source_control, appearance));
+    let maximum_width = source_control.maximum_width;
+    Resizable::new(
+        source_control.panel.layout.width.clone(),
+        Container::new(panel.finish())
             .with_background(background)
             .with_border(Border::left(1.).with_border_fill(theme.outline()))
             .finish(),
     )
-    .with_width(source_control.width)
+    .with_dragbar_side(DragBarSide::Left)
+    .on_resize(|ctx, _| ctx.notify())
+    .with_bounds_callback(Box::new(move |window| {
+        let maximum = (window.x() - 200.).min(maximum_width).max(220.);
+        (220., maximum)
+    }))
     .finish()
 }
 
@@ -470,8 +509,7 @@ fn changes_section(
         ));
     }
     if let Some(
-        confirmation @ (super::GitConfirmation::DiscardAll
-        | super::GitConfirmation::DeleteBranch(_)),
+        confirmation @ super::GitConfirmation::DeleteBranch(_),
     ) = source_control.confirmation
     {
         section.add_child(super::extras::confirmation_row(
@@ -498,14 +536,6 @@ fn changes_section(
     {
         section.add_child(super::extras::confirmation_row(
             confirmation,
-            source_control.operation_pending,
-            appearance,
-        ));
-    }
-    if let Some((path, untracked)) = source_control.discard_confirmation {
-        section.add_child(discard_confirmation_row(
-            path,
-            untracked,
             source_control.operation_pending,
             appearance,
         ));
@@ -683,7 +713,7 @@ fn file_row(
             13.,
         ))
         .with_child(
-            Text::new_inline(name, appearance.ui_font_family(), 12.)
+            Text::new_inline(name, appearance.ui_font_family(), 13.)
                 .with_color(if deleted {
                     theme.sub_text_color(background).into()
                 } else {
@@ -695,7 +725,7 @@ fn file_row(
         .with_child(
             Expanded::new(
                 1.,
-                Text::new_inline(dir, appearance.ui_font_family(), 11.)
+                Text::new_inline(dir, appearance.ui_font_family(), 12.)
                     .with_color(theme.hint_text_color(background).into())
                     .soft_wrap(false)
                     .with_clip(ClipConfig::ellipsis())
@@ -809,6 +839,7 @@ fn file_row(
         .on_right_mouse_down(move |ctx, _, position, _| {
             ctx.dispatch_typed_action(WorkspaceAction::OpenLocalGitFileMenu {
                 path: menu_path.clone(),
+                staged,
                 untracked,
                 position,
             });
@@ -1082,7 +1113,7 @@ fn graph_row(
         .with_child(
             Expanded::new(
                 1.,
-                Text::new_inline(commit.subject.clone(), appearance.ui_font_family(), 12.)
+                Text::new_inline(commit.subject.clone(), appearance.ui_font_family(), 13.)
                     .with_style(if head {
                         Properties::default().weight(Weight::Semibold)
                     } else {
@@ -1099,6 +1130,21 @@ fn graph_row(
             )
             .finish(),
         );
+    line.add_child(
+        Container::new(
+            ConstrainedBox::new(
+                Text::new_inline(commit.author.clone(), appearance.ui_font_family(), 13.)
+                    .with_color(theme.hint_text_color(background).into())
+                    .soft_wrap(false)
+                    .with_clip(ClipConfig::ellipsis())
+                    .finish(),
+            )
+            .with_max_width(120.)
+            .finish(),
+        )
+        .with_margin_left(8.)
+        .finish(),
+    );
     if !labels.is_empty() {
         let mut pills = Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -1120,6 +1166,7 @@ fn graph_row(
         line.add_child(Container::new(pills.finish()).with_margin_left(6.).finish());
     }
     let hash = commit.hash.clone();
+    let menu_hash = hash.clone();
     let line = Hoverable::new(
         mouse_state("git-graph-row", stable_key(&hash, LocalGitDiffKind::Staged)),
         move |mouse| {
@@ -1139,6 +1186,15 @@ fn graph_row(
         ctx.dispatch_typed_action(WorkspaceAction::ToggleLocalGitCommitDetails(hash.clone()))
     })
     .finish();
+    let line = warpui::elements::EventHandler::new(line)
+        .on_right_mouse_down(move |ctx, _, position, _| {
+            ctx.dispatch_typed_action(WorkspaceAction::OpenLocalGitHistoryMenu {
+                commit: menu_hash.clone(),
+                position,
+            });
+            warpui::elements::DispatchEventResult::StopPropagation
+        })
+        .finish();
     if expanded.is_none() {
         return line;
     }
@@ -1389,59 +1445,6 @@ fn message(text: &str, appearance: &Appearance, is_error: bool) -> Box<dyn Eleme
     .with_padding_right(14.)
     .with_padding_top(6.)
     .with_padding_bottom(6.)
-    .finish()
-}
-
-fn discard_confirmation_row(
-    path: &str,
-    untracked: bool,
-    operation_pending: bool,
-    appearance: &Appearance,
-) -> Box<dyn Element> {
-    let theme = appearance.theme();
-    let detail = if untracked {
-        "O arquivo será removido do disco."
-    } else {
-        "As alterações não preparadas serão descartadas."
-    };
-    let mut actions = Flex::row().with_spacing(6.);
-    if !operation_pending {
-        actions.add_child(small_secondary_button(
-            Icon::Retry,
-            "Descartar",
-            WorkspaceAction::ConfirmDiscardLocalGitPath,
-            ("git-discard-confirm", 0),
-            appearance,
-        ));
-    }
-    actions.add_child(small_secondary_button(
-        Icon::X,
-        "Cancelar",
-        WorkspaceAction::CancelDiscardLocalGitPath,
-        ("git-discard-cancel", 0),
-        appearance,
-    ));
-    Container::new(
-        Flex::column()
-            .with_spacing(6.)
-            .with_child(
-                Text::new(
-                    format!("Descartar {path}? {detail}"),
-                    appearance.ui_font_family(),
-                    11.,
-                )
-                .with_color(theme.ui_error_color())
-                .finish(),
-            )
-            .with_child(actions.finish())
-            .finish(),
-    )
-    .with_background(fg_overlay(theme, 5))
-    .with_uniform_padding(8.)
-    .with_margin_left(10.)
-    .with_margin_right(10.)
-    .with_margin_bottom(8.)
-    .with_corner_radius(radius(4.))
     .finish()
 }
 

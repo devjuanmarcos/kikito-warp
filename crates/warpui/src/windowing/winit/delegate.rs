@@ -609,8 +609,11 @@ impl platform::Delegate for AppDelegate {
         }
     }
 
-    fn show_native_platform_modal(&self, _id: ModalId, _modal: AlertDialog) {
-        // TODO
+    fn show_native_platform_modal(&self, id: ModalId, modal: AlertDialog) {
+        #[cfg(windows)]
+        super::windows::native_modal::show(id, modal, self.event_loop_proxy.clone());
+        #[cfg(not(windows))]
+        let _ = (id, modal);
     }
 }
 

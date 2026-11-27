@@ -240,6 +240,7 @@ pub enum WorkspaceAction {
     SelectLocalGitRepository(String),
     RequestLocalGitConfirmation(crate::workspace::view::LocalGitConfirmation),
     ConfirmLocalGitAction,
+    ConfirmDiscardLocalGitPaths(Vec<(String, bool)>),
     CancelLocalGitConfirmation,
     CheckoutRemoteLocalGitBranch(String),
     MergeLocalGitBranch(String),
@@ -263,10 +264,16 @@ pub enum WorkspaceAction {
     /// Opens a changed file's context menu at the click position.
     OpenLocalGitFileMenu {
         path: String,
+        staged: bool,
         untracked: bool,
         position: Vector2F,
     },
     DismissLocalGitFileMenu,
+    OpenLocalGitHistoryMenu {
+        commit: String,
+        position: Vector2F,
+    },
+    DismissLocalGitHistoryMenu,
     IgnoreLocalGitPath(String),
     ContinueLocalGitPending,
     /// Opens the "⋯" menu of remote operations at the click position.
@@ -1441,6 +1448,7 @@ impl WorkspaceAction {
             | SelectLocalGitRepository(_)
             | RequestLocalGitConfirmation(_)
             | ConfirmLocalGitAction
+            | ConfirmDiscardLocalGitPaths(_)
             | CancelLocalGitConfirmation
             | CheckoutRemoteLocalGitBranch(_)
             | MergeLocalGitBranch(_)
@@ -1455,6 +1463,8 @@ impl WorkspaceAction {
             | CommitAndSyncLocalGit
             | OpenLocalGitFileMenu { .. }
             | DismissLocalGitFileMenu
+            | OpenLocalGitHistoryMenu { .. }
+            | DismissLocalGitHistoryMenu
             | IgnoreLocalGitPath(_)
             | ContinueLocalGitPending
             | OpenLocalGitSyncMenu(_)

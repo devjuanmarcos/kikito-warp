@@ -112,10 +112,12 @@ pub(super) fn menu(
             body = body.with_background(highlight);
         }
         let action = item.action;
+        let dismiss_item = dismiss.clone();
         menu.add_child(
             Hoverable::new(state, |_| body.finish())
                 .with_cursor(Cursor::PointingHand)
                 .on_click(move |ctx, _, position| {
+                    ctx.dispatch_typed_action(dismiss_item.clone());
                     ctx.dispatch_typed_action(action.clone().at_position(position))
                 })
                 .finish(),

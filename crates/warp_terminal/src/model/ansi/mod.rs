@@ -29,6 +29,7 @@ use itertools::Itertools;
 use lazy_static::lazy_static;
 use log::debug;
 use vte::{Params, Parser as VteParser, Perform as VtePerform};
+use warp_completer::completer::EngineFileType;
 use warp_core::features::FeatureFlag;
 use warp_core::{safe_debug, safe_error, safe_warn};
 use warp_errors::report_error;
@@ -1253,6 +1254,18 @@ where
 
                     // Determine which field we are trying to update.
                     match &parameter[2..] {
+                        "file_type" => {
+                            let file_type = match params.get(2).copied() {
+                                Some(b"directory") => Some(EngineFileType::Directory),
+                                Some(b"file") => Some(EngineFileType::File),
+                                _ => None,
+                            };
+                            if let Some(value) = file_type {
+                                self.handler.update_last_completion_result(
+                                    ShellCompletionUpdate::FileType { value },
+                                );
+                            }
+                        }
                         "description" => {
                             let value =
                                 decode_hex_completions_payload(params.get(2)).unwrap_or_default();

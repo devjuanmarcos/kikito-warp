@@ -1,4 +1,7 @@
-use fuzzy_match::{FuzzyMatchResult, match_indices_case_insensitive};
+use fuzzy_match::{
+    FuzzyMatchResult, contains_wildcards, match_indices_case_insensitive,
+    match_wildcard_pattern_case_insensitive,
+};
 use serde::{Deserialize, Serialize};
 
 /// Determine if `from` starts with `partial` in a case insensitive manner.
@@ -40,6 +43,44 @@ pub enum MatchStrategy {
 }
 
 impl MatchStrategy {
+    pub(crate) fn get_path_match_type(&self, partial: &str, from: &str) -> Option<Match> {
+        if !contains_wildcards(partial) {
+            return self.get_match_type(partial, from);
+        }
+        let match_result = match self {
+            Self::CaseSensitive => {
+                // The shared progressive wildcard matcher ignores case in its suffix fallback.
+                let mut pattern = String::from("^");
+                for character in partial.chars() {
+                    match character {
+                        '*' => pattern.push_str(".*?"),
+                        '?' => pattern.push('.'),
+                        literal => {
+                            pattern.push('(');
+                            pattern.push_str(&regex::escape(&literal.to_string()));
+                            pattern.push(')');
+                        }
+                    }
+                }
+                let regex = regex::Regex::new(&pattern).ok()?;
+                let captures = regex.captures(from)?;
+                Some(FuzzyMatchResult {
+                    score: 1000,
+                    matched_indices: captures
+                        .iter()
+                        .skip(1)
+                        .flatten()
+                        .map(|capture| from[..capture.start()].chars().count())
+                        .collect(),
+                })
+            }
+            Self::CaseInsensitive | Self::Fuzzy => {
+                match_wildcard_pattern_case_insensitive(from, partial)
+            }
+        }?;
+        Some(Match::Fuzzy { match_result })
+    }
+
     /// Given the matcher variant, return a MatchType if partial matches from.
     /// Note that this function will return the most specific match type (irrespective
     /// of the matcher). For example, a fuzzy matcher will return an Exact match

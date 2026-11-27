@@ -645,6 +645,10 @@ impl EventLoop {
             Event::UserEvent(CustomEvent::UpdateUIApp(callback)) => {
                 self.ui_app.update(callback);
             }
+            #[cfg(windows)]
+            Event::UserEvent(CustomEvent::NativePlatformModalResponse { id, button_index }) => {
+                self.callbacks.process_platform_modal_response(id, button_index, false);
+            }
             Event::UserEvent(CustomEvent::GlobalShortcutTriggered(shortcut)) => {
                 self.callbacks.global_shortcut_triggered(shortcut)
             }

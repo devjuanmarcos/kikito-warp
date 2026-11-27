@@ -8,7 +8,7 @@ use warpui::elements::{CacheOption, ConstrainedBox, Element, Image};
 
 use crate::local_git::LocalCommit;
 
-pub(super) const ROW_HEIGHT: f32 = 24.;
+pub(super) const ROW_HEIGHT: f32 = 22.;
 const LANE_WIDTH: f32 = 12.;
 const LANE_PADDING: f32 = 8.;
 

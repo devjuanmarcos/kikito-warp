@@ -7,6 +7,7 @@ use std::io;
 use std::path::PathBuf;
 
 use hex;
+use warp_completer::completer::MatchedSuggestion;
 use warp_core::command::ExitCode;
 use warp_core::features::FeatureFlag;
 use warpui_core::color::ColorU;
@@ -308,6 +309,11 @@ impl Handler for MockHandler {
             ShellCompletionUpdate::Description { value } => {
                 self.completion_description_updates.push(value)
             }
+            ShellCompletionUpdate::FileType { value } => {
+                if let Some(result) = self.completion_results.last_mut() {
+                    result.update(ShellCompletionUpdate::FileType { value });
+                }
+            }
         }
     }
 
@@ -405,9 +411,10 @@ fn synchronized_output_allocation_failure_keeps_processing() {
     assert_eq!(handler.attr, Some(Attr::Bold));
 
     let (sender, mut receiver) = async_broadcast::broadcast(2);
-    let listener = crate::event_listener::ChannelEventListener::builder_for_test::<crate::event::Event>()
-        .with_pty_bytes_read_tx(sender)
-        .build();
+    let listener =
+        crate::event_listener::ChannelEventListener::builder_for_test::<crate::event::Event>()
+            .with_pty_bytes_read_tx(sender)
+            .build();
     let bytes = vec![0; 2 * 1024 * 1024];
     FAIL_SYNC_OUTPUT_ALLOCATION.with(|fail| fail.set(true));
     listener.send_pty_read_event(&bytes);
@@ -1663,6 +1670,26 @@ fn osc_completions_description_hex_decodes_semicolon() {
         handler.completion_description_updates,
         vec![raw_description.to_string()]
     );
+}
+
+#[test]
+fn osc_completions_preserve_native_path_types() {
+    for (metadata, expected) in [
+        ("directory", Some(EngineFileType::Directory)),
+        ("file", Some(EngineFileType::File)),
+        ("invalid", None),
+    ] {
+        let encoded = hex::encode("agora-front");
+        let bytes = format!("\x1b]9280;C;{encoded}\x07\x1b]9280;D?file_type;{metadata}\x07");
+        let (_, handler) = parse_bytes(bytes.as_bytes());
+        let suggestion: MatchedSuggestion = handler
+            .completion_results
+            .into_iter()
+            .next()
+            .unwrap()
+            .into();
+        assert_eq!(suggestion.suggestion.file_type, expected);
+    }
 }
 
 #[test]

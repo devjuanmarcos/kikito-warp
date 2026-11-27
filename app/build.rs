@@ -482,6 +482,17 @@ fn embed_resource_file(target_dir: &Path) {
         .unwrap_or_else(|err| panic!("Could not copy icon: {err:#}"));
 
     let resource_file_path = target_dir.join("resource.rc");
+    fs::write(
+        target_dir.join("kikito.manifest"),
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency><dependentAssembly>
+    <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" />
+  </dependentAssembly></dependency>
+</assembly>
+"#,
+    )
+    .expect("Unable to write the native dialog manifest");
     let mut rcfile = fs::File::create(&resource_file_path).unwrap();
     write!(
         rcfile,
@@ -491,6 +502,7 @@ fn embed_resource_file(target_dir: &Path) {
 #define IDI_ICON 0x101
 
 IDI_ICON ICON "icon.ico"
+1 RT_MANIFEST "kikito.manifest"
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION     1,0,0,0
 PRODUCTVERSION  1,0,0,0

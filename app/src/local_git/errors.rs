@@ -10,6 +10,8 @@ pub(crate) enum GitError {
     InvalidPatch,
     MissingReference(String),
     InvalidOutput,
+    RecycleBinUnavailable,
+    UnresolvedConflict,
     CommandFailed {
         operation: &'static str,
         code: Option<i32>,
@@ -33,6 +35,12 @@ pub(crate) enum CommandFailure {
 impl fmt::Display for GitError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnresolvedConflict => formatter.write_str(
+                "Este arquivo tem conflitos de mesclagem. Resolva o conflito antes de descartar suas alterações.",
+            ),
+            Self::RecycleBinUnavailable => formatter.write_str(
+                "Não foi possível mover os arquivos para a Lixeira. Nenhum arquivo será excluído permanentemente.",
+            ),
             Self::NotRepository => formatter.write_str("Esta pasta não contém um repositório Git."),
             Self::GitUnavailable => {
                 formatter.write_str("Não foi possível iniciar o Git instalado.")

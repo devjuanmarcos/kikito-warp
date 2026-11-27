@@ -2811,6 +2811,60 @@ fn test_confirmation_dialog_dont_show_again() {
 }
 
 #[test]
+fn test_remove_project_with_active_last_tab_keeps_workspace_open() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+
+        workspace.update(&mut app, |workspace, ctx| {
+            workspace.add_terminal_tab(false, ctx);
+            let first_tab = workspace.tabs[0].workspace_tab_id.clone();
+            let last_tab = workspace.tabs[1].workspace_tab_id.clone();
+            let surviving_pane_group = workspace.tabs[0].pane_group.id();
+            let project = workspace.local_workspace.update(ctx, |model, ctx| {
+                let organization = model.add_organization("Crash regression").unwrap();
+                let surviving = model
+                    .add_project(organization, "Keep", "C:/kikito-regression/keep")
+                    .unwrap();
+                let removed = model
+                    .add_project(organization, "Remove", "C:/kikito-regression/remove")
+                    .unwrap();
+                let first = model.ensure_tab_identity(&first_tab).unwrap();
+                let last = model.ensure_tab_identity(&last_tab).unwrap();
+                model.assign_tab(surviving, first).unwrap();
+                model.assign_tab(removed, last).unwrap();
+                model.select_project(removed).unwrap();
+                ctx.notify();
+                removed
+            });
+            workspace.activate_tab(1, ctx);
+
+            workspace
+                .submit_local_workspace_change(
+                    &local_workspace::create_dialog::CreateDialogKind::RemoveProject(project),
+                    String::new(),
+                    None,
+                    String::new(),
+                    None,
+                    ctx,
+                )
+                .unwrap();
+
+            assert!(
+                workspace
+                    .local_workspace
+                    .as_ref(ctx)
+                    .project(project)
+                    .is_none()
+            );
+            assert_eq!(workspace.tabs[0].pane_group.id(), surviving_pane_group);
+            assert_eq!(workspace.active_tab_pane_group().id(), surviving_pane_group);
+            assert_eq!(workspace.tab_count(), 2);
+        });
+    });
+}
+
+#[test]
 fn test_close_last_tab_skip_confirmation() {
     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
 

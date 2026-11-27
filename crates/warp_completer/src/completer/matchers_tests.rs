@@ -2,6 +2,28 @@ use super::{Match, MatchStrategy};
 use crate::completer::matchers::match_type_for_case_insensitive;
 
 #[test]
+fn wildcard_matching_is_limited_to_paths_and_respects_case_strategy() {
+    assert_eq!(
+        MatchStrategy::CaseInsensitive.get_match_type("*front", "app-front"),
+        None
+    );
+    assert_eq!(
+        MatchStrategy::CaseSensitive.get_path_match_type("*FRONT", "app-front"),
+        None
+    );
+    assert!(matches!(
+        MatchStrategy::CaseInsensitive.get_path_match_type("*FRONT", "app-front"),
+        Some(Match::Fuzzy { .. }),
+    ));
+    assert_eq!(
+        MatchStrategy::CaseSensitive.get_path_match_type("app", "app-front"),
+        Some(Match::Prefix {
+            is_case_sensitive: true
+        }),
+    );
+}
+
+#[test]
 fn test_match_type_for_case_insensitive() {
     assert_eq!(
         match_type_for_case_insensitive("git", "git"),

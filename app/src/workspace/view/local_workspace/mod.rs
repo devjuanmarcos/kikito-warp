@@ -8,7 +8,10 @@ mod project_sidebar;
 mod project_tabs;
 mod source_control;
 mod ws_style;
+#[cfg(not(windows))]
+pub(crate) use source_control::discard_dialog as git_discard_dialog;
 pub(crate) use source_control::{
+    file_items as git_file_menu_items, history_items as git_history_menu_items,
     DiffPreview, GitConfirmation, GitNameForm, GitPanelSection, GitPanelState, GitRemoteAction,
     GitSyncAction, RepositoryEntry, SourceControl,
 };
@@ -18,14 +21,13 @@ const WINDOW_BORDERS_WIDTH: f32 = 2.;
 const RAIL_TOTAL_WIDTH: f32 = 65.;
 const SIDEBAR_TOTAL_WIDTH: f32 = 249.;
 
-/// Width of the source control panel for a window `window_width` pixels wide.
-pub(crate) fn source_control_width(model: &WorkspaceModel, window_width: f32) -> f32 {
+pub(crate) fn maximum_source_control_width(model: &WorkspaceModel, window_width: f32) -> f32 {
     let sidebar = if should_render_project_sidebar(model) {
         SIDEBAR_TOTAL_WIDTH
     } else {
         0.
     };
-    source_control::panel_width(window_width - WINDOW_BORDERS_WIDTH - RAIL_TOTAL_WIDTH - sidebar)
+    (window_width - WINDOW_BORDERS_WIDTH - RAIL_TOTAL_WIDTH - sidebar - 200.).max(220.)
 }
 
 use crate::workspace::action::WorkspaceAction;
@@ -623,67 +625,6 @@ pub(crate) fn context_menu_overlay(
         ),
     };
     Some((menu, positioning))
-}
-
-/// Context menu of a changed file in the Git panel.
-pub(crate) fn git_file_menu(
-    repository: &std::path::Path,
-    path: &str,
-    untracked: bool,
-    appearance: &Appearance,
-) -> Box<dyn Element> {
-    let absolute = repository.join(path).to_string_lossy().into_owned();
-    context_menu::menu(
-        vec![
-            context_menu::MenuItem {
-                label: "Abrir arquivo".into(),
-                icon: Icon::LinkExternal,
-                action: WorkspaceAction::OpenLocalGitFile(absolute.clone()),
-                danger: false,
-                separator_before: false,
-                checked: false,
-            },
-            context_menu::MenuItem {
-                label: "Copiar caminho".into(),
-                icon: Icon::Copy,
-                action: WorkspaceAction::CopyLocalGitText(absolute),
-                danger: false,
-                separator_before: false,
-                checked: false,
-            },
-            context_menu::MenuItem {
-                label: "Copiar caminho relativo".into(),
-                icon: Icon::Copy,
-                action: WorkspaceAction::CopyLocalGitText(path.to_owned()),
-                danger: false,
-                separator_before: false,
-                checked: false,
-            },
-            context_menu::MenuItem {
-                label: "Adicionar ao .gitignore".into(),
-                icon: Icon::Plus,
-                action: WorkspaceAction::IgnoreLocalGitPath(path.to_owned()),
-                danger: false,
-                separator_before: false,
-                checked: false,
-            },
-            context_menu::MenuItem {
-                label: "Descartar alterações".into(),
-                icon: Icon::Retry,
-                action: WorkspaceAction::RequestDiscardLocalGitPath {
-                    path: path.to_owned(),
-                    untracked,
-                },
-                danger: true,
-                separator_before: true,
-                checked: false,
-            },
-        ],
-        None,
-        LOCAL_MENU_WIDTH,
-        WorkspaceAction::DismissLocalGitFileMenu,
-        appearance,
-    )
 }
 
 /// The Git panel's "⋯" menu: remote operations beyond fetch, pull and push, and remotes.

@@ -1,0 +1,27 @@
+[
+    {
+        "Name":  "MainInstructionIcon",
+        "Id":  "MainIcon",
+        "Type":  "ControlType.Image"
+    },
+    {
+        "Name":  "Are you sure you want to DELETE the following untracked file: \u0027new.txt\u0027? You can restore this file from the Recycle Bin.\n\nAre you sure you want to discard changes in \u0027tracked.txt\u0027?\n\nThis is IRREVERSIBLE!\nYour current working set will be FOREVER LOST if you proceed.",
+        "Id":  "ContentText",
+        "Type":  "ControlType.Text"
+    },
+    {
+        "Name":  "Discard 1 Tracked File",
+        "Id":  "CommandButton_100",
+        "Type":  "ControlType.Pane"
+    },
+    {
+        "Name":  "Discard All 2 Files",
+        "Id":  "CommandButton_101",
+        "Type":  "ControlType.Pane"
+    },
+    {
+        "Name":  "Cancel",
+        "Id":  "CommandButton_102",
+        "Type":  "ControlType.Pane"
+    }
+]

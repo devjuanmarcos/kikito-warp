@@ -1,0 +1,2009 @@
+﻿{
+    "application":  "1.148.0",
+    "referencePath":  "C:/Users/Marcos/AppData/Local/Programs/Microsoft VS Code/661626d0e7/resources/app",
+    "gitVersion":  "10.0.0",
+    "license":  "MIT",
+    "menus":  {
+                  "scm/title":  [
+                                    {
+                                        "command":  "git.commit",
+                                        "group":  "navigation",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "command":  "git.refresh",
+                                        "group":  "navigation",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "command":  "git.pull",
+                                        "group":  "1_header@1",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "command":  "git.push",
+                                        "group":  "1_header@2",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "command":  "git.clone",
+                                        "group":  "1_header@3",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "command":  "git.checkout",
+                                        "group":  "1_header@4",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "command":  "git.fetch",
+                                        "group":  "1_header@5",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "submenu":  "git.commit",
+                                        "group":  "2_main@1",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "submenu":  "git.changes",
+                                        "group":  "2_main@2",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "submenu":  "git.pullpush",
+                                        "group":  "2_main@3",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "submenu":  "git.branch",
+                                        "group":  "2_main@4",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "submenu":  "git.remotes",
+                                        "group":  "2_main@5",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "submenu":  "git.stash",
+                                        "group":  "2_main@6",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "submenu":  "git.tags",
+                                        "group":  "2_main@7",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "submenu":  "git.worktrees",
+                                        "group":  "2_main@8",
+                                        "when":  "scmProvider == git"
+                                    },
+                                    {
+                                        "command":  "git.showOutput",
+                                        "group":  "3_footer",
+                                        "when":  "scmProvider == git"
+                                    }
+                                ],
+                  "scm/repositories/title":  [
+                                                 {
+                                                     "command":  "git.reopenClosedRepositories",
+                                                     "group":  "navigation@1",
+                                                     "when":  "git.closedRepositoryCount \u003e 0"
+                                                 }
+                                             ],
+                  "scm/repository":  [
+                                         {
+                                             "command":  "git.pull",
+                                             "group":  "1_header@1",
+                                             "when":  "scmProvider == git"
+                                         },
+                                         {
+                                             "command":  "git.push",
+                                             "group":  "1_header@2",
+                                             "when":  "scmProvider == git"
+                                         },
+                                         {
+                                             "command":  "git.clone",
+                                             "group":  "1_header@3",
+                                             "when":  "scmProvider == git"
+                                         },
+                                         {
+                                             "command":  "git.checkout",
+                                             "group":  "1_header@4",
+                                             "when":  "scmProvider == git"
+                                         },
+                                         {
+                                             "command":  "git.fetch",
+                                             "group":  "1_header@5",
+                                             "when":  "scmProvider == git"
+                                         },
+                                         {
+                                             "submenu":  "git.commit",
+                                             "group":  "2_main@1",
+                                             "when":  "scmProvider == git"
+                                         },
+                                         {
+                                             "submenu":  "git.changes",
+                                             "group":  "2_main@2",
+                                             "when":  "scmProvider == git"
+                                         },
+                                         {
+                                             "submenu":  "git.pullpush",
+                                             "group":  "2_main@3",
+                                             "when":  "scmProvider == git"
+                                         },
+                                         {
+                                             "submenu":  "git.branch",
+                                             "group":  "2_main@4",
+                                             "when":  "scmProvider == git"
+                                         },
+                                         {
+                                             "submenu":  "git.remotes",
+                                             "group":  "2_main@5",
+                                             "when":  "scmProvider == git"
+                                         },
+                                         {
+                                             "submenu":  "git.stash",
+                                             "group":  "2_main@6",
+                                             "when":  "scmProvider == git"
+                                         },
+                                         {
+                                             "submenu":  "git.tags",
+                                             "group":  "2_main@7",
+                                             "when":  "scmProvider == git"
+                                         },
+                                         {
+                                             "submenu":  "git.worktrees",
+                                             "group":  "2_main@8",
+                                             "when":  "scmProvider == git"
+                                         },
+                                         {
+                                             "command":  "git.showOutput",
+                                             "group":  "3_footer",
+                                             "when":  "scmProvider == git"
+                                         }
+                                     ],
+                  "scm/sourceControl":  [
+                                            {
+                                                "command":  "git.close",
+                                                "group":  "navigation@1",
+                                                "when":  "scmProvider == git"
+                                            },
+                                            {
+                                                "command":  "git.closeOtherRepositories",
+                                                "group":  "navigation@2",
+                                                "when":  "scmProvider == git \u0026\u0026 gitOpenRepositoryCount \u003e 1"
+                                            },
+                                            {
+                                                "command":  "git.openWorktree",
+                                                "group":  "1_worktree@1",
+                                                "when":  "scmProvider == git \u0026\u0026 scmProviderContext == worktree"
+                                            },
+                                            {
+                                                "command":  "git.openWorktreeInNewWindow",
+                                                "group":  "1_worktree@2",
+                                                "when":  "scmProvider == git \u0026\u0026 scmProviderContext == worktree"
+                                            },
+                                            {
+                                                "command":  "git.deleteWorktree2",
+                                                "group":  "2_worktree@1",
+                                                "when":  "scmProvider == git \u0026\u0026 scmProviderContext == worktree"
+                                            }
+                                        ],
+                  "scm/artifactGroup/context":  [
+                                                    {
+                                                        "command":  "git.repositories.createBranch",
+                                                        "group":  "inline@1",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmArtifactGroup == branches"
+                                                    },
+                                                    {
+                                                        "command":  "git.repositories.createTag",
+                                                        "group":  "inline@1",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmArtifactGroup == tags"
+                                                    },
+                                                    {
+                                                        "submenu":  "git.repositories.stash",
+                                                        "group":  "inline@1",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmArtifactGroup == stashes"
+                                                    },
+                                                    {
+                                                        "command":  "git.repositories.createWorktree",
+                                                        "group":  "inline@1",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmArtifactGroup == worktrees"
+                                                    }
+                                                ],
+                  "scm/artifact/context":  [
+                                               {
+                                                   "command":  "git.repositories.checkout",
+                                                   "group":  "inline@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 (scmArtifactGroupId == branches || scmArtifactGroupId == tags)"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.stashApply",
+                                                   "alt":  "git.repositories.stashPop",
+                                                   "group":  "inline@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == stashes"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.stashView",
+                                                   "group":  "1_view@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == stashes"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.stashApply",
+                                                   "group":  "2_apply@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == stashes"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.stashPop",
+                                                   "group":  "2_apply@2",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == stashes"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.stashDrop",
+                                                   "group":  "3_drop@3",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == stashes"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.stashCopyBranchName",
+                                                   "group":  "4_copy@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == stashes"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.copyStashName",
+                                                   "group":  "4_copy@2",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == stashes"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.checkout",
+                                                   "group":  "1_checkout@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 (scmArtifactGroupId == branches || scmArtifactGroupId == tags)"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.checkoutDetached",
+                                                   "group":  "1_checkout@2",
+                                                   "when":  "scmProvider == git \u0026\u0026 (scmArtifactGroupId == branches || scmArtifactGroupId == tags)"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.merge",
+                                                   "group":  "2_modify@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == branches"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.rebase",
+                                                   "group":  "2_modify@2",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == branches"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.createFrom",
+                                                   "group":  "3_modify@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == branches"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.deleteBranch",
+                                                   "group":  "3_modify@2",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == branches"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.deleteTag",
+                                                   "group":  "3_modify@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == tags"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.compareRef",
+                                                   "group":  "4_compare@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 (scmArtifactGroupId == branches || scmArtifactGroupId == tags)"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.copyCommitHash",
+                                                   "group":  "5_copy@2",
+                                                   "when":  "scmProvider == git \u0026\u0026 (scmArtifactGroupId == branches || scmArtifactGroupId == tags)"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.copyBranchName",
+                                                   "group":  "5_copy@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == branches"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.copyTagName",
+                                                   "group":  "5_copy@2",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == tags"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.openWorktreeInNewWindow",
+                                                   "group":  "inline@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == worktrees"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.openWorktree",
+                                                   "group":  "1_open@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == worktrees"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.openWorktreeInNewWindow",
+                                                   "group":  "1_open@2",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == worktrees"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.deleteWorktree",
+                                                   "group":  "2_modify@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == worktrees"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.worktreeCopyCommitHash",
+                                                   "group":  "3_copy@2",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == worktrees"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.worktreeCopyBranchName",
+                                                   "group":  "3_copy@1",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == worktrees"
+                                               },
+                                               {
+                                                   "command":  "git.repositories.worktreeCopyPath",
+                                                   "group":  "3_copy@3",
+                                                   "when":  "scmProvider == git \u0026\u0026 scmArtifactGroupId == worktrees"
+                                               }
+                                           ],
+                  "scm/resourceGroup/context":  [
+                                                    {
+                                                        "command":  "git.stageAllMerge",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == merge",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.stageAllMerge",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == merge",
+                                                        "group":  "inline@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.unstageAll",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.unstageAll",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index",
+                                                        "group":  "inline@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.viewStagedChanges",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index",
+                                                        "group":  "inline@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.viewChanges",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                        "group":  "inline@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.cleanAll",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 config.git.untrackedChanges == mixed",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.stageAll",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 config.git.untrackedChanges == mixed",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.cleanAll",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 config.git.untrackedChanges == mixed",
+                                                        "group":  "inline@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.stageAll",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 config.git.untrackedChanges == mixed",
+                                                        "group":  "inline@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.cleanAllTracked",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 config.git.untrackedChanges != mixed",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.stageAllTracked",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 config.git.untrackedChanges != mixed",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.cleanAllTracked",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 config.git.untrackedChanges != mixed",
+                                                        "group":  "inline@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.stageAllTracked",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 config.git.untrackedChanges != mixed",
+                                                        "group":  "inline@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.cleanAllUntracked",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.stageAllUntracked",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.viewUntrackedChanges",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                        "group":  "inline@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.cleanAllUntracked",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                        "group":  "inline@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.stageAllUntracked",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                        "group":  "inline@2"
+                                                    }
+                                                ],
+                  "scm/resourceFolder/context":  [
+                                                     {
+                                                         "command":  "git.stage",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == merge",
+                                                         "group":  "1_modification"
+                                                     },
+                                                     {
+                                                         "command":  "git.stage",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == merge",
+                                                         "group":  "inline@2"
+                                                     },
+                                                     {
+                                                         "command":  "git.unstage",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index",
+                                                         "group":  "1_modification"
+                                                     },
+                                                     {
+                                                         "command":  "git.unstage",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index",
+                                                         "group":  "inline@2"
+                                                     },
+                                                     {
+                                                         "command":  "git.stage",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                         "group":  "1_modification"
+                                                     },
+                                                     {
+                                                         "command":  "git.clean",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                         "group":  "1_modification"
+                                                     },
+                                                     {
+                                                         "command":  "git.clean",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                         "group":  "inline@2"
+                                                     },
+                                                     {
+                                                         "command":  "git.stage",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                         "group":  "inline@2"
+                                                     },
+                                                     {
+                                                         "command":  "git.ignore",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                         "group":  "1_modification@3"
+                                                     },
+                                                     {
+                                                         "command":  "git.stage",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                         "group":  "1_modification"
+                                                     },
+                                                     {
+                                                         "command":  "git.stage",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                         "group":  "inline@2"
+                                                     },
+                                                     {
+                                                         "command":  "git.clean",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                         "group":  "1_modification"
+                                                     },
+                                                     {
+                                                         "command":  "git.clean",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                         "group":  "inline@2"
+                                                     },
+                                                     {
+                                                         "command":  "git.ignore",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                         "group":  "1_modification@3"
+                                                     }
+                                                 ],
+                  "scm/resourceState/context":  [
+                                                    {
+                                                        "command":  "git.stage",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == merge",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.openFile",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == merge",
+                                                        "group":  "navigation"
+                                                    },
+                                                    {
+                                                        "command":  "git.stage",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == merge",
+                                                        "group":  "inline@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.revealFileInOS.linux",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == merge \u0026\u0026 remoteName == \u0027\u0027 \u0026\u0026 isLinux",
+                                                        "group":  "2_view@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.revealFileInOS.mac",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == merge \u0026\u0026 remoteName == \u0027\u0027 \u0026\u0026 isMac",
+                                                        "group":  "2_view@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.revealFileInOS.windows",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == merge \u0026\u0026 remoteName == \u0027\u0027 \u0026\u0026 isWindows",
+                                                        "group":  "2_view@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.revealInExplorer",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == merge",
+                                                        "group":  "2_view@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.openFile2",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == merge \u0026\u0026 config.git.showInlineOpenFileAction \u0026\u0026 config.git.openDiffOnClick",
+                                                        "group":  "inline@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.openChange",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == merge \u0026\u0026 config.git.showInlineOpenFileAction \u0026\u0026 !config.git.openDiffOnClick",
+                                                        "group":  "inline@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.openChange",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index",
+                                                        "group":  "navigation"
+                                                    },
+                                                    {
+                                                        "command":  "git.openFile",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index",
+                                                        "group":  "navigation"
+                                                    },
+                                                    {
+                                                        "command":  "git.openHEADFile",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index",
+                                                        "group":  "navigation"
+                                                    },
+                                                    {
+                                                        "command":  "git.unstage",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.unstage",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index",
+                                                        "group":  "inline@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.revealFileInOS.linux",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index \u0026\u0026 remoteName == \u0027\u0027 \u0026\u0026 isLinux",
+                                                        "group":  "2_view@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.revealFileInOS.mac",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index \u0026\u0026 remoteName == \u0027\u0027 \u0026\u0026 isMac",
+                                                        "group":  "2_view@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.revealFileInOS.windows",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index \u0026\u0026 remoteName == \u0027\u0027 \u0026\u0026 isWindows",
+                                                        "group":  "2_view@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.revealInExplorer",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index",
+                                                        "group":  "2_view@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.compareWithWorkspace",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index \u0026\u0026 scmResourceState == worktree",
+                                                        "group":  "worktree_diff"
+                                                    },
+                                                    {
+                                                        "command":  "git.openFile2",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index \u0026\u0026 config.git.showInlineOpenFileAction \u0026\u0026 config.git.openDiffOnClick",
+                                                        "group":  "inline@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.openChange",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == index \u0026\u0026 config.git.showInlineOpenFileAction \u0026\u0026 !config.git.openDiffOnClick",
+                                                        "group":  "inline@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.openChange",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                        "group":  "navigation"
+                                                    },
+                                                    {
+                                                        "command":  "git.openHEADFile",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                        "group":  "navigation"
+                                                    },
+                                                    {
+                                                        "command":  "git.openFile",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                        "group":  "navigation"
+                                                    },
+                                                    {
+                                                        "command":  "git.stage",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.clean",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.clean",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                        "group":  "inline@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.stage",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                        "group":  "inline@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.compareWithWorkspace",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 scmResourceState == worktree",
+                                                        "group":  "worktree_diff"
+                                                    },
+                                                    {
+                                                        "command":  "git.openFile2",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 config.git.showInlineOpenFileAction \u0026\u0026 config.git.openDiffOnClick",
+                                                        "group":  "inline@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.openChange",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 config.git.showInlineOpenFileAction \u0026\u0026 !config.git.openDiffOnClick",
+                                                        "group":  "inline@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.ignore",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                        "group":  "1_modification@3"
+                                                    },
+                                                    {
+                                                        "command":  "git.revealFileInOS.linux",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 remoteName == \u0027\u0027 \u0026\u0026 isLinux",
+                                                        "group":  "2_view@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.revealFileInOS.mac",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 remoteName == \u0027\u0027 \u0026\u0026 isMac",
+                                                        "group":  "2_view@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.revealFileInOS.windows",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree \u0026\u0026 remoteName == \u0027\u0027 \u0026\u0026 isWindows",
+                                                        "group":  "2_view@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.revealInExplorer",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == workingTree",
+                                                        "group":  "2_view@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.openChange",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                        "group":  "navigation"
+                                                    },
+                                                    {
+                                                        "command":  "git.openHEADFile",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                        "group":  "navigation"
+                                                    },
+                                                    {
+                                                        "command":  "git.openFile",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                        "group":  "navigation"
+                                                    },
+                                                    {
+                                                        "command":  "git.stage",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.clean",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked \u0026\u0026 !gitFreshRepository",
+                                                        "group":  "1_modification"
+                                                    },
+                                                    {
+                                                        "command":  "git.clean",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked \u0026\u0026 !gitFreshRepository",
+                                                        "group":  "inline@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.stage",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                        "group":  "inline@2"
+                                                    },
+                                                    {
+                                                        "command":  "git.openFile2",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked \u0026\u0026 config.git.showInlineOpenFileAction \u0026\u0026 config.git.openDiffOnClick",
+                                                        "group":  "inline@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.openChange",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked \u0026\u0026 config.git.showInlineOpenFileAction \u0026\u0026 !config.git.openDiffOnClick",
+                                                        "group":  "inline@1"
+                                                    },
+                                                    {
+                                                        "command":  "git.ignore",
+                                                        "when":  "scmProvider == git \u0026\u0026 scmResourceGroup == untracked",
+                                                        "group":  "1_modification@3"
+                                                    }
+                                                ],
+                  "scm/history/title":  [
+                                            {
+                                                "command":  "git.fetchAll",
+                                                "group":  "navigation@900",
+                                                "when":  "scmProvider == git"
+                                            },
+                                            {
+                                                "command":  "git.pullRef",
+                                                "group":  "navigation@901",
+                                                "when":  "scmProvider == git"
+                                            },
+                                            {
+                                                "command":  "git.pushRef",
+                                                "when":  "scmProvider == git \u0026\u0026 scmCurrentHistoryItemRefHasRemote",
+                                                "group":  "navigation@902"
+                                            },
+                                            {
+                                                "command":  "git.publish",
+                                                "when":  "scmProvider == git \u0026\u0026 !scmCurrentHistoryItemRefHasRemote",
+                                                "group":  "navigation@903"
+                                            }
+                                        ],
+                  "scm/historyItem/context":  [
+                                                  {
+                                                      "command":  "git.graph.checkoutDetached",
+                                                      "when":  "scmProvider == git",
+                                                      "group":  "1_checkout@2"
+                                                  },
+                                                  {
+                                                      "command":  "git.branch",
+                                                      "when":  "scmProvider == git",
+                                                      "group":  "2_branch@2"
+                                                  },
+                                                  {
+                                                      "command":  "git.createTag",
+                                                      "when":  "scmProvider == git",
+                                                      "group":  "3_tag@1"
+                                                  },
+                                                  {
+                                                      "command":  "git.graph.cherryPick",
+                                                      "when":  "scmProvider == git",
+                                                      "group":  "4_modify@1"
+                                                  },
+                                                  {
+                                                      "command":  "git.graph.compareWithRemote",
+                                                      "when":  "scmProvider == git",
+                                                      "group":  "5_compare@1"
+                                                  },
+                                                  {
+                                                      "command":  "git.graph.compareWithMergeBase",
+                                                      "when":  "scmProvider == git",
+                                                      "group":  "5_compare@2"
+                                                  },
+                                                  {
+                                                      "command":  "git.graph.compareRef",
+                                                      "when":  "scmProvider == git",
+                                                      "group":  "5_compare@3"
+                                                  },
+                                                  {
+                                                      "command":  "git.copyCommitId",
+                                                      "when":  "scmProvider == git \u0026\u0026 !listMultiSelection",
+                                                      "group":  "9_copy@1"
+                                                  },
+                                                  {
+                                                      "command":  "git.copyCommitMessage",
+                                                      "when":  "scmProvider == git \u0026\u0026 !listMultiSelection",
+                                                      "group":  "9_copy@2"
+                                                  }
+                                              ],
+                  "scm/historyItemRef/context":  [
+                                                     {
+                                                         "command":  "git.graph.checkout",
+                                                         "when":  "scmProvider == git",
+                                                         "group":  "1_checkout@1"
+                                                     },
+                                                     {
+                                                         "command":  "git.graph.deleteBranch",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmHistoryItemRef =~ /^refs\\/heads\\/|^refs\\/remotes\\//",
+                                                         "group":  "2_branch@2"
+                                                     },
+                                                     {
+                                                         "command":  "git.graph.deleteTag",
+                                                         "when":  "scmProvider == git \u0026\u0026 scmHistoryItemRef =~ /^refs\\/tags\\//",
+                                                         "group":  "3_tag@2"
+                                                     }
+                                                 ],
+                  "scm/change/title":  [
+                                           {
+                                               "command":  "git.stageChange",
+                                               "when":  "config.git.enabled \u0026\u0026 !git.missing \u0026\u0026 originalResource =~ /^git\\:.*%22ref%22%3A%22%22%7D$/"
+                                           },
+                                           {
+                                               "command":  "git.revertChange",
+                                               "when":  "config.git.enabled \u0026\u0026 !git.missing \u0026\u0026 originalResource =~ /^git\\:.*%22ref%22%3A%22%22%7D$/"
+                                           },
+                                           {
+                                               "command":  "git.unstageChange",
+                                               "when":  "false"
+                                           }
+                                       ]
+              },
+    "commands":  [
+                     {
+                         "command":  "git.continueInLocalClone",
+                         "title":  "%command.continueInLocalClone%",
+                         "category":  "Git",
+                         "icon":  "$(repo-clone)",
+                         "enablement":  "config.git.enabled \u0026\u0026 !git.missing \u0026\u0026 gitOpenRepositoryCount != 0 \u0026\u0026 remoteName"
+                     },
+                     {
+                         "command":  "git.clone",
+                         "title":  "%command.clone%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.cloneRecursive",
+                         "title":  "%command.cloneRecursive%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.init",
+                         "title":  "%command.init%",
+                         "category":  "Git",
+                         "icon":  "$(add)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.openRepository",
+                         "title":  "%command.openRepository%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.reopenClosedRepositories",
+                         "title":  "%command.reopenClosedRepositories%",
+                         "icon":  "$(repo)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress \u0026\u0026 git.closedRepositoryCount != 0"
+                     },
+                     {
+                         "command":  "git.close",
+                         "title":  "%command.close%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.closeOtherRepositories",
+                         "title":  "%command.closeOtherRepositories%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.openWorktree",
+                         "title":  "%command.openWorktree%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.openWorktreeInNewWindow",
+                         "title":  "%command.openWorktreeInNewWindow%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.refresh",
+                         "title":  "%command.refresh%",
+                         "category":  "Git",
+                         "icon":  "$(refresh)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.compareWithWorkspace",
+                         "title":  "%command.compareWithWorkspace%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.openChange",
+                         "title":  "%command.openChange%",
+                         "category":  "Git",
+                         "icon":  "$(compare-changes)"
+                     },
+                     {
+                         "command":  "git.openAllChanges",
+                         "title":  "%command.openAllChanges%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.openFile",
+                         "title":  "%command.openFile%",
+                         "category":  "Git",
+                         "icon":  "$(go-to-file)"
+                     },
+                     {
+                         "command":  "git.openFile2",
+                         "title":  "%command.openFile%",
+                         "category":  "Git",
+                         "icon":  "$(go-to-file)"
+                     },
+                     {
+                         "command":  "git.openHEADFile",
+                         "title":  "%command.openHEADFile%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.stage",
+                         "title":  "%command.stage%",
+                         "category":  "Git",
+                         "icon":  "$(add)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stageAll",
+                         "title":  "%command.stageAll%",
+                         "category":  "Git",
+                         "icon":  "$(add)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stageAllTracked",
+                         "title":  "%command.stageAllTracked%",
+                         "category":  "Git",
+                         "icon":  "$(add)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stageAllUntracked",
+                         "title":  "%command.stageAllUntracked%",
+                         "category":  "Git",
+                         "icon":  "$(add)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stageAllMerge",
+                         "title":  "%command.stageAllMerge%",
+                         "category":  "Git",
+                         "icon":  "$(add)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stageSelectedRanges",
+                         "title":  "%command.stageSelectedRanges%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.diff.stageHunk",
+                         "title":  "%command.stageBlock%",
+                         "category":  "Git",
+                         "icon":  "$(plus)"
+                     },
+                     {
+                         "command":  "git.diff.stageSelection",
+                         "title":  "%command.stageSelection%",
+                         "category":  "Git",
+                         "icon":  "$(plus)"
+                     },
+                     {
+                         "command":  "git.revertSelectedRanges",
+                         "title":  "%command.revertSelectedRanges%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stageChange",
+                         "title":  "%command.stageChange%",
+                         "category":  "Git",
+                         "icon":  "$(add)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stageFile",
+                         "title":  "%command.stage%",
+                         "category":  "Git",
+                         "icon":  "$(add)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.revertChange",
+                         "title":  "%command.revertChange%",
+                         "category":  "Git",
+                         "icon":  "$(discard)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.unstage",
+                         "title":  "%command.unstage%",
+                         "category":  "Git",
+                         "icon":  "$(remove)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.unstageAll",
+                         "title":  "%command.unstageAll%",
+                         "category":  "Git",
+                         "icon":  "$(remove)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.unstageSelectedRanges",
+                         "title":  "%command.unstageSelectedRanges%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.unstageChange",
+                         "title":  "%command.unstageChange%",
+                         "category":  "Git",
+                         "icon":  "$(remove)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.unstageFile",
+                         "title":  "%command.unstage%",
+                         "category":  "Git",
+                         "icon":  "$(remove)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.clean",
+                         "title":  "%command.clean%",
+                         "category":  "Git",
+                         "icon":  "$(discard)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.cleanAll",
+                         "title":  "%command.cleanAll%",
+                         "category":  "Git",
+                         "icon":  "$(discard)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.cleanAllTracked",
+                         "title":  "%command.cleanAllTracked%",
+                         "category":  "Git",
+                         "icon":  "$(discard)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.cleanAllUntracked",
+                         "title":  "%command.cleanAllUntracked%",
+                         "category":  "Git",
+                         "icon":  "$(discard)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.rename",
+                         "title":  "%command.rename%",
+                         "category":  "Git",
+                         "icon":  "$(discard)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.delete",
+                         "title":  "%command.delete%",
+                         "category":  "Git",
+                         "icon":  "$(trash)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commit",
+                         "title":  "%command.commit%",
+                         "category":  "Git",
+                         "icon":  "$(check)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitAmend",
+                         "title":  "%command.commitAmend%",
+                         "category":  "Git",
+                         "icon":  "$(check)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitSigned",
+                         "title":  "%command.commitSigned%",
+                         "category":  "Git",
+                         "icon":  "$(check)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitStaged",
+                         "title":  "%command.commitStaged%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitEmpty",
+                         "title":  "%command.commitEmpty%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitStagedSigned",
+                         "title":  "%command.commitStagedSigned%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitStagedAmend",
+                         "title":  "%command.commitStagedAmend%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitAll",
+                         "title":  "%command.commitAll%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitAllSigned",
+                         "title":  "%command.commitAllSigned%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitAllAmend",
+                         "title":  "%command.commitAllAmend%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitNoVerify",
+                         "title":  "%command.commitNoVerify%",
+                         "category":  "Git",
+                         "icon":  "$(check)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitStagedNoVerify",
+                         "title":  "%command.commitStagedNoVerify%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitEmptyNoVerify",
+                         "title":  "%command.commitEmptyNoVerify%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitStagedSignedNoVerify",
+                         "title":  "%command.commitStagedSignedNoVerify%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitAmendNoVerify",
+                         "title":  "%command.commitAmendNoVerify%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitSignedNoVerify",
+                         "title":  "%command.commitSignedNoVerify%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitStagedAmendNoVerify",
+                         "title":  "%command.commitStagedAmendNoVerify%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitAllNoVerify",
+                         "title":  "%command.commitAllNoVerify%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitAllSignedNoVerify",
+                         "title":  "%command.commitAllSignedNoVerify%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitAllAmendNoVerify",
+                         "title":  "%command.commitAllAmendNoVerify%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.commitMessageAccept",
+                         "title":  "%command.commitMessageAccept%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.commitMessageDiscard",
+                         "title":  "%command.commitMessageDiscard%",
+                         "icon":  "$(close)",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.restoreCommitTemplate",
+                         "title":  "%command.restoreCommitTemplate%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.undoCommit",
+                         "title":  "%command.undoCommit%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.checkout",
+                         "title":  "%command.checkout%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.graph.checkout",
+                         "title":  "%command.graphCheckout%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.checkoutDetached",
+                         "title":  "%command.checkoutDetached%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.graph.checkoutDetached",
+                         "title":  "%command.graphCheckoutDetached%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.branch",
+                         "title":  "%command.branch%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.branchFrom",
+                         "title":  "%command.branchFrom%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.deleteBranch",
+                         "title":  "%command.deleteBranch%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.graph.deleteBranch",
+                         "title":  "%command.graphDeleteBranch%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.deleteRemoteBranch",
+                         "title":  "%command.deleteRemoteBranch%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.renameBranch",
+                         "title":  "%command.renameBranch%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.merge",
+                         "title":  "%command.merge%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.mergeAbort",
+                         "title":  "%command.mergeAbort%",
+                         "category":  "Git",
+                         "enablement":  "gitMergeInProgress"
+                     },
+                     {
+                         "command":  "git.rebase",
+                         "title":  "%command.rebase%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.createTag",
+                         "title":  "%command.createTag%",
+                         "icon":  "$(plus)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.deleteTag",
+                         "title":  "%command.deleteTag%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.migrateWorktreeChanges",
+                         "title":  "%command.migrateWorktreeChanges%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.createWorktree",
+                         "title":  "%command.createWorktree%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.deleteWorktree",
+                         "title":  "%command.deleteWorktree%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.deleteWorktree2",
+                         "title":  "%command.deleteWorktree2%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.graph.deleteTag",
+                         "title":  "%command.graphDeleteTag%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.deleteRemoteTag",
+                         "title":  "%command.deleteRemoteTag%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.fetch",
+                         "title":  "%command.fetch%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.fetchPrune",
+                         "title":  "%command.fetchPrune%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.fetchAll",
+                         "title":  "%command.fetchAll%",
+                         "icon":  "$(git-fetch)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.fetchRef",
+                         "title":  "%command.fetch%",
+                         "icon":  "$(git-fetch)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.pull",
+                         "title":  "%command.pull%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.pullRebase",
+                         "title":  "%command.pullRebase%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.pullFrom",
+                         "title":  "%command.pullFrom%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.pullRef",
+                         "title":  "%command.pull%",
+                         "icon":  "$(repo-pull)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress \u0026\u0026 scmCurrentHistoryItemRefInFilter \u0026\u0026 scmCurrentHistoryItemRefHasRemote"
+                     },
+                     {
+                         "command":  "git.push",
+                         "title":  "%command.push%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.pushForce",
+                         "title":  "%command.pushForce%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.pushTo",
+                         "title":  "%command.pushTo%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.pushToForce",
+                         "title":  "%command.pushToForce%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.pushTags",
+                         "title":  "%command.pushTags%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.pushWithTags",
+                         "title":  "%command.pushFollowTags%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.pushWithTagsForce",
+                         "title":  "%command.pushFollowTagsForce%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.pushRef",
+                         "title":  "%command.push%",
+                         "icon":  "$(repo-push)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress \u0026\u0026 scmCurrentHistoryItemRefInFilter \u0026\u0026 scmCurrentHistoryItemRefHasRemote"
+                     },
+                     {
+                         "command":  "git.cherryPick",
+                         "title":  "%command.cherryPick%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.graph.cherryPick",
+                         "title":  "%command.graphCherryPick%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.cherryPickAbort",
+                         "title":  "%command.cherryPickAbort%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.addRemote",
+                         "title":  "%command.addRemote%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.removeRemote",
+                         "title":  "%command.removeRemote%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.sync",
+                         "title":  "%command.sync%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.syncRebase",
+                         "title":  "%command.syncRebase%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.publish",
+                         "title":  "%command.publish%",
+                         "category":  "Git",
+                         "icon":  "$(cloud-upload)",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.showOutput",
+                         "title":  "%command.showOutput%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.ignore",
+                         "title":  "%command.ignore%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.revealInExplorer",
+                         "title":  "%command.revealInExplorer%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.revealFileInOS.linux",
+                         "title":  "%command.revealFileInOS.linux%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.revealFileInOS.mac",
+                         "title":  "%command.revealFileInOS.mac%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.revealFileInOS.windows",
+                         "title":  "%command.revealFileInOS.windows%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.stashIncludeUntracked",
+                         "title":  "%command.stashIncludeUntracked%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stash",
+                         "title":  "%command.stash%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stashStaged",
+                         "title":  "%command.stashStaged%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress \u0026\u0026 gitVersion2.35"
+                     },
+                     {
+                         "command":  "git.stashPop",
+                         "title":  "%command.stashPop%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stashPopLatest",
+                         "title":  "%command.stashPopLatest%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stashPopEditor",
+                         "title":  "%command.stashPopEditor%",
+                         "icon":  "$(git-stash-pop)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stashApply",
+                         "title":  "%command.stashApply%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stashApplyLatest",
+                         "title":  "%command.stashApplyLatest%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stashApplyEditor",
+                         "title":  "%command.stashApplyEditor%",
+                         "icon":  "$(git-stash-apply)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stashDrop",
+                         "title":  "%command.stashDrop%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stashDropAll",
+                         "title":  "%command.stashDropAll%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stashDropEditor",
+                         "title":  "%command.stashDropEditor%",
+                         "icon":  "$(trash)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.stashView",
+                         "title":  "%command.stashView%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.timeline.openDiff",
+                         "title":  "%command.timelineOpenDiff%",
+                         "icon":  "$(compare-changes)",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.timeline.copyCommitId",
+                         "title":  "%command.timelineCopyCommitId%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.timeline.copyCommitMessage",
+                         "title":  "%command.timelineCopyCommitMessage%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.timeline.selectForCompare",
+                         "title":  "%command.timelineSelectForCompare%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.timeline.compareWithSelected",
+                         "title":  "%command.timelineCompareWithSelected%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.timeline.viewCommit",
+                         "title":  "%command.viewCommit%",
+                         "icon":  "$(diff-multiple)",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.rebaseAbort",
+                         "title":  "%command.rebaseAbort%",
+                         "category":  "Git",
+                         "enablement":  "gitRebaseInProgress"
+                     },
+                     {
+                         "command":  "git.closeAllDiffEditors",
+                         "title":  "%command.closeAllDiffEditors%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.closeAllUnmodifiedEditors",
+                         "title":  "%command.closeAllUnmodifiedEditors%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.api.getRepositories",
+                         "title":  "%command.api.getRepositories%",
+                         "category":  "Git API"
+                     },
+                     {
+                         "command":  "git.api.getRepositoryState",
+                         "title":  "%command.api.getRepositoryState%",
+                         "category":  "Git API"
+                     },
+                     {
+                         "command":  "git.api.getRemoteSources",
+                         "title":  "%command.api.getRemoteSources%",
+                         "category":  "Git API"
+                     },
+                     {
+                         "command":  "git.acceptMerge",
+                         "title":  "%command.git.acceptMerge%",
+                         "category":  "Git",
+                         "enablement":  "isMergeEditor \u0026\u0026 mergeEditorResultUri in git.mergeChanges"
+                     },
+                     {
+                         "command":  "git.openMergeEditor",
+                         "title":  "%command.git.openMergeEditor%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.runGitMerge",
+                         "title":  "%command.git.runGitMerge%",
+                         "category":  "Git",
+                         "enablement":  "isMergeEditor"
+                     },
+                     {
+                         "command":  "git.runGitMergeDiff3",
+                         "title":  "%command.git.runGitMergeDiff3%",
+                         "category":  "Git",
+                         "enablement":  "isMergeEditor"
+                     },
+                     {
+                         "command":  "git.manageUnsafeRepositories",
+                         "title":  "%command.manageUnsafeRepositories%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.openRepositoriesInParentFolders",
+                         "title":  "%command.openRepositoriesInParentFolders%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.viewChanges",
+                         "title":  "%command.viewChanges%",
+                         "icon":  "$(diff-multiple)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.viewStagedChanges",
+                         "title":  "%command.viewStagedChanges%",
+                         "icon":  "$(diff-multiple)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.viewUntrackedChanges",
+                         "title":  "%command.viewUntrackedChanges%",
+                         "icon":  "$(diff-multiple)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.viewCommit",
+                         "title":  "%command.viewCommit%",
+                         "icon":  "$(diff-multiple)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.copyCommitId",
+                         "title":  "%command.timelineCopyCommitId%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.copyCommitMessage",
+                         "title":  "%command.timelineCopyCommitMessage%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.blame.toggleEditorDecoration",
+                         "title":  "%command.blameToggleEditorDecoration%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.blame.toggleStatusBarItem",
+                         "title":  "%command.blameToggleStatusBarItem%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.graph.compareRef",
+                         "title":  "%command.graphCompareRef%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.graph.compareWithRemote",
+                         "title":  "%command.graphCompareWithRemote%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress \u0026\u0026 scmCurrentHistoryItemRefHasRemote"
+                     },
+                     {
+                         "command":  "git.graph.compareWithMergeBase",
+                         "title":  "%command.graphCompareWithMergeBase%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress \u0026\u0026 scmCurrentHistoryItemRefHasBase"
+                     },
+                     {
+                         "command":  "git.repositories.checkout",
+                         "title":  "%command.graphCheckout%",
+                         "icon":  "$(target)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress \u0026\u0026 !scmArtifactIsHistoryItemRef"
+                     },
+                     {
+                         "command":  "git.repositories.checkoutDetached",
+                         "title":  "%command.graphCheckoutDetached%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.compareRef",
+                         "title":  "%command.graphCompareRef%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.createBranch",
+                         "title":  "%command.branch%",
+                         "icon":  "$(plus)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.createTag",
+                         "title":  "%command.createTag%",
+                         "icon":  "$(plus)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.merge",
+                         "title":  "%command.merge2%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.rebase",
+                         "title":  "%command.rebase2%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.deleteBranch",
+                         "title":  "%command.deleteRef%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress \u0026\u0026 !scmArtifactIsHistoryItemRef"
+                     },
+                     {
+                         "command":  "git.repositories.deleteTag",
+                         "title":  "%command.deleteRef%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress \u0026\u0026 !scmArtifactIsHistoryItemRef"
+                     },
+                     {
+                         "command":  "git.repositories.createFrom",
+                         "title":  "%command.createFrom%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.stashView",
+                         "title":  "%command.stashView2%",
+                         "icon":  "$(diff-multiple)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.stashApply",
+                         "title":  "%command.stashApplyEditor%",
+                         "icon":  "$(git-stash-apply)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.stashPop",
+                         "title":  "%command.stashPopEditor%",
+                         "icon":  "$(git-stash-pop)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.stashDrop",
+                         "title":  "%command.stashDropEditor%",
+                         "icon":  "$(trash)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.createWorktree",
+                         "title":  "%command.createWorktree%",
+                         "icon":  "$(plus)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.openWorktree",
+                         "title":  "%command.openWorktree2%",
+                         "icon":  "$(folder-opened)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.openWorktreeInNewWindow",
+                         "title":  "%command.openWorktreeInNewWindow2%",
+                         "icon":  "$(folder-opened)",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.deleteWorktree",
+                         "title":  "%command.deleteRef%",
+                         "category":  "Git",
+                         "enablement":  "!operationInProgress"
+                     },
+                     {
+                         "command":  "git.repositories.worktreeCopyBranchName",
+                         "title":  "%command.artifactCopyBranchName%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.repositories.worktreeCopyCommitHash",
+                         "title":  "%command.artifactCopyCommitHash%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.repositories.worktreeCopyPath",
+                         "title":  "%command.artifactCopyWorktreePath%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.repositories.copyCommitHash",
+                         "title":  "%command.artifactCopyCommitHash%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.repositories.copyBranchName",
+                         "title":  "%command.artifactCopyBranchName%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.repositories.copyTagName",
+                         "title":  "%command.artifactCopyTagName%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.repositories.copyStashName",
+                         "title":  "%command.artifactCopyStashName%",
+                         "category":  "Git"
+                     },
+                     {
+                         "command":  "git.repositories.stashCopyBranchName",
+                         "title":  "%command.artifactCopyBranchName%",
+                         "category":  "Git"
+                     }
+                 ],
+    "submenus":  [
+                     {
+                         "id":  "git.commit",
+                         "label":  "%submenu.commit%"
+                     },
+                     {
+                         "id":  "git.changes",
+                         "label":  "%submenu.changes%"
+                     },
+                     {
+                         "id":  "git.pullpush",
+                         "label":  "%submenu.pullpush%"
+                     },
+                     {
+                         "id":  "git.branch",
+                         "label":  "%submenu.branch%"
+                     },
+                     {
+                         "id":  "git.remotes",
+                         "label":  "%submenu.remotes%"
+                     },
+                     {
+                         "id":  "git.stash",
+                         "label":  "%submenu.stash%"
+                     },
+                     {
+                         "id":  "git.tags",
+                         "label":  "%submenu.tags%"
+                     },
+                     {
+                         "id":  "git.worktrees",
+                         "label":  "%submenu.worktrees%"
+                     },
+                     {
+                         "id":  "git.repositories.stash",
+                         "label":  "%submenu.stash%",
+                         "icon":  "$(plus)"
+                     }
+                 ]
+}

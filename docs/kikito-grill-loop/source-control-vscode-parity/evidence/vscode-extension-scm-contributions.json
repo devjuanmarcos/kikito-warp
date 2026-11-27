@@ -1,0 +1,297 @@
+﻿[
+    {
+        "id":  "Anthropic.claude-code",
+        "version":  "2.1.332",
+        "license":  "Â© Anthropic PBC. All rights reserved. Use is subject to the Legal Agreements outlined here: https://code.claude.com/docs/en/legal-and-compliance.",
+        "path":  "C:\\Users\\Marcos\\.vscode\\extensions\\anthropic.claude-code-2.1.332-win32-x64",
+        "menus":  [
+                      {
+                          "menu":  "scm/resourceState/context",
+                          "items":  [
+                                        {
+                                            "command":  "claude-vscode.addToChat",
+                                            "when":  "!config.claudeCode.useTerminal \u0026\u0026 scmProviderRootUri =~ /^(file|vscode-remote):/",
+                                            "group":  "z_chat@2"
+                                        }
+                                    ]
+                      },
+                      {
+                          "menu":  "scm/resourceGroup/context",
+                          "items":  [
+                                        {
+                                            "command":  "claude-vscode.resolveMergeConflicts",
+                                            "when":  "!config.claudeCode.useTerminal \u0026\u0026 scmProvider == git \u0026\u0026 scmResourceGroup == merge",
+                                            "group":  "inline@0"
+                                        },
+                                        {
+                                            "command":  "claude-vscode.resolveMergeConflicts",
+                                            "when":  "!config.claudeCode.useTerminal \u0026\u0026 scmProvider == git \u0026\u0026 scmResourceGroup == merge",
+                                            "group":  "z_chat@2"
+                                        }
+                                    ]
+                      }
+                  ]
+    },
+    {
+        "id":  "donjayamanne.githistory",
+        "version":  "0.6.20",
+        "license":  "MIT",
+        "path":  "C:\\Users\\Marcos\\.vscode\\extensions\\donjayamanne.githistory-0.6.20",
+        "menus":  [
+                      {
+                          "menu":  "scm/title",
+                          "items":  [
+                                        {
+                                            "command":  "git.viewHistory",
+                                            "group":  "navigation",
+                                            "when":  "config.git.enabled \u0026\u0026 gitOpenRepositoryCount != 0 \u0026\u0026 config.gitHistory.sourceCodeProviderIntegrationLocation == \u0027Inline\u0027"
+                                        },
+                                        {
+                                            "command":  "git.viewHistory",
+                                            "group":  "inline",
+                                            "when":  "config.git.enabled \u0026\u0026 gitOpenRepositoryCount != 0 \u0026\u0026 config.gitHistory.sourceCodeProviderIntegrationLocation == \u0027More Actions\u0027"
+                                        }
+                                    ]
+                      },
+                      {
+                          "menu":  "scm/resourceState/context",
+                          "items":  [
+                                        {
+                                            "command":  "git.viewFileHistory",
+                                            "when":  "config.git.enabled \u0026\u0026 gitOpenRepositoryCount != 0"
+                                        }
+                                    ]
+                      }
+                  ]
+    },
+    {
+        "id":  "eamodio.gitlens",
+        "version":  "19.6.1",
+        "license":  "%gitlens.license%",
+        "path":  "C:\\Users\\Marcos\\.vscode\\extensions\\eamodio.gitlens-19.6.1",
+        "menus":  [
+                      {
+                          "menu":  "scm/resourceFolder/context",
+                          "items":  [
+                                        {
+                                            "submenu":  "gitlens/scm/resourceFolder/changes",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index|merge)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 config.gitlens.menus.scmItem.compare",
+                                            "group":  "2_gitlens@1"
+                                        },
+                                        {
+                                            "submenu":  "gitlens/scm/resourceFolder/history",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index|merge)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 config.gitlens.menus.scmItem.history",
+                                            "group":  "2_gitlens_1@1"
+                                        },
+                                        {
+                                            "command":  "gitlens.copyPatchToClipboard:scm",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 config.gitlens.menus.scmGroup.patch",
+                                            "group":  "7_cutcopypaste@97"
+                                        }
+                                    ]
+                      },
+                      {
+                          "menu":  "scm/resourceGroup/context",
+                          "items":  [
+                                        {
+                                            "command":  "gitlens.stashSave.staged:scm",
+                                            "when":  "scmResourceGroup == index \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:readonly \u0026\u0026 !gitlens:untrusted \u0026\u0026 !gitlens:hasVirtualFolders \u0026\u0026 config.gitlens.menus.scmGroupInline.stash",
+                                            "group":  "inline@-1"
+                                        },
+                                        {
+                                            "command":  "gitlens.stashSave.staged:scm",
+                                            "when":  "scmResourceGroup == index \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:readonly \u0026\u0026 !gitlens:untrusted \u0026\u0026 !gitlens:hasVirtualFolders \u0026\u0026 config.gitlens.menus.scmGroup.stash",
+                                            "group":  "1_modification@100"
+                                        },
+                                        {
+                                            "command":  "gitlens.stashSave:scm",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:readonly \u0026\u0026 !gitlens:untrusted \u0026\u0026 !gitlens:hasVirtualFolders \u0026\u0026 config.gitlens.menus.scmGroup.stash",
+                                            "group":  "1_modification@101"
+                                        },
+                                        {
+                                            "command":  "gitlens.composeCommits:scm",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:readonly \u0026\u0026 !gitlens:untrusted \u0026\u0026 gitlens:ai:allowed",
+                                            "group":  "1_modification_gitlens@1"
+                                        },
+                                        {
+                                            "submenu":  "gitlens/scm/resourceGroup/changes",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index|merge)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 config.gitlens.menus.scmGroup.compare",
+                                            "group":  "2_gitlens@1"
+                                        },
+                                        {
+                                            "command":  "gitlens.openChangedFiles",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 config.gitlens.menus.scmGroup.openClose",
+                                            "group":  "3_gitlens@1"
+                                        },
+                                        {
+                                            "command":  "gitlens.closeUnchangedFiles",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 config.gitlens.menus.scmGroup.openClose",
+                                            "group":  "3_gitlens@2"
+                                        },
+                                        {
+                                            "command":  "gitlens.openOnlyChangedFiles",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 config.gitlens.menus.scmGroup.openClose",
+                                            "group":  "3_gitlens@3"
+                                        },
+                                        {
+                                            "command":  "gitlens.copyPatchToClipboard:scm",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 config.gitlens.menus.scmGroup.patch",
+                                            "group":  "7_cutcopypaste@97"
+                                        },
+                                        {
+                                            "command":  "gitlens.shareAsCloudPatch",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 config.gitlens.menus.scmGroup.patch",
+                                            "group":  "7_cutcopypaste@98"
+                                        },
+                                        {
+                                            "command":  "gitlens.stashSave.unstaged:scm",
+                                            "when":  "scmResourceGroup == workingTree \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:readonly \u0026\u0026 !gitlens:untrusted \u0026\u0026 !gitlens:hasVirtualFolders \u0026\u0026 config.gitlens.menus.scmGroupInline.stash",
+                                            "group":  "inline@-1"
+                                        },
+                                        {
+                                            "command":  "gitlens.stashSave.unstaged:scm",
+                                            "when":  "scmResourceGroup == workingTree \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:readonly \u0026\u0026 !gitlens:untrusted \u0026\u0026 !gitlens:hasVirtualFolders \u0026\u0026 config.gitlens.menus.scmGroup.stash",
+                                            "group":  "1_modification@100"
+                                        }
+                                    ]
+                      },
+                      {
+                          "menu":  "scm/resourceState/context",
+                          "items":  [
+                                        {
+                                            "submenu":  "gitlens/scm/resourceState/changes",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index|merge)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 config.gitlens.menus.scmItem.compare",
+                                            "group":  "navigation"
+                                        },
+                                        {
+                                            "submenu":  "gitlens/scm/resourceState/openOn",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index|merge)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 gitlens:repos:withRemotes \u0026\u0026 config.gitlens.menus.scmItem.remote",
+                                            "group":  "navigation"
+                                        },
+                                        {
+                                            "command":  "gitlens.stashSave.files:scm",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:readonly \u0026\u0026 !gitlens:untrusted \u0026\u0026 !gitlens:hasVirtualFolders \u0026\u0026 config.gitlens.menus.scmItemInline.stash",
+                                            "group":  "inline@1"
+                                        },
+                                        {
+                                            "submenu":  "gitlens/scm/resourceState/history",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index|merge)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 config.gitlens.menus.scmItem.history",
+                                            "group":  "1_a_gitlens@2"
+                                        },
+                                        {
+                                            "command":  "gitlens.stashSave.files:scm",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:readonly \u0026\u0026 !gitlens:untrusted \u0026\u0026 !gitlens:hasVirtualFolders \u0026\u0026 config.gitlens.menus.scmItem.stash",
+                                            "group":  "1_modification@2"
+                                        },
+                                        {
+                                            "submenu":  "gitlens/share",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index|merge)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 config.gitlens.menus.scmItem.share",
+                                            "group":  "7_a_gitlens_share@1"
+                                        },
+                                        {
+                                            "command":  "gitlens.copyPatchToClipboard:scm",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 config.gitlens.menus.scmItem.patch",
+                                            "group":  "7_cutcopypaste@97"
+                                        },
+                                        {
+                                            "command":  "gitlens.copyRelativePathToClipboard",
+                                            "when":  "scmResourceGroup =~ /^(workingTree|index|merge)$/ \u0026\u0026 scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 gitlens:repos:withRemotes \u0026\u0026 config.gitlens.menus.scmItem.clipboard",
+                                            "group":  "7_cutcopypaste@98"
+                                        }
+                                    ]
+                      },
+                      {
+                          "menu":  "scm/sourceControl",
+                          "items":  [
+                                        {
+                                            "command":  "gitlens.showGraph",
+                                            "when":  "scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:plus:disabled \u0026\u0026 scmProviderRootUri not in gitlens:plus:disallowedRepos \u0026\u0026 config.gitlens.menus.scm.graph",
+                                            "group":  "6_gitlens@1"
+                                        },
+                                        {
+                                            "command":  "gitlens.visualizeHistory.repo:scm",
+                                            "when":  "scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:plus:disabled \u0026\u0026 scmProviderRootUri not in gitlens:plus:disallowedRepos \u0026\u0026 config.gitlens.menus.scm.visualHistory",
+                                            "group":  "6_gitlens@1"
+                                        }
+                                    ]
+                      },
+                      {
+                          "menu":  "scm/title",
+                          "items":  [
+                                        {
+                                            "submenu":  "gitlens/scm/title",
+                                            "when":  "scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:ai:allowed",
+                                            "group":  "navigation@-3"
+                                        },
+                                        {
+                                            "submenu":  "gitlens/scm/title/ai",
+                                            "when":  "scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 gitlens:ai:allowed",
+                                            "group":  "navigation@-3"
+                                        },
+                                        {
+                                            "command":  "gitlens.stashSave:scm",
+                                            "when":  "scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:readonly \u0026\u0026 !gitlens:untrusted \u0026\u0026 !gitlens:hasVirtualFolders \u0026\u0026 config.gitlens.menus.scmRepositoryInline.stash",
+                                            "group":  "navigation@-2"
+                                        },
+                                        {
+                                            "command":  "gitlens.showGraph",
+                                            "when":  "scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:plus:disabled \u0026\u0026 scmProviderRootUri not in gitlens:plus:disallowedRepos \u0026\u0026 config.gitlens.menus.scmRepositoryInline.graph",
+                                            "group":  "navigation@-1"
+                                        },
+                                        {
+                                            "command":  "gitlens.visualizeHistory.repo:scm",
+                                            "when":  "scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:plus:disabled \u0026\u0026 scmProviderRootUri not in gitlens:plus:disallowedRepos \u0026\u0026 config.gitlens.menus.scmRepositoryInline.visualHistory",
+                                            "group":  "navigation@0"
+                                        },
+                                        {
+                                            "command":  "gitlens.addAuthors",
+                                            "when":  "scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:readonly \u0026\u0026 !gitlens:untrusted \u0026\u0026 !gitlens:hasVirtualFolders \u0026\u0026 config.gitlens.menus.scmRepository.authors",
+                                            "group":  "2_gitlens@10"
+                                        },
+                                        {
+                                            "command":  "gitlens.showGraph",
+                                            "when":  "scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:plus:disabled \u0026\u0026 scmProviderRootUri not in gitlens:plus:disallowedRepos \u0026\u0026 config.gitlens.menus.scmRepository.graph",
+                                            "group":  "2_z_gitlens@5"
+                                        },
+                                        {
+                                            "command":  "gitlens.visualizeHistory.repo:scm",
+                                            "when":  "scmProvider == git \u0026\u0026 gitlens:enabled \u0026\u0026 !gitlens:plus:disabled \u0026\u0026 scmProviderRootUri not in gitlens:plus:disallowedRepos \u0026\u0026 config.gitlens.menus.scmRepository.visualHistory",
+                                            "group":  "2_z_gitlens@5"
+                                        }
+                                    ]
+                      }
+                  ]
+    },
+    {
+        "id":  "mhutchie.git-graph",
+        "version":  "1.30.0",
+        "license":  "SEE LICENSE IN \u0027LICENSE\u0027",
+        "path":  "C:\\Users\\Marcos\\.vscode\\extensions\\mhutchie.git-graph-1.30.0",
+        "menus":  [
+                      {
+                          "menu":  "scm/title",
+                          "items":  [
+                                        {
+                                            "when":  "scmProvider == git \u0026\u0026 config.git-graph.sourceCodeProviderIntegrationLocation == \u0027Inline\u0027",
+                                            "command":  "git-graph.view",
+                                            "group":  "navigation"
+                                        },
+                                        {
+                                            "when":  "scmProvider == git \u0026\u0026 config.git-graph.sourceCodeProviderIntegrationLocation == \u0027More Actions\u0027",
+                                            "command":  "git-graph.view",
+                                            "group":  "inline"
+                                        }
+                                    ]
+                      }
+                  ]
+    },
+    {
+        "id":  "ms-azuretools.vscode-azure-github-copilot",
+        "version":  "1.0.256",
+        "license":  "%extension.license%",
+        "path":  "C:\\Users\\Marcos\\.vscode\\extensions\\ms-azuretools.vscode-azure-github-copilot-1.0.256",
+        "menus":  [
+
+                  ]
+    }
+]

@@ -21,6 +21,7 @@ use warp_completer::completer::{
     SuggestionResults, SuggestionType,
 };
 use warp_completer::meta::Span;
+use warp_terminal::model::completions::ShellCompletionUpdate;
 use warp_util::standardized_path::StandardizedPath;
 use warp_util::user_input::UserInput;
 use warpui::platform::WindowStyle;
@@ -8033,6 +8034,96 @@ fn test_tab_completions_menu_for_classic_completions() {
             ))
         });
     })
+}
+
+#[test]
+fn test_wildcard_path_tab_completion_fills_first_and_cycles_without_classic_setting() {
+    for native in [false, true] {
+        for candidate_count in [1, 2] {
+            App::test((), move |mut app| async move {
+                initialize_app(&mut app);
+                let terminal = add_window_with_bootstrapped_terminal(&mut app, None, None).await;
+                let input = terminal.read(&app, |terminal, _| terminal.input().clone());
+                input.update(&mut app, |input, ctx| {
+                    input.clear_buffer_and_reset_undo_stack(ctx);
+                    input.user_insert("cd *front", ctx);
+                    input.input_tab(ctx);
+                    let results = if native {
+                        let mut completions = Vec::new();
+                        if candidate_count == 2 {
+                            completions.push(ShellCompletion::new("-db".to_owned()));
+                        }
+                        completions.extend(
+                            ["agora-front", "other-front"]
+                                .into_iter()
+                                .take(candidate_count)
+                                .map(|name| {
+                                    let mut result = ShellCompletion::new(name.to_owned());
+                                    result.update(ShellCompletionUpdate::FileType {
+                                        value: EngineFileType::Directory,
+                                    });
+                                    result
+                                }),
+                        );
+                        Some(native_shell_suggestion_results(
+                            completions,
+                            Some(Span::new(3, 9)),
+                            "cd *front",
+                            9,
+                        ))
+                    } else {
+                        build_suggestion_results(
+                            [
+                                file_suggestion("agora-front"),
+                                file_suggestion("other-front"),
+                            ]
+                            .into_iter()
+                            .take(candidate_count)
+                            .collect(),
+                            (3, 9),
+                            MatchStrategy::Fuzzy,
+                        )
+                    };
+                    input.handle_completion_suggestions_results(
+                        results,
+                        CompletionsTrigger::Keybinding,
+                        editor_model_snapshot(input, ctx),
+                        ctx,
+                    );
+                });
+                input.read(&app, |input, ctx| {
+                    assert_eq!(input.buffer_text(ctx), "cd agora-front");
+                });
+                let expected_cycle = if candidate_count == 1 {
+                    ["cd agora-front"; 3]
+                } else {
+                    ["cd other-front", "cd agora-front", "cd other-front"]
+                };
+                for expected in expected_cycle {
+                    input.update(&mut app, |input, ctx| input.input_tab(ctx));
+                    input.read(&app, |input, ctx| {
+                        assert_eq!(input.buffer_text(ctx), expected);
+                        assert_eq!(
+                            input.input_suggestions.as_ref(ctx).items().len(),
+                            candidate_count
+                        );
+                        assert!(!input.should_enter_accept_completion_suggestion(ctx));
+                    });
+                }
+                input.update(&mut app, |input, ctx| input.input_shift_tab(ctx));
+                input.read(&app, |input, ctx| {
+                    assert_eq!(input.buffer_text(ctx), "cd agora-front")
+                });
+                input.update(&mut app, |input, ctx| input.user_insert("x", ctx));
+                input.read(&app, |input, ctx| {
+                    assert!(matches!(
+                        input.suggestions_mode_model.as_ref(ctx).mode(),
+                        InputSuggestionsMode::Closed
+                    ));
+                });
+            });
+        }
+    }
 }
 
 #[test]

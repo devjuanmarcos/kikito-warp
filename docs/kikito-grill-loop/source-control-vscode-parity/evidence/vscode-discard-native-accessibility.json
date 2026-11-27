@@ -1,0 +1,22 @@
+﻿[
+    {
+        "Name":  "MainInstructionIcon",
+        "Type":  "ControlType.Image",
+        "AutomationId":  "MainIcon"
+    },
+    {
+        "Name":  "Are you sure you want to discard changes in \u0027tracked.txt\u0027?",
+        "Type":  "ControlType.Text",
+        "AutomationId":  "ContentText"
+    },
+    {
+        "Name":  "Discard File",
+        "Type":  "ControlType.Pane",
+        "AutomationId":  "CommandButton_100"
+    },
+    {
+        "Name":  "Cancel",
+        "Type":  "ControlType.Pane",
+        "AutomationId":  "CommandButton_101"
+    }
+]

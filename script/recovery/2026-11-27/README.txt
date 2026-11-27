@@ -1,0 +1,1 @@
+Scripts e patches locais resgatados de target antes da limpeza de builds em 2026-11-27. Preservados como historico; caminhos e versoes podem corresponder a candidatos anteriores. O checkpoint de codigo inclui trabalho em andamento e nao afirma validacao funcional completa.

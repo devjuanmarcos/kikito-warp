@@ -23,6 +23,19 @@ pub(crate) struct RepositoryStatus {
 }
 
 impl RepositoryStatus {
+    pub(crate) fn discardable_paths(&self, include_untracked: bool) -> Vec<(String, bool)> {
+        let conflicted = self.conflicted.iter().map(|file| file.path.as_str()).collect::<HashSet<_>>();
+        let mut paths = self.unstaged.iter()
+            .filter(|file| !conflicted.contains(file.path.as_str()))
+            .map(|file| (file.path.clone(), false)).collect::<Vec<_>>();
+        if include_untracked {
+            paths.extend(self.untracked.iter().map(|file| (file.path.clone(), true)));
+        }
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
     pub(crate) fn staged_path_count(&self) -> usize {
         let conflicted_paths = self
             .conflicted

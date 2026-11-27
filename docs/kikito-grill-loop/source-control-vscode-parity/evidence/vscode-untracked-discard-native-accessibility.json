@@ -1,0 +1,27 @@
+﻿[
+    {
+        "Name":  "MainInstructionIcon",
+        "Type":  "ControlType.Image",
+        "AutomationId":  "MainIcon"
+    },
+    {
+        "Name":  "Are you sure you want to DELETE the following untracked file: \u0027new.txt\u0027?",
+        "Type":  "ControlType.Text",
+        "AutomationId":  "MainInstruction"
+    },
+    {
+        "Name":  "You can restore this file from the Recycle Bin.",
+        "Type":  "ControlType.Text",
+        "AutomationId":  "ContentText"
+    },
+    {
+        "Name":  "Move to Recycle Bin",
+        "Type":  "ControlType.Pane",
+        "AutomationId":  "CommandButton_100"
+    },
+    {
+        "Name":  "Cancel",
+        "Type":  "ControlType.Pane",
+        "AutomationId":  "CommandButton_101"
+    }
+]

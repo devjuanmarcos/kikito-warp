@@ -1,0 +1,893 @@
+diff --git a/app/assets/bundled/bootstrap/pwsh.ps1 b/app/assets/bundled/bootstrap/pwsh.ps1
+index 599b200b7..ddffae72b 100644
+--- a/app/assets/bundled/bootstrap/pwsh.ps1
++++ b/app/assets/bundled/bootstrap/pwsh.ps1
+@@ -855,6 +855,11 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
+                 }
+                 foreach ($match in $completion.CompletionMatches) {
+                     Write-Host -NoNewline "$([char]0x1b)]9280;C;$(Warp-Encode-HexString $match.CompletionText)$oscEnd"
++                    if ($match.ResultType -eq [System.Management.Automation.CompletionResultType]::ProviderContainer) {
++                        Write-Host -NoNewline "$([char]0x1b)]9280;D?file_type;directory$oscEnd"
++                    } elseif ($match.ResultType -eq [System.Management.Automation.CompletionResultType]::ProviderItem) {
++                        Write-Host -NoNewline "$([char]0x1b)]9280;D?file_type;file$oscEnd"
++                    }
+                     if (-not [string]::IsNullOrEmpty($match.ToolTip) -and $match.ToolTip -ne $match.CompletionText) {
+                         # Cmdlet/parameter tooltips can span multiple lines; collapse to one line.
+                         $description = ($match.ToolTip -split '\r?\n' | Where-Object { $_.Trim() -ne '' }) -join ' '
+diff --git a/app/src/terminal/input.rs b/app/src/terminal/input.rs
+index 4ec2ec487..c76a792bb 100644
+--- a/app/src/terminal/input.rs
++++ b/app/src/terminal/input.rs
+@@ -9149,7 +9149,9 @@ impl Input {
+                         replacement_start, ..
+                     } => {
+                         let replacement_start = *replacement_start;
+-                        if self.is_classic_completions_enabled(ctx) {
++                        if self.is_classic_completions_enabled(ctx)
++                            || self.is_wildcard_path_completion_cycle(ctx)
++                        {
+                             self.editor.update(ctx, |editor, ctx| {
+                                 let cursor_end_offset =
+                                     editor.end_byte_index_of_last_selection(ctx);
+@@ -12302,7 +12304,7 @@ impl Input {
+         // then we should close the completion menu because the result set
+         // was based on a different query.
+         //
+-        // Classic completions get an exemption from this check, but only for
++        // Classic completions and wildcard path cycling get an exemption, but only for
+         // system-applied edits: when the completion system cycles through fuzzy
+         // matches it rewrites the buffer to each candidate, and the text up to the
+         // cursor may no longer start with the original buffer text. Keeping the
+@@ -12313,7 +12315,9 @@ impl Input {
+         // Backspace past the replacement boundary would leave stale suggestions on
+         // screen (and an empty prefix would re-show the entire original result set).
+         if !text_up_to_cursor.starts_with(buffer_text_original)
+-            && (!self.is_classic_completions_enabled(ctx) || is_user_edit)
++            && (!(self.is_classic_completions_enabled(ctx)
++                || self.is_wildcard_path_completion_cycle(ctx))
++                || is_user_edit)
+         {
+             // Close the input suggestions since the buffer was edited to no longer
+             // contain the text that triggered tab completion.
+@@ -12323,11 +12327,13 @@ impl Input {
+             // cursor
+             let current_word = &editor_text[replacement_start..cursor_position.as_usize()];
+ 
+-            if self.is_classic_completions_enabled(ctx) {
++            if self.is_classic_completions_enabled(ctx)
++                || self.is_wildcard_path_completion_cycle(ctx)
++            {
+                 let current_selected_item =
+                     self.input_suggestions.as_ref(ctx).get_selected_item_text();
+                 if current_selected_item.is_some_and(|selected| selected == current_word) {
+-                    // If we're in classic completion mode and the selected item is equal
++                    // If we're cycling completions and the selected item is equal
+                     // to the current word, then we should keep the menu open; the user is cycling.
+                     // We early-return because we don't want to filter the menu based on the
+                     // selected item.
+@@ -12653,6 +12659,26 @@ impl Input {
+             || FeatureFlag::ForceClassicCompletions.is_enabled()
+     }
+ 
++    fn is_wildcard_path_completion_cycle(&self, ctx: &AppContext) -> bool {
++        let InputSuggestionsMode::CompletionSuggestions {
++            buffer_text_original,
++            completion_results,
++            trigger: CompletionsTrigger::Keybinding,
++            ..
++        } = self.suggestions_mode_model.as_ref(ctx).mode()
++        else {
++            return false;
++        };
++        completion_results
++            .replacement_span
++            .slice(buffer_text_original)
++            .contains(['*', '?'])
++            && completion_results
++                .suggestions
++                .iter()
++                .any(|item| item.suggestion.file_type.is_some())
++    }
++
+     fn should_expand_aliases(&self, ctx: &mut ViewContext<Self>) -> bool {
+         // Never expand aliases when in AI input mode, regardless of the setting.
+         if self.ai_input_model.as_ref(ctx).input_type().is_ai() {
+@@ -13227,7 +13253,15 @@ impl Input {
+                 let buffer_text_original = buffer_text
+                     [0..self.start_byte_index_of_last_selection(ctx).as_usize()]
+                     .to_string();
+-                let decision = if completions_trigger == CompletionsTrigger::Keybinding {
++                let cycle_wildcard_paths = completions_trigger == CompletionsTrigger::Keybinding
++                    && query.contains(['*', '?'])
++                    && results
++                        .prepare_for_query(query, self.path_separators(ctx).all)
++                        .iter()
++                        .any(|item| item.suggestion.file_type.is_some());
++                let decision = if completions_trigger == CompletionsTrigger::Keybinding
++                    && !cycle_wildcard_paths
++                {
+                     results.explicit_tab_completion(query, self.path_separators(ctx).all)
+                 } else {
+                     ExplicitTabCompletion::Open {
+@@ -13236,7 +13270,7 @@ impl Input {
+                         replacement_span: results.replacement_span,
+                     }
+                 };
+-                let prepared_suggestions: Vec<PreparedSuggestion> = match decision {
++                let mut prepared_suggestions: Vec<PreparedSuggestion> = match decision {
+                     ExplicitTabCompletion::NoAction => {
+                         self.suggestions_mode_model.update(ctx, |model, ctx| {
+                             model.set_mode(InputSuggestionsMode::Closed, ctx);
+@@ -13271,6 +13305,12 @@ impl Input {
+                     }
+                     ExplicitTabCompletion::Open { suggestions, .. } => suggestions,
+                 };
++                if cycle_wildcard_paths {
++                    prepared_suggestions.retain(|item| item.suggestion.file_type.is_some());
++                    prepared_suggestions.sort_by(|left, right| {
++                        left.suggestion.display.cmp(&right.suggestion.display)
++                    });
++                }
+ 
+                 // If not using completions as you type, then
+                 // clear any autosuggestions when tab completions are open.
+@@ -13316,11 +13356,12 @@ impl Input {
+                     );
+                 });
+ 
+-                let preselect_option = if self.is_classic_completions_enabled(ctx) {
+-                    TabCompletionsPreselectOption::Unselected
+-                } else {
+-                    TabCompletionsPreselectOption::First
+-                };
++                let preselect_option =
++                    if self.is_classic_completions_enabled(ctx) && !cycle_wildcard_paths {
++                        TabCompletionsPreselectOption::Unselected
++                    } else {
++                        TabCompletionsPreselectOption::First
++                    };
+ 
+                 self.input_suggestions
+                     .update(ctx, |input_suggestions, ctx| {
+@@ -13680,6 +13721,11 @@ impl Input {
+             None
+         };
+         if let Some(replacement_start) = replacement_start_opt {
++            if self.is_wildcard_path_completion_cycle(ctx) {
++                self.input_suggestions
++                    .update(ctx, |suggestions, ctx| suggestions.select_next(ctx));
++                return;
++            }
+             // The completions menu is already open, in which there are two cases.
+             // Case 1: There is a common prefix amongst filtered suggestions that we could fill; so
+             //         we fill it in buffer.
+@@ -13818,6 +13864,14 @@ impl Input {
+         };
+         let completions_while_typing = self.is_completions_while_typing_turned_on(app);
+         let selected_item = self.input_suggestions.as_ref(app).get_selected_item_text();
++        if self.is_wildcard_path_completion_cycle(app) {
++            let buffer_text = self.editor.as_ref(app).buffer_text(app);
++            if selected_item
++                .is_some_and(|selected| buffer_text.get(*replacement_start..) == Some(selected))
++            {
++                return false;
++            }
++        }
+ 
+         // If classic completions is enabled, accept the suggestion if an item is selected.
+         if self.is_classic_completions_enabled(app) {
+diff --git a/app/src/terminal/input_tests.rs b/app/src/terminal/input_tests.rs
+index 0be66152a..29ce6c3d8 100644
+--- a/app/src/terminal/input_tests.rs
++++ b/app/src/terminal/input_tests.rs
+@@ -21,6 +21,7 @@ use warp_completer::completer::{
+     SuggestionResults, SuggestionType,
+ };
+ use warp_completer::meta::Span;
++use warp_terminal::model::completions::ShellCompletionUpdate;
+ use warp_util::standardized_path::StandardizedPath;
+ use warp_util::user_input::UserInput;
+ use warpui::platform::WindowStyle;
+@@ -8035,6 +8036,96 @@ fn test_tab_completions_menu_for_classic_completions() {
+     })
+ }
+ 
++#[test]
++fn test_wildcard_path_tab_completion_fills_first_and_cycles_without_classic_setting() {
++    for native in [false, true] {
++        for candidate_count in [1, 2] {
++            App::test((), move |mut app| async move {
++                initialize_app(&mut app);
++                let terminal = add_window_with_bootstrapped_terminal(&mut app, None, None).await;
++                let input = terminal.read(&app, |terminal, _| terminal.input().clone());
++                input.update(&mut app, |input, ctx| {
++                    input.clear_buffer_and_reset_undo_stack(ctx);
++                    input.user_insert("cd *front", ctx);
++                    input.input_tab(ctx);
++                    let results = if native {
++                        let mut completions = Vec::new();
++                        if candidate_count == 2 {
++                            completions.push(ShellCompletion::new("-db".to_owned()));
++                        }
++                        completions.extend(
++                            ["agora-front", "other-front"]
++                                .into_iter()
++                                .take(candidate_count)
++                                .map(|name| {
++                                    let mut result = ShellCompletion::new(name.to_owned());
++                                    result.update(ShellCompletionUpdate::FileType {
++                                        value: EngineFileType::Directory,
++                                    });
++                                    result
++                                }),
++                        );
++                        Some(native_shell_suggestion_results(
++                            completions,
++                            Some(Span::new(3, 9)),
++                            "cd *front",
++                            9,
++                        ))
++                    } else {
++                        build_suggestion_results(
++                            [
++                                file_suggestion("agora-front"),
++                                file_suggestion("other-front"),
++                            ]
++                            .into_iter()
++                            .take(candidate_count)
++                            .collect(),
++                            (3, 9),
++                            MatchStrategy::Fuzzy,
++                        )
++                    };
++                    input.handle_completion_suggestions_results(
++                        results,
++                        CompletionsTrigger::Keybinding,
++                        editor_model_snapshot(input, ctx),
++                        ctx,
++                    );
++                });
++                input.read(&app, |input, ctx| {
++                    assert_eq!(input.buffer_text(ctx), "cd agora-front");
++                });
++                let expected_cycle = if candidate_count == 1 {
++                    ["cd agora-front"; 3]
++                } else {
++                    ["cd other-front", "cd agora-front", "cd other-front"]
++                };
++                for expected in expected_cycle {
++                    input.update(&mut app, |input, ctx| input.input_tab(ctx));
++                    input.read(&app, |input, ctx| {
++                        assert_eq!(input.buffer_text(ctx), expected);
++                        assert_eq!(
++                            input.input_suggestions.as_ref(ctx).items().len(),
++                            candidate_count
++                        );
++                        assert!(!input.should_enter_accept_completion_suggestion(ctx));
++                    });
++                }
++                input.update(&mut app, |input, ctx| input.input_shift_tab(ctx));
++                input.read(&app, |input, ctx| {
++                    assert_eq!(input.buffer_text(ctx), "cd agora-front")
++                });
++                input.update(&mut app, |input, ctx| input.user_insert("x", ctx));
++                input.read(&app, |input, ctx| {
++                    assert!(matches!(
++                        input.suggestions_mode_model.as_ref(ctx).mode(),
++                        InputSuggestionsMode::Closed
++                    ));
++                });
++            });
++        }
++    }
++}
++
+ #[test]
+ fn test_tab_completions_menu_for_classic_completions_with_files() {
+     let _flag = FeatureFlag::ClassicCompletions.override_enabled(true);
+diff --git a/app/src/workspace/view.rs b/app/src/workspace/view.rs
+index 8235f9021..0e0003386 100644
+--- a/app/src/workspace/view.rs
++++ b/app/src/workspace/view.rs
+@@ -15508,7 +15508,15 @@ impl Workspace {
+             });
+         }
+ 
++        let active_tab_ordering = index.cmp(&self.active_tab_index);
+         let tab_data = self.tabs.remove(index);
++        // Close callbacks and empty-project landing can inspect the active pane before full
++        // activation below, so keep its positional index valid throughout the transition.
++        self.active_tab_index = match active_tab_ordering {
++            Ordering::Less => self.active_tab_index - 1,
++            Ordering::Equal => index.min(self.tabs.len() - 1),
++            Ordering::Greater => self.active_tab_index,
++        };
+         let removed_workspace_tab_id = tab_data.workspace_tab_id.clone();
+ 
+         let removed_pane_group_id = tab_data.pane_group.id();
+@@ -15530,7 +15538,7 @@ impl Workspace {
+             });
+         }
+ 
+-        match index.cmp(&self.active_tab_index) {
++        match active_tab_ordering {
+             Ordering::Equal => {
+                 // Activate the tab that was immediately after the closed one — to the
+                 // right for horizontal tabs, below for vertical tabs. After removal that
+@@ -15548,12 +15556,7 @@ impl Workspace {
+                     self.activate_tab_internal(active_index, ctx);
+                 }
+             }
+-            Ordering::Less => {
+-                // If we are closing a tab before the active tab we need to adjust
+-                // the active tab index.
+-                self.active_tab_index -= 1;
+-            }
+-            _ => {}
++            Ordering::Less | Ordering::Greater => {}
+         }
+ 
+         self.remove_closed_local_workspace_tab(&removed_workspace_tab_id, ctx);
+diff --git a/app/src/workspace/view_tests.rs b/app/src/workspace/view_tests.rs
+index 9aaa0f350..162a27718 100644
+--- a/app/src/workspace/view_tests.rs
++++ b/app/src/workspace/view_tests.rs
+@@ -2810,6 +2810,60 @@ fn test_confirmation_dialog_dont_show_again() {
+     });
+ }
+ 
++#[test]
++fn test_remove_project_with_active_last_tab_keeps_workspace_open() {
++    App::test((), |mut app| async move {
++        initialize_app(&mut app);
++        let workspace = mock_workspace(&mut app);
++
++        workspace.update(&mut app, |workspace, ctx| {
++            workspace.add_terminal_tab(false, ctx);
++            let first_tab = workspace.tabs[0].workspace_tab_id.clone();
++            let last_tab = workspace.tabs[1].workspace_tab_id.clone();
++            let surviving_pane_group = workspace.tabs[0].pane_group.id();
++            let project = workspace.local_workspace.update(ctx, |model, ctx| {
++                let organization = model.add_organization("Crash regression").unwrap();
++                let surviving = model
++                    .add_project(organization, "Keep", "C:/kikito-regression/keep")
++                    .unwrap();
++                let removed = model
++                    .add_project(organization, "Remove", "C:/kikito-regression/remove")
++                    .unwrap();
++                let first = model.ensure_tab_identity(&first_tab).unwrap();
++                let last = model.ensure_tab_identity(&last_tab).unwrap();
++                model.assign_tab(surviving, first).unwrap();
++                model.assign_tab(removed, last).unwrap();
++                model.select_project(removed).unwrap();
++                ctx.notify();
++                removed
++            });
++            workspace.activate_tab(1, ctx);
++
++            workspace
++                .submit_local_workspace_change(
++                    &local_workspace::create_dialog::CreateDialogKind::RemoveProject(project),
++                    String::new(),
++                    None,
++                    String::new(),
++                    None,
++                    ctx,
++                )
++                .unwrap();
++
++            assert!(
++                workspace
++                    .local_workspace
++                    .as_ref(ctx)
++                    .project(project)
++                    .is_none()
++            );
++            assert_eq!(workspace.tabs[0].pane_group.id(), surviving_pane_group);
++            assert_eq!(workspace.active_tab_pane_group().id(), surviving_pane_group);
++            assert_eq!(workspace.tab_count(), 2);
++        });
++    });
++}
++
+ #[test]
+ fn test_close_last_tab_skip_confirmation() {
+     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
+diff --git a/crates/warp_completer/src/completer/engine/path.rs b/crates/warp_completer/src/completer/engine/path.rs
+index c21d377f3..c884c7a34 100644
+--- a/crates/warp_completer/src/completer/engine/path.rs
++++ b/crates/warp_completer/src/completer/engine/path.rs
+@@ -307,7 +307,8 @@ async fn list_directory_contents(
+         .filter_map(move |entry| {
+             let mut file_name = entry.file_name().to_string();
+ 
+-            let match_type = matcher.get_match_type(&split_path.file_name, file_name.as_str())?;
++            let match_type =
++                matcher.get_path_match_type(&split_path.file_name, file_name.as_str())?;
+ 
+             let path = if entry.file_name() == ROOT_DIR_STR {
+                 ROOT_DIR_STR.to_owned()
+diff --git a/crates/warp_completer/src/completer/engine/path_tests.rs b/crates/warp_completer/src/completer/engine/path_tests.rs
+index 4b2ab537a..2c7f782f2 100644
+--- a/crates/warp_completer/src/completer/engine/path_tests.rs
++++ b/crates/warp_completer/src/completer/engine/path_tests.rs
+@@ -106,6 +106,27 @@ fn dir_entry(file_name: &str) -> EngineDirEntry {
+     }
+ }
+ 
++#[test]
++fn wildcard_directory_completion_finds_front_projects() {
++    let ctx = MockPathCompletionContext::default().with_entries_in_pwd([
++        dir_entry("agora-vai-front"),
++        dir_entry("agora-vai-back"),
++        file_entry("notes-front"),
++    ]);
++    let suggestions = warpui_core::r#async::block_on(sorted_directories_relative_to(
++        &ParsedToken::new("*front"),
++        MatchStrategy::CaseInsensitive,
++        &ctx,
++    ));
++    assert_eq!(
++        suggestions
++            .iter()
++            .map(|item| item.suggestion.display.as_str())
++            .collect_vec(),
++        vec!["agora-vai-front/"]
++    );
++}
++
+ #[cfg_attr(
+     windows,
+     ignore = "CORE-3696: path sorting comparison function needs separators"
+diff --git a/crates/warp_completer/src/completer/matchers.rs b/crates/warp_completer/src/completer/matchers.rs
+index 192544f20..0d2117367 100644
+--- a/crates/warp_completer/src/completer/matchers.rs
++++ b/crates/warp_completer/src/completer/matchers.rs
+@@ -1,4 +1,7 @@
+-use fuzzy_match::{FuzzyMatchResult, match_indices_case_insensitive};
++use fuzzy_match::{
++    FuzzyMatchResult, contains_wildcards, match_indices_case_insensitive,
++    match_wildcard_pattern_case_insensitive,
++};
+ use serde::{Deserialize, Serialize};
+ 
+ /// Determine if `from` starts with `partial` in a case insensitive manner.
+@@ -40,6 +43,44 @@ pub enum MatchStrategy {
+ }
+ 
+ impl MatchStrategy {
++    pub(crate) fn get_path_match_type(&self, partial: &str, from: &str) -> Option<Match> {
++        if !contains_wildcards(partial) {
++            return self.get_match_type(partial, from);
++        }
++        let match_result = match self {
++            Self::CaseSensitive => {
++                // The shared progressive wildcard matcher ignores case in its suffix fallback.
++                let mut pattern = String::from("^");
++                for character in partial.chars() {
++                    match character {
++                        '*' => pattern.push_str(".*?"),
++                        '?' => pattern.push('.'),
++                        literal => {
++                            pattern.push('(');
++                            pattern.push_str(&regex::escape(&literal.to_string()));
++                            pattern.push(')');
++                        }
++                    }
++                }
++                let regex = regex::Regex::new(&pattern).ok()?;
++                let captures = regex.captures(from)?;
++                Some(FuzzyMatchResult {
++                    score: 1000,
++                    matched_indices: captures
++                        .iter()
++                        .skip(1)
++                        .flatten()
++                        .map(|capture| from[..capture.start()].chars().count())
++                        .collect(),
++                })
++            }
++            Self::CaseInsensitive | Self::Fuzzy => {
++                match_wildcard_pattern_case_insensitive(from, partial)
++            }
++        }?;
++        Some(Match::Fuzzy { match_result })
++    }
++
+     /// Given the matcher variant, return a MatchType if partial matches from.
+     /// Note that this function will return the most specific match type (irrespective
+     /// of the matcher). For example, a fuzzy matcher will return an Exact match
+diff --git a/crates/warp_completer/src/completer/matchers_tests.rs b/crates/warp_completer/src/completer/matchers_tests.rs
+index 8ee774c76..9a8d83aa6 100644
+--- a/crates/warp_completer/src/completer/matchers_tests.rs
++++ b/crates/warp_completer/src/completer/matchers_tests.rs
+@@ -1,6 +1,28 @@
+ use super::{Match, MatchStrategy};
+ use crate::completer::matchers::match_type_for_case_insensitive;
+ 
++#[test]
++fn wildcard_matching_is_limited_to_paths_and_respects_case_strategy() {
++    assert_eq!(
++        MatchStrategy::CaseInsensitive.get_match_type("*front", "app-front"),
++        None
++    );
++    assert_eq!(
++        MatchStrategy::CaseSensitive.get_path_match_type("*FRONT", "app-front"),
++        None
++    );
++    assert!(matches!(
++        MatchStrategy::CaseInsensitive.get_path_match_type("*FRONT", "app-front"),
++        Some(Match::Fuzzy { .. }),
++    ));
++    assert_eq!(
++        MatchStrategy::CaseSensitive.get_path_match_type("app", "app-front"),
++        Some(Match::Prefix {
++            is_case_sensitive: true
++        }),
++    );
++}
++
+ #[test]
+ fn test_match_type_for_case_insensitive() {
+     assert_eq!(
+diff --git a/crates/warp_completer/src/completer/suggest/mod.rs b/crates/warp_completer/src/completer/suggest/mod.rs
+index 4f51914b7..30db3cc72 100644
+--- a/crates/warp_completer/src/completer/suggest/mod.rs
++++ b/crates/warp_completer/src/completer/suggest/mod.rs
+@@ -345,7 +345,7 @@ impl SuggestionResults {
+             let query_for_suggestion = if suggestion.suggestion.file_type.is_some() {
+                 if self
+                     .match_strategy
+-                    .get_match_type(query, suggestion.replacement())
++                    .get_path_match_type(query, suggestion.replacement())
+                     .is_none()
+                 {
+                     continue;
+@@ -355,10 +355,14 @@ impl SuggestionResults {
+                 query
+             };
+ 
+-            if let Some(match_type) = self
+-                .match_strategy
+-                .get_match_type(query_for_suggestion, suggestion.display())
+-            {
++            let match_type = if suggestion.suggestion.file_type.is_some() {
++                self.match_strategy
++                    .get_path_match_type(query_for_suggestion, suggestion.display())
++            } else {
++                self.match_strategy
++                    .get_match_type(query_for_suggestion, suggestion.display())
++            };
++            if let Some(match_type) = match_type {
+                 // If the suggestion is hidden, we should only show it if it's an exact match.
+                 if suggestion.suggestion.is_hidden && !matches!(match_type, Match::Exact { .. }) {
+                     continue;
+@@ -509,7 +513,7 @@ impl SuggestionResults {
+         }
+     }
+     /// Returns a `MatchedSuggestion` if there is a _single_ prefix suggestion, otherwise returns
+-    /// `None`.
++    /// `None`. 
+     pub fn single_prefix_suggestion(&self) -> Option<&MatchedSuggestion> {
+         let (
+             num_prefix_suggestions,
+diff --git a/crates/warp_completer/src/completer/suggest/test.rs b/crates/warp_completer/src/completer/suggest/test.rs
+index d63e98833..09efdc079 100644
+--- a/crates/warp_completer/src/completer/suggest/test.rs
++++ b/crates/warp_completer/src/completer/suggest/test.rs
+@@ -28,6 +28,163 @@ mod windows_constants {
+ #[cfg(windows)]
+ use windows_constants::*;
+ 
++#[test]
++fn powershell_cd_wildcard_uses_bundled_signature_and_alias() {
++    for with_alias in [false, true] {
++        for has_matches in [false, true] {
++            let mut entries = vec![EngineDirEntry::test_dir("backend")];
++            if has_matches {
++                entries.extend([
++                    EngineDirEntry::test_dir("agora-vai-front"),
++                    EngineDirEntry::test_dir("other-front"),
++                ]);
++            }
++            let aliases = if with_alias {
++                HashMap::from([("cd".into(), "Set-Location".into())])
++            } else {
++                HashMap::new()
++            };
++            let ctx = FakeCompletionContext::new(CommandRegistry::default())
++                .with_shell_family(warp_util::path::ShellFamily::PowerShell)
++                .with_aliases(aliases)
++                .with_path_completion_context(
++                    MockPathCompletionContext::default().with_entries_in_pwd(entries),
++                );
++            let line = "cd *front";
++            let results = suggestions_for_test(
++                line,
++                line.len(),
++                CompleterOptions {
++                    match_strategy: MatchStrategy::Fuzzy,
++                    fallback_strategy: CompletionsFallbackStrategy::FilePaths,
++                    suggest_file_path_completions_only: false,
++                    parse_quotes_as_literals: false,
++                },
++                &ctx,
++            );
++            let Some(results) = results else {
++                assert!(
++                    !has_matches,
++                    "matching directories must produce completions"
++                );
++                continue;
++            };
++            assert_eq!(results.replacement_span, Span::new(3, 9));
++            let mut candidates = results
++                .prepare_for_query(results.replacement_span.slice(line), &['/'])
++                .into_iter()
++                .map(|item| item.suggestion.display.to_string())
++                .collect::<Vec<_>>();
++            candidates.sort();
++            let expected = if has_matches {
++                vec!["agora-vai-front/", "other-front/"]
++            } else {
++                vec![]
++            };
++            assert_eq!(
++                candidates, expected,
++                "alias={with_alias}, matches={has_matches}"
++            );
++        }
++    }
++}
++
++#[test]
++fn wildcard_path_completions_survive_menu_filtering() {
++    let path_ctx = MockPathCompletionContext::default().with_entries_in_pwd([
++        EngineDirEntry::test_dir("agora-vai-front"),
++        EngineDirEntry::test_dir("agora-vai-back"),
++        EngineDirEntry::test_file("notes-front"),
++    ]);
++    let ctx = FakeCompletionContext::new(create_test_command_registry([cd_signature()]))
++        .with_path_completion_context(path_ctx);
++    assert_eq!(
++        get_filtered_suggestions_with_query(
++            "cd *front",
++            "*front",
++            MatchStrategy::CaseInsensitive,
++            &ctx,
++        ),
++        vec![((10..15).collect(), "agora-vai-front/".to_owned())],
++    );
++}
++
++#[test]
++fn wildcard_path_completion_tab_opens_matching_directories() {
++    let path_ctx = MockPathCompletionContext::default().with_entries_in_pwd([
++        EngineDirEntry::test_dir("agora-vai-front"),
++        EngineDirEntry::test_dir("agora-vai-frontend"),
++        EngineDirEntry::test_dir("painel front"),
++        EngineDirEntry::test_dir("ação-front"),
++        EngineDirEntry::test_dir("backend"),
++        EngineDirEntry::test_dir(".front"),
++        EngineDirEntry::test_file("notes-front"),
++    ]);
++    let ctx = FakeCompletionContext::new(create_test_command_registry([cd_signature()]))
++        .with_path_completion_context(path_ctx);
++    for query in ["*front", "*FRONT", "*front*"] {
++        let line = format!("cd {query}");
++        let result = suggestions_for_test(
++            &line,
++            line.len(),
++            CompleterOptions {
++                match_strategy: MatchStrategy::CaseInsensitive,
++                fallback_strategy: CompletionsFallbackStrategy::FilePaths,
++                suggest_file_path_completions_only: false,
++                parse_quotes_as_literals: false,
++            },
++            &ctx,
++        )
++        .unwrap();
++        let super::ExplicitTabCompletion::Open {
++            suggestions,
++            replacement_span,
++        } = result.explicit_tab_completion(query, &['/'])
++        else {
++            panic!("wildcard completion must open the directory picker for {query}");
++        };
++        assert_eq!(replacement_span, Span::new(3, line.len()));
++        let mut displayed = suggestions
++            .iter()
++            .map(|item| item.suggestion.display.as_str())
++            .collect::<Vec<_>>();
++        displayed.sort_unstable();
++        assert_eq!(
++            displayed,
++            vec![
++                "agora-vai-front/",
++                "agora-vai-frontend/",
++                "ação-front/",
++                "painel front/",
++            ],
++            "{query}"
++        );
++        let spaced = suggestions
++            .iter()
++            .find(|item| item.suggestion.display == "painel front/")
++            .unwrap();
++        assert_eq!(spaced.suggestion.replacement.as_str(), r"painel\ front/");
++        for suggestion in &suggestions {
++            let display_len = suggestion.suggestion.display.chars().count();
++            assert!(
++                suggestion
++                    .matching_indices
++                    .iter()
++                    .all(|index| *index < display_len)
++            );
++        }
++    }
++    assert_eq!(
++        complete_at_end_of_line_with_query(
++            "cd *missing",
++            "*missing",
++            MatchStrategy::CaseInsensitive,
++            &ctx
++        ),
++        Vec::<String>::new(),
++    );
++}
++
+ #[cfg(unix)]
+ mod unix_constants {
+     pub(super) const TEST_WORK_DIR: &str = "/home/";
+diff --git a/crates/warp_terminal/src/model/ansi/mod.rs b/crates/warp_terminal/src/model/ansi/mod.rs
+index 361e14437..0c689da11 100644
+--- a/crates/warp_terminal/src/model/ansi/mod.rs
++++ b/crates/warp_terminal/src/model/ansi/mod.rs
+@@ -29,6 +29,7 @@ use itertools::Itertools;
+ use lazy_static::lazy_static;
+ use log::debug;
+ use vte::{Params, Parser as VteParser, Perform as VtePerform};
++use warp_completer::completer::EngineFileType;
+ use warp_core::features::FeatureFlag;
+ use warp_core::{safe_debug, safe_error, safe_warn};
+ use warp_errors::report_error;
+@@ -1253,6 +1254,18 @@ where
+ 
+                     // Determine which field we are trying to update.
+                     match &parameter[2..] {
++                        "file_type" => {
++                            let file_type = match params.get(2).copied() {
++                                Some(b"directory") => Some(EngineFileType::Directory),
++                                Some(b"file") => Some(EngineFileType::File),
++                                _ => None,
++                            };
++                            if let Some(value) = file_type {
++                                self.handler.update_last_completion_result(
++                                    ShellCompletionUpdate::FileType { value },
++                                );
++                            }
++                        }
+                         "description" => {
+                             let value =
+                                 decode_hex_completions_payload(params.get(2)).unwrap_or_default();
+diff --git a/crates/warp_terminal/src/model/ansi/mod_tests.rs b/crates/warp_terminal/src/model/ansi/mod_tests.rs
+index 39c2369f8..5d3955078 100644
+--- a/crates/warp_terminal/src/model/ansi/mod_tests.rs
++++ b/crates/warp_terminal/src/model/ansi/mod_tests.rs
+@@ -7,6 +7,7 @@ use std::io;
+ use std::path::PathBuf;
+ 
+ use hex;
++use warp_completer::completer::MatchedSuggestion;
+ use warp_core::command::ExitCode;
+ use warp_core::features::FeatureFlag;
+ use warpui_core::color::ColorU;
+@@ -308,6 +309,11 @@ impl Handler for MockHandler {
+             ShellCompletionUpdate::Description { value } => {
+                 self.completion_description_updates.push(value)
+             }
++            ShellCompletionUpdate::FileType { value } => {
++                if let Some(result) = self.completion_results.last_mut() {
++                    result.update(ShellCompletionUpdate::FileType { value });
++                }
++            }
+         }
+     }
+ 
+@@ -405,9 +411,10 @@ fn synchronized_output_allocation_failure_keeps_processing() {
+     assert_eq!(handler.attr, Some(Attr::Bold));
+ 
+     let (sender, mut receiver) = async_broadcast::broadcast(2);
+-    let listener = crate::event_listener::ChannelEventListener::builder_for_test::<crate::event::Event>()
+-        .with_pty_bytes_read_tx(sender)
+-        .build();
++    let listener =
++        crate::event_listener::ChannelEventListener::builder_for_test::<crate::event::Event>()
++            .with_pty_bytes_read_tx(sender)
++            .build();
+     let bytes = vec![0; 2 * 1024 * 1024];
+     FAIL_SYNC_OUTPUT_ALLOCATION.with(|fail| fail.set(true));
+     listener.send_pty_read_event(&bytes);
+@@ -1665,6 +1672,26 @@ fn osc_completions_description_hex_decodes_semicolon() {
+     );
+ }
+ 
++#[test]
++fn osc_completions_preserve_native_path_types() {
++    for (metadata, expected) in [
++        ("directory", Some(EngineFileType::Directory)),
++        ("file", Some(EngineFileType::File)),
++        ("invalid", None),
++    ] {
++        let encoded = hex::encode("agora-front");
++        let bytes = format!("\x1b]9280;C;{encoded}\x07\x1b]9280;D?file_type;{metadata}\x07");
++        let (_, handler) = parse_bytes(bytes.as_bytes());
++        let suggestion: MatchedSuggestion = handler
++            .completion_results
++            .into_iter()
++            .next()
++            .unwrap()
++            .into();
++        assert_eq!(suggestion.suggestion.file_type, expected);
++    }
++}
++
+ #[test]
+ fn osc_completions_match_result_skips_on_malformed_hex_payload() {
+     let bytes: &[u8] = b"\x1b]9280;C;not-hex\x07";
+diff --git a/crates/warp_terminal/src/model/completions.rs b/crates/warp_terminal/src/model/completions.rs
+index 648837503..dc10eda4e 100644
+--- a/crates/warp_terminal/src/model/completions.rs
++++ b/crates/warp_terminal/src/model/completions.rs
+@@ -1,4 +1,6 @@
+-use warp_completer::completer::{Match, MatchedSuggestion, Suggestion, SuggestionType};
++use warp_completer::completer::{
++    EngineFileType, Match, MatchedSuggestion, Suggestion, SuggestionType,
++};
+ 
+ /// A completion result that was produced natively by the shell.
+ #[derive(Clone, Debug)]
+@@ -6,11 +8,13 @@ pub struct ShellCompletion {
+     name: String,
+     description: Option<String>,
+     suggestion_type: SuggestionType,
++    file_type: Option<EngineFileType>,
+ }
+ 
+ /// Enum indicating which field of a [`ShellCompletion`] should be updated.
+ pub enum ShellCompletionUpdate {
+     Description { value: String },
++    FileType { value: EngineFileType },
+ }
+ 
+ impl ShellCompletion {
+@@ -19,6 +23,7 @@ impl ShellCompletion {
+             name: name.trim().to_string(),
+             description: None,
+             suggestion_type: SuggestionType::Argument,
++            file_type: None,
+         }
+     }
+ 
+@@ -29,18 +34,20 @@ impl ShellCompletion {
+                     self.description = Some(value.trim().to_string());
+                 }
+             }
++            ShellCompletionUpdate::FileType { value } => self.file_type = Some(value),
+         }
+     }
+ }
+ 
+ impl From<ShellCompletion> for MatchedSuggestion {
+     fn from(value: ShellCompletion) -> Self {
+-        let suggestion = Suggestion::with_same_display_and_replacement(
++        let mut suggestion = Suggestion::with_same_display_and_replacement(
+             value.name,
+             value.description,
+             value.suggestion_type,
+             Default::default(),
+         );
++        suggestion.file_type = value.file_type;
+         MatchedSuggestion::new(
+             suggestion,
+             Match::Prefix {

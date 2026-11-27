@@ -307,7 +307,8 @@ async fn list_directory_contents(
         .filter_map(move |entry| {
             let mut file_name = entry.file_name().to_string();
 
-            let match_type = matcher.get_match_type(&split_path.file_name, file_name.as_str())?;
+            let match_type =
+                matcher.get_path_match_type(&split_path.file_name, file_name.as_str())?;
 
             let path = if entry.file_name() == ROOT_DIR_STR {
                 ROOT_DIR_STR.to_owned()
