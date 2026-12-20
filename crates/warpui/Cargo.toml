@@ -76,6 +76,7 @@ warpui_core.workspace = true
 wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]
+tempfile.workspace = true
 project_browser.workspace = true
 asset_cache.workspace = true
 env_logger.workspace = true

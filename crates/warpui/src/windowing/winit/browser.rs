@@ -1,7 +1,7 @@
 //! Windows browser host. Controllers and callbacks stay on the window's STA thread.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_3, ICoreWebView2_8,
     ICoreWebView2CompositionController, ICoreWebView2Controller, ICoreWebView2Controller2,
     ICoreWebView2Environment, ICoreWebView2Environment3, ICoreWebView2Environment5,
-    ICoreWebView2EnvironmentOptions,
+    ICoreWebView2EnvironmentOptions, ICoreWebView2EnvironmentOptions6,
 };
 use webview2_com::{
     BrowserProcessExitedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
@@ -65,6 +65,23 @@ pub struct BrowserEnvironment {
     pointer_owner: Rc<input::PointerOwner<CompositionPage>>,
 }
 
+/// Folder beside the browser profile holding unpacked extensions, one subfolder each.
+pub const EXTENSIONS_DIR: &str = "extensions";
+
+/// Unpacked extensions in `dir`: its subfolders holding a `manifest.json`.
+fn extension_folders(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut folders = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|folder| folder.join("manifest.json").is_file())
+        .collect::<Vec<_>>();
+    folders.sort();
+    folders
+}
+
 /// Register before closing the last controller; await while the STA event loop is running.
 pub struct BrowserExitObserver {
     environment: ICoreWebView2Environment5,
@@ -104,10 +121,32 @@ impl BrowserEnvironment {
         let profile = HSTRING::from(profile_dir.as_os_str());
         let options: ICoreWebView2EnvironmentOptions =
             CoreWebView2EnvironmentOptions::default().into();
+        let mut arguments = Vec::new();
         if let Some(port) = debug_port {
-            let arguments = HSTRING::from(format!(
+            arguments.push(format!(
                 "--remote-debugging-port={port} --remote-debugging-address=127.0.0.1"
             ));
+        }
+        let extensions = profile_dir
+            .parent()
+            .map(|data| extension_folders(&data.join(EXTENSIONS_DIR)))
+            .unwrap_or_default();
+        if !extensions.is_empty() {
+            // `ICoreWebView2Profile7::AddBrowserExtension` never completes for pages hosted in a
+            // composition controller, so unpacked extensions are loaded at browser start instead.
+            let folders = extensions
+                .iter()
+                .map(|folder| folder.display().to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            arguments.push(format!("--load-extension=\"{folders}\""));
+            options
+                .cast::<ICoreWebView2EnvironmentOptions6>()
+                .and_then(|options| unsafe { options.SetAreBrowserExtensionsEnabled(true) })
+                .context("enable browser extensions")?;
+        }
+        if !arguments.is_empty() {
+            let arguments = HSTRING::from(arguments.join(" "));
             unsafe { options.SetAdditionalBrowserArguments(PCWSTR(arguments.as_ptr()))? };
         }
         let (tx, rx) = oneshot::channel();

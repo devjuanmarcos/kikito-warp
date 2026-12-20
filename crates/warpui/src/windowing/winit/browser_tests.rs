@@ -132,3 +132,20 @@ fn page_background_is_forced_opaque_and_keeps_its_channels() {
         (0xff, 0x12, 0x34, 0x56)
     );
 }
+
+#[test]
+fn extension_folders_are_the_subfolders_with_a_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["b", "a", "no-manifest"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    std::fs::write(dir.path().join("a").join("manifest.json"), "{}").unwrap();
+    std::fs::write(dir.path().join("b").join("manifest.json"), "{}").unwrap();
+    std::fs::write(dir.path().join("manifest.json"), "{}").unwrap();
+
+    assert_eq!(
+        extension_folders(dir.path()),
+        vec![dir.path().join("a"), dir.path().join("b")]
+    );
+    assert!(extension_folders(&dir.path().join("missing")).is_empty());
+}

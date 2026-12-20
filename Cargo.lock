@@ -16452,6 +16452,7 @@ dependencies = [
  "sum_tree",
  "takecell",
  "tauri-winrt-notification",
+ "tempfile",
  "thiserror 2.0.17",
  "tini",
  "url",
