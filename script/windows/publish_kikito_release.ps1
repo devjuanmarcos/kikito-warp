@@ -51,6 +51,8 @@ $HashFile = "$Installer.sha256"
 "$Hash  KikitoTerminalSetup.exe" | Set-Content -Path $HashFile -Encoding ascii -NoNewline
 
 if (-not $Notes) {
+    # Releases are tagged on GitHub, so the previous tag may exist only on the remote.
+    git -C $RepoRoot fetch --tags --quiet 2> $null
     $Previous = try { git -C $RepoRoot describe --tags --abbrev=0 --match 'v[0-9][0-9][0-9][0-9].*' 2> $null } catch { $null }
     $Range = if ($Previous) { "$Previous..HEAD" } else { 'HEAD~20..HEAD' }
     $Notes = (git -C $RepoRoot log $Range --pretty='- %s' | Out-String).Trim()
