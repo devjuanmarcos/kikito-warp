@@ -105,8 +105,20 @@ impl LocalShellState {
 
         let shell_path = shell_starter.logical_shell_path().to_owned();
         let shell_type = shell_starter.shell_type();
-        let clone = shell_path.clone();
 
+        // Windows shells inherit PATH from the process environment (populated from the registry
+        // at logon), so spawning a profile-loading PowerShell at startup just to echo it back is
+        // pure overhead.
+        if cfg!(windows) {
+            return Self::Loaded(LocalShell {
+                shell_type,
+                shell_path,
+                path_env_var: std::env::var("PATH").ok(),
+                interactive_env_state: InteractiveEnvState::NotRequested,
+            });
+        }
+
+        let clone = shell_path.clone();
         let command = match shell_type {
             ShellType::Bash | ShellType::Zsh => "echo $PATH",
             ShellType::Fish => "env | grep PATH",

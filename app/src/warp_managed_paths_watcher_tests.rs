@@ -5,8 +5,9 @@ use dirs::home_dir;
 use repo_metadata::{RepositoryUpdate, TargetFile};
 
 use super::{
-    filter_repository_update_by_prefix, warp_home_mcp_config_file_path, warp_home_skills_dir,
-    warp_managed_mcp_config_path, warp_managed_skill_dirs,
+    ManagedDirFilter, filter_repository_update_by_prefix, is_sqlite_file,
+    warp_home_mcp_config_file_path, warp_home_skills_dir, warp_managed_mcp_config_path,
+    warp_managed_skill_dirs,
 };
 
 #[test]
@@ -86,4 +87,54 @@ fn filter_repository_update_by_prefix_converts_cross_boundary_moves() {
     assert!(filtered.contains_added_or_modified(&TargetFile::new(skill_file, false)));
     assert!(filtered.moved.is_empty());
     assert!(filtered.deleted.is_empty());
+}
+
+#[test]
+fn managed_dir_filter_ignores_high_churn_paths() {
+    let root = PathBuf::from("/tmp/warp-data");
+    let filter = ManagedDirFilter::new(&root);
+
+    for ignored in [
+        "logs",
+        "logs/warp.log",
+        "codebase_index_snapshots/repo",
+        "worktrees/a",
+    ] {
+        let path = root.join(ignored);
+        assert!(
+            !filter.should_watch(&path),
+            "{ignored} should not be watched"
+        );
+        assert!(!filter.should_emit(&path), "{ignored} should not emit");
+    }
+    for sqlite in [
+        "warp.sqlite",
+        "warp.sqlite-wal",
+        "warp.sqlite-shm",
+        "warp.sqlite-journal",
+    ] {
+        let path = root.join(sqlite);
+        assert!(filter.should_watch(&path));
+        assert!(!filter.should_emit(&path), "{sqlite} should not emit");
+    }
+    for kept in [
+        "themes/dark.yaml",
+        "tab_configs/a.toml",
+        "skills/x/SKILL.md",
+        "settings.toml",
+    ] {
+        let path = root.join(kept);
+        assert!(filter.should_watch(&path));
+        assert!(filter.should_emit(&path), "{kept} should emit");
+    }
+    assert!(filter.should_watch(&root));
+}
+
+#[test]
+fn is_sqlite_file_matches_only_sqlite_files() {
+    assert!(is_sqlite_file(&PathBuf::from("/a/warp.sqlite")));
+    assert!(is_sqlite_file(&PathBuf::from("/a/warp.sqlite-wal")));
+    assert!(!is_sqlite_file(&PathBuf::from("/a/sqlite")));
+    assert!(!is_sqlite_file(&PathBuf::from("/a/warp.sqlite.toml")));
+    assert!(!is_sqlite_file(&PathBuf::from("/a/logs.json")));
 }

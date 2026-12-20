@@ -4,10 +4,8 @@ use std::time::Duration;
 
 use settings::{Setting, ToggleableSetting};
 use warp_errors::report_if_error;
-use warpui::elements::{
-    Container, CrossAxisAlignment, Flex, MainAxisAlignment, MouseStateHandle, ParentElement, Text,
-};
-use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
+use warpui::elements::{CrossAxisAlignment, Flex, MouseStateHandle, ParentElement};
+use warpui::ui_components::components::UiComponent;
 use warpui::ui_components::switch::SwitchStateHandle;
 use warpui::{
     AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
@@ -15,10 +13,14 @@ use warpui::{
 
 use crate::appearance::Appearance;
 use crate::editor::{self, EditorView, SingleLineEditorOptions, TextOptions};
-use crate::settings_view::features_page::render_group;
+use crate::settings_view::features_page::{
+    render_group, render_group_label, render_group_row, settings_input_style,
+};
 use crate::settings_view::settings_page::{LocalOnlyIconState, ToggleState, render_body_item};
 use crate::undo_close::UndoCloseSettings;
 use crate::undo_close::settings::UndoCloseEnabled;
+
+const GRACE_PERIOD_EDITOR_WIDTH: f32 = 48.;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Action {
@@ -112,46 +114,19 @@ impl UndoCloseView {
 
     /// Renders the editor for the grace period duration.
     fn render_grace_period_editor(&self, appearance: &Appearance) -> Box<dyn Element> {
-        let theme = appearance.theme();
-
-        let border_color = if self.is_grace_period_valid {
-            None
-        } else {
-            Some(crate::themes::theme::Fill::error().into())
-        };
-
-        let editor_style = UiComponentStyles {
-            border_color,
-            width: Some(40.),
-            padding: Some(Coords::uniform(5.)),
-            background: Some(theme.surface_2().into()),
-            ..Default::default()
-        };
-        Flex::row()
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
-            .with_child(
-                Container::new(
-                    Text::new_inline(
-                        "Período de tolerância (segundos)",
-                        appearance.ui_font_family(),
-                        appearance.ui_font_size(),
-                    )
-                    .with_color(theme.active_ui_text_color().into())
-                    .finish(),
-                )
-                .with_padding_right(8.5)
+        render_group_row(
+            render_group_label("Período de tolerância (segundos)", true, appearance),
+            appearance
+                .ui_builder()
+                .text_input(self.grace_period_editor.clone())
+                .with_style(settings_input_style(
+                    GRACE_PERIOD_EDITOR_WIDTH,
+                    self.is_grace_period_valid,
+                    appearance,
+                ))
+                .build()
                 .finish(),
-            )
-            .with_child(
-                appearance
-                    .ui_builder()
-                    .text_input(self.grace_period_editor.clone())
-                    .with_style(editor_style)
-                    .build()
-                    .finish(),
-            )
-            .finish()
+        )
     }
 }
 
@@ -185,7 +160,7 @@ impl View for UndoCloseView {
                 ToggleState::Enabled,
                 appearance,
                 ui_builder
-                    .switch(self.switch_state.clone())
+                    .kikito_switch(self.switch_state.clone())
                     .check(enabled)
                     .build()
                     .on_click(move |ctx, _, _| {

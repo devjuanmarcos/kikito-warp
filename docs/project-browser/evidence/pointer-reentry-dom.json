@@ -1,0 +1,74 @@
+[
+  {
+    "url": "http://127.0.0.1:63506/",
+    "state": {
+      "scrollX": 0,
+      "scrollY": 100,
+      "hovering": false,
+      "cssHover": false,
+      "focused": true,
+      "wheels": [
+        {
+          "x": 400,
+          "y": 236,
+          "dx": 0,
+          "dy": 100
+        }
+      ],
+      "clicks": [
+        {
+          "x": 400,
+          "y": 236
+        },
+        {
+          "x": 420,
+          "y": 256
+        },
+        {
+          "x": 400,
+          "y": 356
+        },
+        {
+          "x": 400,
+          "y": 356
+        },
+        {
+          "x": 0,
+          "y": 0
+        }
+      ]
+    }
+  },
+  {
+    "url": "http://127.0.0.1:63506/?page=2",
+    "state": {
+      "scrollX": 0,
+      "scrollY": 100,
+      "hovering": false,
+      "cssHover": false,
+      "focused": true,
+      "wheels": [
+        {
+          "x": 260,
+          "y": 236,
+          "dx": 0,
+          "dy": 100
+        }
+      ],
+      "clicks": [
+        {
+          "x": 260,
+          "y": 236
+        },
+        {
+          "x": 280,
+          "y": 256
+        },
+        {
+          "x": 400,
+          "y": 356
+        }
+      ]
+    }
+  }
+]

@@ -521,6 +521,8 @@ impl EventLoop {
         window_class: Option<String>,
         proxy: EventLoopProxy<CustomEvent>,
     ) -> Self {
+        #[cfg(all(windows, feature = "project-browser"))]
+        super::browser::set_event_proxy(proxy.clone());
         Self {
             ui_app: ui_app.clone(),
             callbacks: AppCallbackDispatcher::new(callbacks, ui_app),
@@ -647,7 +649,8 @@ impl EventLoop {
             }
             #[cfg(windows)]
             Event::UserEvent(CustomEvent::NativePlatformModalResponse { id, button_index }) => {
-                self.callbacks.process_platform_modal_response(id, button_index, false);
+                self.callbacks
+                    .process_platform_modal_response(id, button_index, false);
             }
             Event::UserEvent(CustomEvent::GlobalShortcutTriggered(shortcut)) => {
                 self.callbacks.global_shortcut_triggered(shortcut)

@@ -104,6 +104,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 Source: "{#TargetProfileDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#TargetProfileDir}\kikito-browser.exe"; DestDir: "{app}\bin"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#AssetsDir}\{#Arch}\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#AssetsDir}\{#Arch}\OpenConsole.exe"; DestDir: "{app}\{#Arch}"; Flags: ignoreversion
 Source: "..\..\app\channels\{#ReleaseChannel}\icon\no-padding\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
@@ -204,6 +205,9 @@ begin
     happens as part of normal process exit. }
   if CurStep = ssInstall then
   begin
+    { Agents keep the Kikito MCP server (bin\kikito-browser.exe) running, which locks the file
+      and fails its copy with "Access is denied". They reconnect to the new binary afterwards. }
+    Exec('taskkill.exe', '/f /im kikito-browser.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     if IsBackgroundUpdate() then
     begin
       Log('Background update: waiting for Warp to exit (mutex: {#AppMutexName})...');

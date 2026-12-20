@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -5,7 +6,7 @@ use async_channel::Sender;
 use repo_metadata::repository::{RepositorySubscriber, SubscriberId};
 use repo_metadata::{Repository, RepositoryUpdate, RepositoryWatchMode};
 use warpui::r#async::SpawnedFutureHandle;
-use warpui::{Entity, ModelContext, ModelHandle};
+use warpui::{Entity, EntityId, ModelContext, ModelHandle};
 
 use super::{GitRepoStatusEvent, GitStatusMetadata};
 use crate::code_review::diff_state::diff_metadata_against_head;
@@ -25,6 +26,39 @@ pub struct LocalGitRepoStatusModel {
     subscriber_id: Option<SubscriberId>,
     metadata: Option<GitStatusMetadata>,
     computing_metadata_abort_handle: Option<SpawnedFutureHandle>,
+    consumers: ConsumerVisibility,
+    /// Set when a watcher-driven refresh was skipped because every registered consumer was
+    /// hidden; the refresh runs once one of them is shown again.
+    refresh_pending: bool,
+}
+
+/// Tracks which registered consumers of a repository are currently shown to the user.
+#[derive(Debug, Default)]
+struct ConsumerVisibility {
+    on_screen: HashSet<EntityId>,
+    off_screen: HashSet<EntityId>,
+}
+
+impl ConsumerVisibility {
+    fn set(&mut self, consumer: EntityId, on_screen: bool) {
+        if on_screen {
+            self.off_screen.remove(&consumer);
+            self.on_screen.insert(consumer);
+        } else {
+            self.on_screen.remove(&consumer);
+            self.off_screen.insert(consumer);
+        }
+    }
+
+    fn remove(&mut self, consumer: EntityId) {
+        self.on_screen.remove(&consumer);
+        self.off_screen.remove(&consumer);
+    }
+
+    /// Paused only when someone registered and none of the registered consumers is visible.
+    fn is_paused(&self) -> bool {
+        self.on_screen.is_empty() && !self.off_screen.is_empty()
+    }
 }
 
 impl Entity for LocalGitRepoStatusModel {
@@ -45,6 +79,8 @@ impl LocalGitRepoStatusModel {
             subscriber_id: None,
             metadata: None,
             computing_metadata_abort_handle: None,
+            consumers: ConsumerVisibility::default(),
+            refresh_pending: false,
         };
 
         // Kick off initial metadata computation.
@@ -94,7 +130,11 @@ impl LocalGitRepoStatusModel {
         ctx.spawn_stream_local(
             throttle(Duration::from_secs(5), throttled_rx),
             |me, _, ctx| {
-                me.refresh_metadata(ctx);
+                if me.consumers.is_paused() {
+                    me.refresh_pending = true;
+                } else {
+                    me.refresh_metadata(ctx);
+                }
             },
             |_, _| {},
         );
@@ -111,6 +151,32 @@ impl LocalGitRepoStatusModel {
     /// The path to the repository root.
     pub fn repo_path(&self) -> &Path {
         &self.repo_path
+    }
+
+    /// Records whether `consumer` is shown to the user. Watcher-driven refreshes pause while
+    /// every registered consumer is hidden, so builds or agents writing into a background tab's
+    /// repository don't spawn git processes; consumers that never register keep refreshes running.
+    pub fn set_consumer_on_screen(
+        &mut self,
+        consumer: EntityId,
+        on_screen: bool,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.consumers.set(consumer, on_screen);
+        self.run_pending_refresh(ctx);
+    }
+
+    /// Forgets `consumer`, e.g. when it stops tracking this repository.
+    pub fn remove_consumer(&mut self, consumer: EntityId, ctx: &mut ModelContext<Self>) {
+        self.consumers.remove(consumer);
+        self.run_pending_refresh(ctx);
+    }
+
+    fn run_pending_refresh(&mut self, ctx: &mut ModelContext<Self>) {
+        if self.refresh_pending && !self.consumers.is_paused() {
+            self.refresh_pending = false;
+            self.refresh_metadata(ctx);
+        }
     }
 
     /// Manually trigger a metadata refresh.  Called by the terminal view after
@@ -270,6 +336,8 @@ impl LocalGitRepoStatusModel {
             subscriber_id: None,
             metadata,
             computing_metadata_abort_handle: None,
+            consumers: ConsumerVisibility::default(),
+            refresh_pending: false,
         }
     }
 

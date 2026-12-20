@@ -51,6 +51,7 @@ impl LocalRepoMetadataModel {
             symlink_targets: Default::default(),
             #[cfg(feature = "local_fs")]
             repo_watches: Default::default(),
+            auto_index: Default::default(),
         }
     }
 }

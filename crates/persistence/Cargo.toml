@@ -7,6 +7,7 @@ license.workspace = true
 
 [features]
 local_fs = []
+project-browser = ["diesel/sqlite", "dep:project_browser", "dep:serde_json", "dep:thiserror"]
 
 [dependencies]
 chrono.workspace = true
@@ -22,6 +23,9 @@ diesel_migrations = "2.2.0"
 ai_types.workspace = true
 serde.workspace = true
 warp_multi_agent_api.workspace = true
+project_browser = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
 
 [dev-dependencies]
 diesel = { workspace = true, features = ["sqlite"] }

@@ -1,9 +1,11 @@
 use super::{
     TabActivationRoute, branch_from_head, can_activate_tab_in_selected_project, drag_target_index,
-    keycaps_from_display, preferred_open_project_tab, should_render_empty_organization_state,
+    first_unassigned_tab, keycaps_from_display, preferred_open_project_tab,
+    renders_beside_tab_content, should_render_empty_organization_state,
     should_render_project_sidebar, tab_activation_route, tab_after_close,
 };
 use crate::local_workspace::model::WorkspaceModel;
+use crate::workspace::header_toolbar_item::HeaderToolbarItemKind;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::vec2f;
 
@@ -250,4 +252,40 @@ fn closing_a_tab_lands_on_a_neighbor_of_the_same_project() {
     // Closing the last tab falls back to the nearest own tab before it.
     assert_eq!(tab_after_close(3, 3, |index| index == 0), Some(0));
     assert_eq!(tab_after_close(1, 3, |_| false), None);
+}
+
+#[test]
+fn leaving_settings_lands_on_a_tab_outside_every_project() {
+    let mut model = WorkspaceModel::new();
+    let organization = model.add_organization("parity").unwrap();
+    let project = model
+        .add_project(organization, "Projeto", r"C:\projeto")
+        .unwrap();
+    let project_tab = model.ensure_tab_identity("project-tab").unwrap();
+    model.assign_tab(project, project_tab).unwrap();
+    model.select_organization(organization).unwrap();
+    let tabs = [
+        "project-tab".to_owned(),
+        "settings-tab".to_owned(),
+        "stand-in-tab".to_owned(),
+    ];
+    let is_settings = |index: usize| index == 1;
+
+    // Settings and project tabs are skipped: activating either would cover the empty state or
+    // move the selection to the project.
+    assert_eq!(first_unassigned_tab(&model, &tabs, is_settings), Some(2));
+    assert_eq!(
+        tab_activation_route(&model, &tabs[2]),
+        TabActivationRoute::KeepSelection
+    );
+    // Without such a tab the caller adds the stand-in.
+    assert_eq!(first_unassigned_tab(&model, &tabs[..2], is_settings), None);
+}
+
+#[test]
+fn every_side_panel_except_tabs_renders_beside_tab_content() {
+    for item in HeaderToolbarItemKind::all_items() {
+        let expected = item != HeaderToolbarItemKind::TabsPanel;
+        assert_eq!(renders_beside_tab_content(&item), expected, "{item:?}");
+    }
 }

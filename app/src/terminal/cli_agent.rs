@@ -298,7 +298,7 @@ impl CLIAgent {
             CLIAgent::Grok => "Grok Build",
             CLIAgent::Kiro => "Kiro CLI",
             CLIAgent::Muse => "Muse Code",
-            CLIAgent::WarpTui => "Warp TUI",
+            CLIAgent::WarpTui => "Kikito TUI",
             CLIAgent::Unknown => "Agente de CLI",
         }
     }

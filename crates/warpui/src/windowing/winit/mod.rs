@@ -1,4 +1,6 @@
 pub(crate) mod app;
+#[cfg(all(windows, feature = "project-browser"))]
+pub mod browser;
 pub mod delegate;
 mod event_loop;
 pub(crate) mod fonts;

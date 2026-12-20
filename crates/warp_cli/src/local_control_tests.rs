@@ -578,6 +578,17 @@ fn retained_action_examples() -> Vec<(ActionKind, Vec<&'static str>)> {
             vec!["warpctrl", "surface", "agent-management", "open"],
         ),
         (
+            ActionKind::SurfaceBrowserOpen,
+            vec![
+                "warpctrl",
+                "surface",
+                "browser",
+                "open",
+                "--query",
+                "example.com",
+            ],
+        ),
+        (
             ActionKind::FileOpen,
             vec!["warpctrl", "file", "open", "/tmp/example.txt"],
         ),
@@ -732,6 +743,9 @@ fn parsed_action_kind(command: &ControlCommand) -> Option<ActionKind> {
             },
             SurfaceCommand::AgentManagement(command) => match command {
                 SurfaceOpenCommand::Open(_) => Some(ActionKind::SurfaceAgentManagementOpen),
+            },
+            SurfaceCommand::Browser(command) => match command {
+                SurfaceQueryCommand::Open(_) => Some(ActionKind::SurfaceBrowserOpen),
             },
         },
         ControlCommand::Completions { .. } => None,

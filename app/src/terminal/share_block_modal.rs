@@ -208,7 +208,9 @@ impl ShareBlockModal {
             {
                 handle.abort();
             }
-            ctx.notify();
+            if me.model.is_some() {
+                ctx.notify();
+            }
         });
 
         let embed_display_handles = EmbedDisplayHandles {
@@ -225,13 +227,19 @@ impl ShareBlockModal {
             .to_vec();
 
         let ligature_handle = LigatureSettings::handle(ctx);
-        ctx.subscribe_to_model(&ligature_handle, |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(&ligature_handle, |me, _, _, ctx| {
+            if me.model.is_some() {
+                ctx.notify();
+            }
+        });
 
-        ctx.subscribe_to_model(&FontSettings::handle(ctx), |_, _, event, ctx| {
-            if matches!(
-                event,
-                FontSettingsChangedEvent::EnforceMinimumContrast { .. }
-            ) {
+        ctx.subscribe_to_model(&FontSettings::handle(ctx), |me, _, event, ctx| {
+            if me.model.is_some()
+                && matches!(
+                    event,
+                    FontSettingsChangedEvent::EnforceMinimumContrast { .. }
+                )
+            {
                 ctx.notify();
             }
         });
@@ -424,6 +432,7 @@ impl ShareBlockModal {
     ) {
         ctx.focus_self();
         self.model = Some(model);
+        ctx.notify();
         self.selected_block = Some(block_id);
         self.obfuscate_secrets = get_secret_obfuscation_mode(ctx);
         if self.obfuscate_secrets.is_visually_obfuscated() {
@@ -1021,10 +1030,7 @@ impl ShareBlockModal {
                 .with_overlayed_scrollbar()
                 .finish()
             }
-            None => {
-                log::warn!("Tried to render share modal without a model");
-                Empty::new().finish()
-            }
+            None => Empty::new().finish(),
         };
         column.add_child(Shrinkable::new(1., single_block).finish());
 
@@ -1116,6 +1122,10 @@ impl View for ShareBlockModal {
     }
 
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
+        // Every pane group owns a modal that stays unbound until a block is shared.
+        if self.model.is_none() {
+            return Empty::new().finish();
+        }
         let mut stack = Stack::new();
         let appearance = Appearance::as_ref(app);
 

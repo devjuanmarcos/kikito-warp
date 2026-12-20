@@ -15,7 +15,7 @@ pub use auth::{AuthToken, CredentialGrant, CredentialRequest, ScopedCredential};
 pub use catalog::{ActionImplementationStatus, ActionKind, ActionMetadata, TargetScope};
 pub use discovery::{
     ControlEndpoint, CredentialBrokerReference, InstanceId, InstanceRecord, RegisteredInstance,
-    discovery_dir,
+    broker_pipe_name, discovery_dir,
 };
 pub use protocol::{
     Action, ControlError, ControlResponse, ErrorCode, ErrorResponseEnvelope, PROTOCOL_VERSION,

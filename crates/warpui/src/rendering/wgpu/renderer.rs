@@ -27,6 +27,7 @@ pub struct Renderer {
     rect_pipeline: rect::Pipeline,
     glyph_pipeline: glyph::Pipeline,
     image_pipeline: image::Pipeline,
+    native_surface_pipeline: Option<rect::Pipeline>,
 }
 
 impl Renderer {
@@ -60,6 +61,7 @@ impl Renderer {
             rect_pipeline,
             glyph_pipeline,
             image_pipeline,
+            native_surface_pipeline: None,
         }
     }
 
@@ -75,6 +77,21 @@ impl Renderer {
         capture_callback: Option<Box<dyn FnOnce(CapturedFrame) + Send + 'static>>,
     ) -> Result<(), Error> {
         let Resources { device, queue, .. } = resources;
+        if self.native_surface_pipeline.is_none()
+            && scene
+                .layers()
+                .any(|layer| layer.native_surface_bounds.is_some())
+        {
+            self.native_surface_pipeline = Some(rect::Pipeline::new(
+                resources.uniform_bind_group_layout(),
+                device,
+                wgpu::ColorTargetState {
+                    format: resources.surface_config.borrow().format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::all(),
+                },
+            ));
+        }
 
         // Don't initiate the render if we are trying to render into a
         // zero-sized window.
@@ -101,6 +118,7 @@ impl Renderer {
                 &self.rect_pipeline,
                 &mut self.glyph_pipeline,
                 &mut self.image_pipeline,
+                self.native_surface_pipeline.as_ref(),
             )
         }) {
             (_, Some(error)) => return Err(error),
@@ -146,6 +164,9 @@ impl Renderer {
 /// Errors that can occur while rendering a scene.
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
+    #[cfg(all(windows, feature = "project-browser"))]
+    #[error("Failed to commit browser composition: {0}")]
+    BrowserComposition(#[from] windows::core::Error),
     #[error("Device was lost")]
     DeviceLost,
     #[error("Failed to map buffer range: {0}")]

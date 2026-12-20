@@ -129,6 +129,9 @@ pub(super) fn run_surface_command(
             ActionKind::SurfaceAgentManagementOpen,
             output_format,
         ),
+        SurfaceCommand::Browser(command) => {
+            run_surface_query_command(command, ActionKind::SurfaceBrowserOpen, output_format)
+        }
     }
 }
 

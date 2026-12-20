@@ -57,6 +57,39 @@ try {
         await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
         await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
         console.log(JSON.stringify({ action: command }));
+    } else if (command === 'hover-menu-submenu') {
+        const label = process.argv[3];
+        if (!['GitLens', 'Commit', 'Changes', 'Pull, Push', 'Branch', 'Remote', 'Stash', 'Tags', 'File History', 'Open Changes with', 'Share'].includes(label)) throw new Error('Unsupported reference submenu');
+        const point = await evaluate(`(() => {
+            const label=${JSON.stringify(label)};
+            const element=Array.from(document.querySelectorAll('[role="menuitem"]')).find(element=>element.querySelector('.action-label')?.textContent.trim()===label && element.hasAttribute('aria-haspopup'));
+            if(!element) throw new Error('Visible reference submenu missing');
+            const rect=element.getBoundingClientRect();
+            return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};
+        })()`);
+        await send('Input.dispatchMouseEvent',{type:'mouseMoved',buttons:0,...point});
+        console.log(JSON.stringify({action:command,label,point}));
+    } else if (command === 'open-repository-menu') {
+        const point = await evaluate(`(() => {
+            const row=Array.from(document.querySelectorAll('.scm-view .monaco-list-row')).find(element=>element.getAttribute('aria-label')==='git-parity-reference-fixture Git');
+            const element=row?.querySelector('.codicon-toolbar-more');
+            if(!element) throw new Error('Owned repository More Actions missing');
+            const rect=element.getBoundingClientRect();
+            return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};
+        })()`);
+        await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,...point});
+        await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,...point});
+        console.log(JSON.stringify({action:command,point}));
+    } else if (command === 'open-commit-menu') {
+        const point = await evaluate(`(() => {
+            const element=document.querySelector('.scm-view .monaco-dropdown-button');
+            if(!element) throw new Error('Commit dropdown missing');
+            const rect=element.getBoundingClientRect();
+            return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};
+        })()`);
+        await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,...point});
+        await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,...point});
+        console.log(JSON.stringify({action:command,point}));
     } else if (command === 'open-history-picker') {
         const point = await evaluate(`(() => {
             const element=document.querySelector('.scm-graph-history-item-picker');
@@ -160,6 +193,12 @@ try {
         })()`);
         await send('Input.dispatchMouseEvent', {type:'mouseMoved',button:'none',buttons:0,...point});
         console.log(JSON.stringify({action:command,point}));
+    } else if (command === 'measure-hover') {
+        const result = await evaluate(`Array.from(document.querySelectorAll('.monaco-hover, .monaco-hover *, .scm-history-view [class*="label"], .scm-history-view [class*="badge"]')).map(element=>{
+            const style=getComputedStyle(element), rect=element.getBoundingClientRect();
+            return {text:element.textContent.slice(0,300),classes:element.className,rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height},font:style.font,color:style.color,background:style.backgroundColor,border:style.border,padding:style.padding};
+        }).filter(element=>element.rect.width>0&&element.rect.height>0)`);
+        console.log(JSON.stringify(result,null,2));
     } else if (command === 'measure') {
         const result = await evaluate(`({
             devicePixelRatio: window.devicePixelRatio,

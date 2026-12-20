@@ -34,6 +34,8 @@ pub struct Presenter {
     text_layout_cache: LayoutCache,
     position_cache: PositionCache,
     highlighted_view: Option<EntityId>,
+    /// Views painted in the most recently built scene.
+    painted_views: EntityIdSet,
 }
 
 pub struct LayoutContext<'a> {
@@ -312,7 +314,13 @@ impl Presenter {
             text_layout_cache: LayoutCache::new(),
             position_cache: PositionCache::default(),
             highlighted_view: None,
+            painted_views: EntityIdSet::default(),
         }
+    }
+
+    /// Returns the views painted in the most recently built scene.
+    pub fn painted_views(&self) -> &EntityIdSet {
+        &self.painted_views
     }
 
     pub fn invalidate(&mut self, invalidation: WindowInvalidation, app: &AppContext) {
@@ -423,6 +431,7 @@ impl Presenter {
         let mut scene = Scene::new(scale_factor, ctx.rendering_config());
         let mut repaint_at = None;
         let mut pending_assets = HashSet::new();
+        self.painted_views.clear();
 
         if let Some(root_view_id) = ctx.root_view_id(self.window_id) {
             let mut paint_ctx = PaintContext {
@@ -443,12 +452,13 @@ impl Presenter {
 
             repaint_at = paint_ctx.repaint_at;
             pending_assets.extend(paint_ctx.pending_assets);
+            self.painted_views = std::mem::take(&mut paint_ctx.views_painted);
 
             // If the cursor shape had been changed by a view and that view is no longer being
             // rendered, reset the cursor.
             if let Some((window_id, view_id)) = ctx.cursor_updated_for_view
                 && self.window_id == window_id
-                && !paint_ctx.views_painted.contains(&view_id)
+                && !self.painted_views.contains(&view_id)
             {
                 ctx.reset_cursor();
             }

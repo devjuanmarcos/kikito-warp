@@ -1,4 +1,4 @@
-use warpui::{AppContext, Entity, ModelContext, ModelHandle};
+use warpui::{AppContext, Entity, EntityId, ModelContext, ModelHandle};
 
 #[cfg(feature = "local_fs")]
 mod local;
@@ -83,6 +83,25 @@ impl GitHubRepoModel {
             #[cfg(feature = "local_fs")]
             Self::Local(m) => m.update(ctx, |m, ctx| m.refresh_pr_info(ctx)),
             Self::Remote(m) => m.update(ctx, |m, ctx| m.refresh_pr_info(ctx)),
+        }
+    }
+
+    /// Records whether `consumer` is shown to the user; the local backend only
+    /// refreshes periodically while some consumer is on screen.
+    pub fn set_consumer_on_screen(
+        &self,
+        consumer: EntityId,
+        on_screen: bool,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        match self {
+            #[cfg(feature = "local_fs")]
+            Self::Local(m) => m.update(ctx, |m, ctx| {
+                m.set_consumer_on_screen(consumer, on_screen, ctx)
+            }),
+            Self::Remote(_) => {
+                let _ = (consumer, on_screen);
+            }
         }
     }
 

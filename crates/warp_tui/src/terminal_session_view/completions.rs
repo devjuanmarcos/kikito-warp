@@ -36,18 +36,14 @@ impl TuiTerminalSessionView {
         session: Arc<Session>,
         ctx: &mut ViewContext<Self>,
     ) {
-        let function_names_session = session.clone();
-        let builtins_session = session.clone();
+        let names_session = session.clone();
 
         ctx.spawn(
             async move { session.load_external_commands().await },
             |_, _, _| {},
         );
         ctx.background_executor()
-            .spawn(async move { function_names_session.load_all_function_names().await })
-            .detach();
-        ctx.background_executor()
-            .spawn(async move { builtins_session.load_all_builtins().await })
+            .spawn(async move { names_session.load_all_functions_and_builtins().await })
             .detach();
     }
 

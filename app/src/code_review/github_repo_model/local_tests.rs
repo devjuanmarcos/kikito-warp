@@ -166,3 +166,34 @@ fn repository_info_survives_branch_change() {
         });
     });
 }
+
+#[test]
+fn periodic_refresh_runs_only_while_a_consumer_is_on_screen() {
+    App::test((), |mut app| async move {
+        let (_temp_dir, model) = new_github_repo_model_for_test(&mut app);
+        let first = EntityId::new();
+        let second = EntityId::new();
+
+        model.update(&mut app, |model, ctx| {
+            model.set_consumer_on_screen(first, true, ctx);
+            model.set_consumer_on_screen(second, true, ctx);
+        });
+        model.read(&app, |model, _| {
+            assert!(model.periodic_refresh_handle.is_some());
+        });
+
+        model.update(&mut app, |model, ctx| {
+            model.set_consumer_on_screen(first, false, ctx);
+        });
+        model.read(&app, |model, _| {
+            assert!(model.periodic_refresh_handle.is_some());
+        });
+
+        model.update(&mut app, |model, ctx| {
+            model.set_consumer_on_screen(second, false, ctx);
+        });
+        model.read(&app, |model, _| {
+            assert!(model.periodic_refresh_handle.is_none());
+        });
+    });
+}

@@ -29,6 +29,7 @@ use crate::settings::EnforceMinimumContrast;
 use crate::terminal::blockgrid_renderer::GridRenderParams;
 use crate::terminal::find::TerminalFindModel;
 use crate::terminal::grid_renderer::CellGlyphCache;
+use crate::terminal::links::is_link_open_click;
 use crate::terminal::meta_shortcuts::handle_keystroke_despite_composing;
 use crate::terminal::model::SecretHandle;
 use crate::terminal::model::escape_sequences::{
@@ -275,7 +276,18 @@ impl AltScreenElement {
             SelectionType::from_click_count(click_count)
         };
 
-        if should_intercept_mouse(&self.model.lock(), mouse_state.modifiers().shift, app) {
+        let (intercept, is_link_open_click) = {
+            let model = self.model.lock();
+            (
+                should_intercept_mouse(&model, mouse_state.modifiers().shift, app),
+                is_link_open_click(
+                    &model,
+                    &WithinModel::AltScreen(point),
+                    mouse_state.modifiers(),
+                ),
+            )
+        };
+        if intercept {
             ctx.dispatch_typed_action(TerminalAction::AltSelect(SelectAction::Begin {
                 point,
                 side,
@@ -284,7 +296,11 @@ impl AltScreenElement {
             }));
         } else {
             ctx.dispatch_typed_action(TerminalAction::MaybeClearAltSelect);
-            ctx.dispatch_typed_action(TerminalAction::AltMouseAction(mouse_state.set_point(point)));
+            if !is_link_open_click {
+                ctx.dispatch_typed_action(TerminalAction::AltMouseAction(
+                    mouse_state.set_point(point),
+                ));
+            }
         }
         true
     }
@@ -392,12 +408,20 @@ impl AltScreenElement {
         }
 
         let point = self.coord_to_point(local_position);
+        let position = WithinModel::AltScreen(Point {
+            col: point.col,
+            row: point.row,
+        });
+
+        // Decide before dispatching the click, which consumes the hovered link.
+        let should_report = {
+            let model = self.model.lock();
+            !should_intercept_mouse(&model, mouse_state.modifiers().shift, app)
+                && !is_link_open_click(&model, &position, mouse_state.modifiers())
+        };
 
         ctx.dispatch_typed_action(TerminalAction::ClickOnGrid {
-            position: WithinModel::AltScreen(Point {
-                col: point.col,
-                row: point.row,
-            }),
+            position,
             modifiers: *mouse_state.modifiers(),
         });
 
@@ -405,7 +429,7 @@ impl AltScreenElement {
             ctx.dispatch_typed_action(TerminalAction::AltSelect(SelectAction::End));
         }
 
-        if !should_intercept_mouse(&self.model.lock(), mouse_state.modifiers().shift, app) {
+        if should_report {
             ctx.dispatch_typed_action(TerminalAction::AltMouseAction(mouse_state.set_point(point)));
         }
 

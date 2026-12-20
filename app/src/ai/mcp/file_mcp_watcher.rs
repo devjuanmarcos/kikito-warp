@@ -2,31 +2,37 @@ use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use async_channel::Sender;
 use futures::Future;
 use futures::stream::AbortHandle;
+use notify_debouncer_full::notify::{RecursiveMode, WatchFilter};
 use regex::Regex;
 use repo_metadata::RepositoryWatchMode;
 use repo_metadata::repositories::{
     DetectedRepositories, DetectedRepositoriesEvent, RepoDetectionSource,
 };
-use repo_metadata::repository::{Repository, RepositorySubscriber, SubscriberId};
-use repo_metadata::watcher::{DirectoryWatcher, RepositoryUpdate};
+use repo_metadata::repository::{Repository, RepositorySubscriber};
+use repo_metadata::watcher::RepositoryUpdate;
 use strum::IntoEnumIterator;
 use warp_core::safe_warn;
-use warpui::{Entity, ModelContext, ModelHandle, SingletonEntity};
-use watcher::HomeDirectoryWatcherEvent;
+use warpui::{AppContext, Entity, ModelContext, ModelHandle, SingletonEntity};
+use watcher::{BulkFilesystemWatcher, BulkFilesystemWatcherEvent, HomeDirectoryWatcherEvent};
 
 use crate::HomeDirectoryWatcher;
 use crate::ai::mcp::parsing::normalize_codex_toml_to_json;
 use crate::ai::mcp::{
     MCPProvider, ParsedTemplatableMCPServerResult, home_config_file_path, home_dir,
 };
+use crate::settings::AISettings;
 use crate::warp_managed_paths_watcher::{
     WarpManagedPathsWatcher, WarpManagedPathsWatcherEvent, warp_managed_mcp_config_path,
 };
+
+/// Debounce for the non-recursive home provider config watcher, in milliseconds.
+const HOME_CONFIG_WATCHER_DEBOUNCE_MILLI_SECS: u64 = 500;
 
 static ENV_VAR_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\$\{([^}]+)\}").expect("Regex is valid"));
@@ -36,7 +42,7 @@ static ENV_VAR_REGEX: LazyLock<Regex> =
 static HOME_SUBDIR_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([^/]+)/[^/]+$").expect("Regex is valid"));
 
-/// Returns the subdirectory under the home directory that needs its own [`DirectoryWatcher`],
+/// Returns the subdirectory under the home directory that needs its own config file watcher,
 /// inferred from the provider's home config path. Matches paths that are exactly one directory
 /// deep (e.g. `.codex/config.toml` → `.codex`, `.warp/.mcp.json` → `.warp`). Returns `None`
 /// when the config file lives directly in the home dir (e.g. `.claude.json`) and is already
@@ -154,9 +160,15 @@ pub struct FileMCPWatcher {
     /// generation. Never reused, even after a source's record is removed, so a long-superseded
     /// parse's callback can never appear current again by coincidence.
     next_parse_generation: u64,
-    /// Watcher handles for home provider subdirectories (e.g. `~/.codex`), keyed by subdir path.
-    /// Used to cleanup watchers when the subdir is deleted at runtime.
-    home_provider_watchers: HashMap<PathBuf, (ModelHandle<Repository>, SubscriberId)>,
+    /// Non-recursive watcher on home provider subdirectories (e.g. `~/.codex`) that only emits
+    /// events for the provider's config file, so agent transcripts and logs written next to it
+    /// never reach the main thread. Created on first registration.
+    home_config_watcher: Option<ModelHandle<BulkFilesystemWatcher>>,
+    /// Home provider subdirectories currently registered with `home_config_watcher`.
+    watched_home_subdirs: HashSet<PathBuf>,
+    /// Whether third-party (non-Warp) home configs such as `~/.claude.json` are watched and
+    /// parsed. See [`third_party_home_configs_enabled`].
+    third_party_home_configs_enabled: bool,
     /// Set of project repository root paths we are already watching for file-based MCP configs.
     /// Used purely for deduplication — we never tear down project watchers during the session.
     project_repo_watchers: HashSet<PathBuf>,
@@ -168,6 +180,20 @@ pub struct FileMCPWatcher {
 
 impl FileMCPWatcher {
     pub fn new(ctx: &mut ModelContext<Self>) -> Self {
+        let enabled = third_party_home_configs_enabled(ctx);
+        if ctx.has_singleton_model::<AISettings>() {
+            ctx.subscribe_to_model(&AISettings::handle(ctx), |me, _, _, ctx| {
+                let enabled = third_party_home_configs_enabled(ctx);
+                me.set_third_party_home_configs_enabled(enabled, ctx);
+            });
+        }
+        Self::new_with_third_party_home_configs(enabled, ctx)
+    }
+
+    pub(crate) fn new_with_third_party_home_configs(
+        third_party_home_configs_enabled: bool,
+        ctx: &mut ModelContext<Self>,
+    ) -> Self {
         let (file_mcp_tx, file_mcp_rx) = async_channel::unbounded::<FileMCPDetectionMessage>();
         let settings_mode = settings::settings_mode();
 
@@ -179,8 +205,8 @@ impl FileMCPWatcher {
             |_, _| {},
         );
 
-        ctx.subscribe_to_model(&DetectedRepositories::handle(ctx), {
-            let file_mcp_tx = file_mcp_tx.clone();
+        ctx.subscribe_to_model(
+            &DetectedRepositories::handle(ctx),
             move |me, _, event, ctx| {
                 let DetectedRepositoriesEvent::DetectedGitRepo { repository, source } = event;
                 if should_watch_repository(*source, settings_mode) {
@@ -193,10 +219,10 @@ impl FileMCPWatcher {
                                 .collect(),
                         );
                     }
-                    me.register_repo_for_file_mcp_watching(repo_path, ctx, file_mcp_tx.clone());
+                    me.register_repo_for_file_mcp_watching(repo_path, ctx);
                 }
-            }
-        });
+            },
+        );
         ctx.subscribe_to_model(&HomeDirectoryWatcher::handle(ctx), |me, _, event, ctx| {
             me.handle_home_directory_watcher_event(event, ctx);
         });
@@ -207,30 +233,14 @@ impl FileMCPWatcher {
             },
         );
 
-        let mut home_provider_watchers = HashMap::new();
-        if let Some(home_dir) = home_dir() {
-            for provider in MCPProvider::iter().filter(|provider| *provider != MCPProvider::Warp) {
-                let Some(subdir) = home_subdir_to_watch(provider) else {
-                    continue;
-                };
-                // Note: this will fail if the subdir doesn't exist yet.
-                // We register upon creation of the subdir via HomeDirectoryWatcher.
-                Self::watch_home_provider_dir(
-                    &home_dir.join(subdir),
-                    home_dir.clone(),
-                    file_mcp_tx.clone(),
-                    &mut home_provider_watchers,
-                    ctx,
-                );
-            }
-        }
-
         let global_configs = global_config_sources();
         let mut watcher = Self {
             file_mcp_tx,
             in_flight_parses: HashMap::new(),
             next_parse_generation: 0,
-            home_provider_watchers,
+            home_config_watcher: None,
+            watched_home_subdirs: HashSet::new(),
+            third_party_home_configs_enabled,
             project_repo_watchers: HashSet::new(),
             pending_scans: HashMap::from([(
                 PendingScan::InitialGlobal,
@@ -240,13 +250,161 @@ impl FileMCPWatcher {
                     .collect(),
             )]),
         };
+        if third_party_home_configs_enabled {
+            watcher.watch_third_party_home_subdirs(ctx);
+        }
         // Every global source is read explicitly so the initial-global scan settles even when a
-        // provider's home subdir watcher never registers. A subdir watcher's own scan of the
-        // same file simply supersedes the explicit parse.
+        // provider's home subdir watcher never registers. Third-party configs are read once even
+        // while their watching is disabled so the MCP page can still list them; only change
+        // tracking is skipped, since e.g. `~/.claude.json` is rewritten constantly.
         for (config_path, root_path, provider) in global_configs {
             watcher.update_servers_from_config_file(&config_path, root_path, provider, ctx);
         }
         watcher
+    }
+
+    /// Starts or stops watching third-party home configs. Disabling keeps the last parsed
+    /// servers (the manager despawns them on its own) rather than reporting the configs as
+    /// removed, which would purge their credentials.
+    fn set_third_party_home_configs_enabled(
+        &mut self,
+        enabled: bool,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        if self.third_party_home_configs_enabled == enabled {
+            return;
+        }
+        self.third_party_home_configs_enabled = enabled;
+
+        if enabled {
+            self.watch_third_party_home_subdirs(ctx);
+            let Some(home_dir) = home_dir() else {
+                return;
+            };
+            for provider in third_party_providers() {
+                if let Some(config_path) = home_config_file_path(provider) {
+                    self.update_servers_from_config_file(
+                        &config_path,
+                        home_dir.clone(),
+                        provider,
+                        ctx,
+                    );
+                }
+            }
+        } else {
+            for subdir in std::mem::take(&mut self.watched_home_subdirs) {
+                self.unwatch_home_subdir(&subdir, ctx);
+            }
+            for provider in third_party_providers() {
+                if let Some(config_path) = home_config_file_path(provider) {
+                    self.abort_config_parse(&config_path, provider);
+                    self.settle_pending_source(&config_path, provider, ctx);
+                }
+            }
+        }
+    }
+
+    fn watch_third_party_home_subdirs(&mut self, ctx: &mut ModelContext<Self>) {
+        let Some(home_dir) = home_dir() else {
+            return;
+        };
+        for provider in third_party_providers() {
+            if let Some(subdir) = home_subdir_to_watch(provider) {
+                // Subdirs that don't exist yet are registered once HomeDirectoryWatcher
+                // reports their creation.
+                self.watch_home_subdir(home_dir.join(subdir), provider, ctx);
+            }
+        }
+    }
+
+    /// Watches `subdir_path` (e.g. `~/.codex`) non-recursively, emitting only events for the
+    /// provider's home config file.
+    fn watch_home_subdir(
+        &mut self,
+        subdir_path: PathBuf,
+        provider: MCPProvider,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        if self.watched_home_subdirs.contains(&subdir_path) || !subdir_path.is_dir() {
+            return;
+        }
+        let Some(config_path) = home_config_file_path(provider) else {
+            return;
+        };
+
+        let watcher = match &self.home_config_watcher {
+            Some(watcher) => watcher.clone(),
+            None => {
+                let watcher = ctx.add_model(|ctx| {
+                    BulkFilesystemWatcher::new(
+                        Duration::from_millis(HOME_CONFIG_WATCHER_DEBOUNCE_MILLI_SECS),
+                        ctx,
+                    )
+                });
+                ctx.subscribe_to_model(&watcher, |me, _, event, ctx| {
+                    me.handle_home_config_files_changed(event, ctx);
+                });
+                self.home_config_watcher = Some(watcher.clone());
+                watcher
+            }
+        };
+
+        let emit = Arc::new(move |path: &Path| path == config_path);
+        let registration = watcher.update(ctx, |watcher, _| {
+            watcher.register_path(
+                &subdir_path,
+                WatchFilter::with_filter(Arc::new(|_: &Path| true), emit),
+                RecursiveMode::NonRecursive,
+            )
+        });
+        // Store optimistically; removed below if registration fails.
+        self.watched_home_subdirs.insert(subdir_path.clone());
+        ctx.spawn(registration, move |me, result, _| {
+            if let Err(err) = result {
+                log::warn!(
+                    "Failed to start watching {} for file-based MCP servers: {err}",
+                    subdir_path.display(),
+                );
+                me.watched_home_subdirs.remove(&subdir_path);
+            }
+        });
+    }
+
+    fn unwatch_home_subdir(&mut self, subdir_path: &Path, ctx: &mut ModelContext<Self>) {
+        self.watched_home_subdirs.remove(subdir_path);
+        if let Some(watcher) = &self.home_config_watcher {
+            std::mem::drop(watcher.update(ctx, |watcher, _| watcher.unregister_path(subdir_path)));
+        }
+    }
+
+    fn handle_home_config_files_changed(
+        &mut self,
+        event: &BulkFilesystemWatcherEvent,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        if !self.third_party_home_configs_enabled {
+            return;
+        }
+        let Some(home_dir) = home_dir() else {
+            return;
+        };
+        for provider in third_party_providers() {
+            if home_subdir_to_watch(provider).is_none() {
+                continue;
+            }
+            let Some(config_path) = home_config_file_path(provider) else {
+                continue;
+            };
+            let (was_deleted, was_added) = bulk_config_change_flags(event, &config_path);
+            self.handle_single_config_update(
+                home_dir.clone(),
+                provider,
+                config_path,
+                was_deleted,
+                was_added,
+                ctx,
+            );
+        }
     }
 
     /// A watcher with no filesystem subscriptions and no owed scans, so tests can feed
@@ -257,7 +415,9 @@ impl FileMCPWatcher {
             file_mcp_tx: async_channel::unbounded().0,
             in_flight_parses: HashMap::new(),
             next_parse_generation: 0,
-            home_provider_watchers: HashMap::new(),
+            home_config_watcher: None,
+            watched_home_subdirs: HashSet::new(),
+            third_party_home_configs_enabled: true,
             project_repo_watchers: HashSet::new(),
             pending_scans: HashMap::new(),
         }
@@ -276,12 +436,11 @@ impl FileMCPWatcher {
         );
     }
 
-    /// Register a project repo for file-based MCP watching via DirectoryWatcher.
+    /// Register a project repo for file-based MCP watching via its detected repository.
     fn register_repo_for_file_mcp_watching(
         &mut self,
         repo_path: PathBuf,
         ctx: &mut ModelContext<Self>,
-        file_mcp_tx: Sender<FileMCPDetectionMessage>,
     ) {
         if self.project_repo_watchers.contains(&repo_path) {
             return;
@@ -298,7 +457,7 @@ impl FileMCPWatcher {
                 RepositoryWatchMode::FilesystemOnly,
                 Box::new(FileMCPSubscriber {
                     stored_dir: repo_path.clone(),
-                    message_tx: file_mcp_tx,
+                    message_tx: self.file_mcp_tx.clone(),
                 }),
                 ctx,
             )
@@ -321,76 +480,19 @@ impl FileMCPWatcher {
         });
     }
 
-    /// Register a home provider subdir (e.g. `~/.codex`) for watching via `DirectoryWatcher`,
-    /// storing the handle in `home_provider_watchers` for later cleanup.
-    fn watch_home_provider_dir(
-        subdir_path: &Path,
-        home_dir: PathBuf,
-        file_mcp_tx: Sender<FileMCPDetectionMessage>,
-        home_provider_watchers: &mut HashMap<PathBuf, (ModelHandle<Repository>, SubscriberId)>,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        if home_provider_watchers.contains_key(subdir_path) {
-            return;
-        }
-
-        let Ok(std_path) =
-            warp_util::standardized_path::StandardizedPath::from_local_canonicalized(subdir_path)
-        else {
-            return;
-        };
-
-        let repo_handle = match DirectoryWatcher::handle(ctx)
-            .update(ctx, |watcher, ctx| watcher.add_directory(std_path, ctx))
-        {
-            Ok(handle) => handle,
-            Err(err) => {
-                log::warn!(
-                    "Failed to register {} for file-based MCP watching: {err}",
-                    subdir_path.display(),
-                );
-                return;
-            }
-        };
-        let subscriber = Box::new(FileMCPSubscriber {
-            stored_dir: home_dir,
-            message_tx: file_mcp_tx,
-        });
-        let start = repo_handle.update(ctx, |repo, ctx| {
-            repo.start_watching(RepositoryWatchMode::FilesystemOnly, subscriber, ctx)
-        });
-        let subscriber_id = start.subscriber_id;
-        // Store optimistically; removed in the error callback below if registration fails.
-        home_provider_watchers.insert(
-            subdir_path.to_path_buf(),
-            (repo_handle.clone(), subscriber_id),
-        );
-
-        let subdir_path_owned = subdir_path.to_path_buf();
-        ctx.spawn(start.registration_future, move |me, res, ctx| {
-            if let Err(err) = res {
-                log::warn!(
-                    "Failed to start watching {} for file-based MCP servers: {err}",
-                    subdir_path_owned.display(),
-                );
-                me.home_provider_watchers.remove(&subdir_path_owned);
-                repo_handle.update(ctx, |repo, ctx| {
-                    repo.stop_watching(subscriber_id, ctx);
-                });
-            }
-        });
-    }
-
     /// Handle incoming home directory watcher events.
     ///
     /// For providers whose config sits directly in home (no subdir), handles add/delete of
     /// the config file itself. For providers with a home subdir, handles creation and deletion
-    /// of that subdir, registering or cleaning up a `DirectoryWatcher` accordingly.
+    /// of that subdir, registering or cleaning up its config file watch accordingly.
     fn handle_home_directory_watcher_event(
         &mut self,
         event: &HomeDirectoryWatcherEvent,
         ctx: &mut ModelContext<Self>,
     ) {
+        if !self.third_party_home_configs_enabled {
+            return;
+        }
         let HomeDirectoryWatcherEvent::HomeFilesChanged(fs_event) = event;
         let Some(home_dir) = home_dir() else {
             return;
@@ -409,11 +511,7 @@ impl FileMCPWatcher {
                         continue;
                     };
 
-                    let was_deleted = fs_event.deleted.contains(&config_path)
-                        || fs_event.moved.values().any(|v| v == &config_path);
-
-                    let was_added = fs_event.added_or_updated_iter().any(|p| p == &config_path)
-                        || fs_event.moved.contains_key(&config_path);
+                    let (was_deleted, was_added) = bulk_config_change_flags(fs_event, &config_path);
                     self.handle_single_config_update(
                         home_dir.clone(),
                         provider,
@@ -426,18 +524,18 @@ impl FileMCPWatcher {
                 Some(subdir) => {
                     // Config lives in a home subdir (e.g. ~/.codex/config.toml).
                     // HomeDirectoryWatcher detects creation/deletion of the subdir itself;
-                    // file changes within it are handled by the registered DirectoryWatcher.
+                    // config file changes within it are handled by `home_config_watcher`.
                     let subdir_path = home_dir.join(&subdir);
 
                     let subdir_added = fs_event.added.contains(&subdir_path)
                         || fs_event.moved.contains_key(&subdir_path);
                     if subdir_added {
-                        // If the subdir (i.e. ~/.codex) is created, start watching it for file-based MCP servers.
-                        Self::watch_home_provider_dir(
-                            &subdir_path,
+                        self.watch_home_subdir(subdir_path.clone(), provider, ctx);
+                        let config_path = home_dir.join(provider.home_config_path());
+                        self.update_servers_from_config_file(
+                            &config_path,
                             home_dir.clone(),
-                            self.file_mcp_tx.clone(),
-                            &mut self.home_provider_watchers,
+                            provider,
                             ctx,
                         );
                     }
@@ -445,11 +543,7 @@ impl FileMCPWatcher {
                     let subdir_deleted = fs_event.deleted.contains(&subdir_path)
                         || fs_event.moved.values().any(|v| v == &subdir_path);
                     if subdir_deleted {
-                        if let Some((repo_handle, id)) =
-                            self.home_provider_watchers.remove(&subdir_path)
-                        {
-                            repo_handle.update(ctx, |repo, ctx| repo.stop_watching(id, ctx));
-                        }
+                        self.unwatch_home_subdir(&subdir_path, ctx);
                         let config_path = home_dir.join(provider.home_config_path());
                         self.remove_config(config_path, home_dir.clone(), provider, ctx);
                     }
@@ -721,6 +815,35 @@ fn config_change_flags(update: &RepositoryUpdate, config_path: &Path) -> (bool, 
     (was_deleted, was_added)
 }
 
+/// Whether third-party (non-Warp) home configs should be watched. They feed only file-based MCP
+/// auto-detection, so the GUI follows the `file_based_mcp_enabled` setting. The TUI always lists
+/// discovered servers for an explicit start, and harnesses without AI settings keep detection on.
+fn third_party_home_configs_enabled(ctx: &AppContext) -> bool {
+    if settings::settings_mode() == settings::SettingsMode::Tui
+        || !ctx.has_singleton_model::<AISettings>()
+    {
+        return true;
+    }
+    AISettings::as_ref(ctx).is_file_based_mcp_enabled(ctx)
+}
+
+fn third_party_providers() -> impl Iterator<Item = MCPProvider> {
+    MCPProvider::iter().filter(|provider| *provider != MCPProvider::Warp)
+}
+
+fn bulk_config_change_flags(
+    event: &BulkFilesystemWatcherEvent,
+    config_path: &Path,
+) -> (bool, bool) {
+    let was_deleted =
+        event.deleted.contains(config_path) || event.moved.values().any(|path| path == config_path);
+    let was_added = event
+        .added_or_updated_iter()
+        .any(|path| path == config_path)
+        || event.moved.contains_key(config_path);
+    (was_deleted, was_added)
+}
+
 /// Every global config source as `(config_path, root_path, provider)`: the Warp-managed config
 /// plus each other provider's home-directory config.
 fn global_config_sources() -> Vec<(PathBuf, PathBuf, MCPProvider)> {
@@ -729,14 +852,10 @@ fn global_config_sources() -> Vec<(PathBuf, PathBuf, MCPProvider)> {
         sources.push((config.config_path, config.root_path, MCPProvider::Warp));
     }
     if let Some(home_dir) = home_dir() {
-        sources.extend(
-            MCPProvider::iter()
-                .filter(|provider| *provider != MCPProvider::Warp)
-                .filter_map(|provider| {
-                    home_config_file_path(provider)
-                        .map(|config_path| (config_path, home_dir.clone(), provider))
-                }),
-        );
+        sources.extend(third_party_providers().filter_map(|provider| {
+            home_config_file_path(provider)
+                .map(|config_path| (config_path, home_dir.clone(), provider))
+        }));
     }
     sources
 }

@@ -6,7 +6,7 @@ use crate::elements::{
     Hoverable, MouseState, MouseStateHandle, OffsetPositioning, OffsetType, ParentAnchor,
     ParentElement, ParentOffsetBounds, PositioningAxis, Rect, Stack, XAxisAnchor, YAxisAnchor,
 };
-use crate::geometry::vector::vec2f;
+use crate::geometry::vector::{Vector2F, vec2f};
 use crate::platform::Cursor;
 use crate::scene::{DropShadow, Radius};
 use crate::ui_components::components::{UiComponent, UiComponentStyles};
@@ -53,6 +53,32 @@ pub struct Switch {
     hover_border_size: Option<f32>,
     mouse_state: SwitchStateHandle,
     tooltip: Option<TooltipConfig>,
+    track: Option<TrackSize>,
+    thumb_colors: Option<ThumbColors>,
+    thumb_shadow: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TrackSize {
+    width: f32,
+    height: f32,
+    thumb_inset: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ThumbColors {
+    off: Fill,
+    on: Fill,
+}
+
+/// Resolved sizes of a switch, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SwitchGeometry {
+    pub track_width: f32,
+    pub track_height: f32,
+    pub thumb_size: f32,
+    /// Top-left corner of the thumb relative to the top-left corner of the track.
+    pub thumb_origin: Vector2F,
 }
 
 /// State handles necessary for the Switch component. Two mouse state handles are needed to handle
@@ -70,7 +96,7 @@ impl UiComponent for Switch {
 
         let hoverable = Hoverable::new(self.mouse_state.component_mouse_state.clone(), |state| {
             let styles = self.styles(state);
-            let thumb_height = styles.height.unwrap_or(DEFAULT_THUMB_HEIGHT);
+            let thumb_height = self.geometry(styles.height).track_height;
 
             let switch_element = self.render_switch(styles);
             let switch_element = if let Some(label) = self.label.clone() {
@@ -139,6 +165,9 @@ impl UiComponent for Switch {
             mouse_state: self.mouse_state,
             hover_border_size: self.hover_border_size,
             tooltip: self.tooltip,
+            track: self.track,
+            thumb_colors: self.thumb_colors,
+            thumb_shadow: self.thumb_shadow,
         }
     }
 }
@@ -162,7 +191,83 @@ impl Switch {
             mouse_state,
             hover_border_size: None,
             tooltip: None,
+            track: None,
+            thumb_colors: None,
+            thumb_shadow: true,
         }
+    }
+
+    /// Uses a fixed `width`×`height` track with the thumb inset by `thumb_inset` on every side,
+    /// instead of a track twice as wide as a thumb that fills its height.
+    pub fn with_track(mut self, width: f32, height: f32, thumb_inset: f32) -> Self {
+        self.track = Some(TrackSize {
+            width,
+            height,
+            thumb_inset,
+        });
+        self
+    }
+
+    /// Thumb fill when unchecked (`off`) and checked (`on`). Disabled switches still prefer the
+    /// disabled styles' foreground when it is set.
+    pub fn with_thumb_colors(mut self, off: Fill, on: Fill) -> Self {
+        self.thumb_colors = Some(ThumbColors { off, on });
+        self
+    }
+
+    pub fn without_thumb_shadow(mut self) -> Self {
+        self.thumb_shadow = false;
+        self
+    }
+
+    /// Track and thumb geometry for the current checked state. `styled_height` is the height from
+    /// the active styles, used only when no explicit track was set.
+    pub fn geometry(&self, styled_height: Option<f32>) -> SwitchGeometry {
+        match self.track {
+            Some(TrackSize {
+                width,
+                height,
+                thumb_inset,
+            }) => {
+                let thumb_size = height - 2. * thumb_inset;
+                let x = if self.checked {
+                    width - thumb_inset - thumb_size
+                } else {
+                    thumb_inset
+                };
+                SwitchGeometry {
+                    track_width: width,
+                    track_height: height,
+                    thumb_size,
+                    thumb_origin: vec2f(x, thumb_inset),
+                }
+            }
+            None => {
+                let thumb_size = styled_height.unwrap_or(DEFAULT_THUMB_HEIGHT);
+                let x = if self.checked { thumb_size } else { 0. };
+                SwitchGeometry {
+                    track_width: thumb_size * 2.,
+                    track_height: thumb_size,
+                    thumb_size,
+                    thumb_origin: vec2f(x, 0.),
+                }
+            }
+        }
+    }
+
+    fn thumb_color(&self, styles: UiComponentStyles) -> Fill {
+        let themed = match self.thumb_colors {
+            Some(ThumbColors { on, .. }) if self.checked => Some(on),
+            Some(ThumbColors { off, .. }) => Some(off),
+            None => None,
+        };
+        let styled = styles.foreground;
+        let preferred = if self.disabled {
+            styled.or(themed)
+        } else {
+            themed.or(styled)
+        };
+        preferred.unwrap_or(Fill::Solid(ColorU::white()))
     }
 
     /// Sets the a circular hover border on the thumb of size `border_size`.
@@ -221,19 +326,19 @@ impl Switch {
     // hovered.
     fn render_thumb(&self, styles: UiComponentStyles, thumb_height: f32) -> Box<dyn Element> {
         let is_disabled = self.disabled;
-        let thumb_color = styles.foreground.unwrap_or(Fill::Solid(ColorU::white()));
+        let thumb_color = self.thumb_color(styles);
         Hoverable::new(self.mouse_state.thumb_mouse_state.clone(), |state| {
+            let mut thumb_rect = Rect::new()
+                .with_background(thumb_color)
+                .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)));
+            if self.thumb_shadow {
+                thumb_rect = thumb_rect.with_drop_shadow(*DROP_SHADOW);
+            }
             let thumb = Container::new(
-                ConstrainedBox::new(
-                    Rect::new()
-                        .with_background(thumb_color)
-                        .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
-                        .with_drop_shadow(*DROP_SHADOW)
-                        .finish(),
-                )
-                .with_width(thumb_height)
-                .with_height(thumb_height)
-                .finish(),
+                ConstrainedBox::new(thumb_rect.finish())
+                    .with_width(thumb_height)
+                    .with_height(thumb_height)
+                    .finish(),
             )
             .finish();
             let mut stack = Stack::new();
@@ -290,12 +395,12 @@ impl Switch {
     }
 
     fn render_switch(&self, styles: UiComponentStyles) -> Box<dyn Element> {
-        let thumb_height = styles.height.unwrap_or(DEFAULT_THUMB_HEIGHT);
+        let geometry = self.geometry(styles.height);
 
         let track = Container::new(
             ConstrainedBox::new(Empty::new().finish())
-                .with_width(thumb_height * 2.)
-                .with_height(thumb_height)
+                .with_width(geometry.track_width)
+                .with_height(geometry.track_height)
                 .finish(),
         )
         .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)));
@@ -305,33 +410,19 @@ impl Switch {
         let mut stack = Stack::new();
         stack.add_child(track.with_background(background_color).finish());
 
-        let thumb = self.render_thumb(styles, thumb_height);
-
-        // If checked, render the thumb's right corner on the right corner of the track. If
-        // unchecked, render the thumb's left corner on the left corner of the track.
-        let positioning = if self.checked {
-            OffsetPositioning::from_axes(
-                PositioningAxis::relative_to_parent(
-                    ParentOffsetBounds::Unbounded,
-                    OffsetType::Pixel(0.),
-                    AnchorPair::new(XAxisAnchor::Right, XAxisAnchor::Right),
-                ),
-                PositioningAxis::relative_to_parent(
-                    ParentOffsetBounds::Unbounded,
-                    OffsetType::Pixel(0.),
-                    AnchorPair::new(YAxisAnchor::Top, YAxisAnchor::Top),
-                ),
-            )
-        } else {
-            OffsetPositioning::offset_from_parent(
-                vec2f(0., 0.),
-                ParentOffsetBounds::Unbounded,
-                ParentAnchor::TopLeft,
-                ChildAnchor::TopLeft,
-            )
-        };
+        let thumb = self.render_thumb(styles, geometry.thumb_size);
+        let positioning = OffsetPositioning::offset_from_parent(
+            geometry.thumb_origin,
+            ParentOffsetBounds::Unbounded,
+            ParentAnchor::TopLeft,
+            ChildAnchor::TopLeft,
+        );
 
         stack.add_positioned_child(thumb, positioning);
         stack.finish()
     }
 }
+
+#[cfg(test)]
+#[path = "switch_tests.rs"]
+mod tests;

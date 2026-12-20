@@ -218,6 +218,62 @@ fn filesystem_event_to_repository_update(event: &BulkFilesystemWatcherEvent) -> 
     }
 }
 
+/// Subdirectories of a recursively watched Warp directory that never hold watched config but are
+/// written constantly (logs, index snapshots, worktrees).
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+const IGNORED_MANAGED_SUBDIRS: &[&str] = &["worktrees", "logs", "codebase_index_snapshots"];
+
+/// Rejects high-churn paths under a recursively watched Warp directory before any work happens:
+/// the SQLite database and its journals plus [`IGNORED_MANAGED_SUBDIRS`].
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+struct ManagedDirFilter {
+    ignored_dirs: Vec<PathBuf>,
+}
+
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+impl ManagedDirFilter {
+    fn new(root: &Path) -> Self {
+        Self {
+            ignored_dirs: IGNORED_MANAGED_SUBDIRS
+                .iter()
+                .map(|dir| root.join(dir))
+                .collect(),
+        }
+    }
+
+    /// Whether `path` and, for directories, every descendant may be watched. Monotonic over
+    /// path containment, so it is safe as the recursive registration predicate.
+    fn should_watch(&self, path: &Path) -> bool {
+        !self.ignored_dirs.iter().any(|dir| path.starts_with(dir))
+    }
+
+    fn should_emit(&self, path: &Path) -> bool {
+        self.should_watch(path) && !is_sqlite_file(path)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn watch_filter(self: &Arc<Self>) -> WatchFilter {
+        let watch = Arc::clone(self);
+        let emit = Arc::clone(self);
+        WatchFilter::with_filter(
+            Arc::new(move |path: &Path| watch.should_watch(path)),
+            Arc::new(move |path: &Path| emit.should_emit(path)),
+        )
+    }
+}
+
+/// Matches `*.sqlite` plus its `-wal`, `-shm` and `-journal` companions.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+fn is_sqlite_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            ["", "-wal", "-shm", "-journal"]
+                .iter()
+                .any(|suffix| name.ends_with(&format!(".sqlite{suffix}")))
+        })
+}
+
 #[cfg(target_family = "wasm")]
 #[allow(dead_code)]
 pub(crate) enum WarpManagedPathsWatcherEvent {}
@@ -263,25 +319,22 @@ impl WarpManagedPathsWatcher {
             let data_dir = warp_data_dir();
             let config_local_dir = warp_core::paths::config_local_dir();
             let should_register_config_local_dir = config_local_dir != data_dir;
-            let worktrees_dir = data_dir.join("worktrees");
-            // Safe to use for both directory registration and event emission.
-            // If this rejects `worktrees_dir`, every descendant should be rejected too,
-            // so the recursive watcher never prunes an ancestor needed to reach an allowed path.
-            let filter = Arc::new(move |path: &Path| !path.starts_with(&worktrees_dir));
+            let data_dir_filter = Arc::new(ManagedDirFilter::new(&data_dir));
             Self::register_path(
                 ctx,
                 &watcher,
                 data_dir.clone(),
-                WatchFilter::with_filter(filter.clone(), filter),
+                data_dir_filter.watch_filter(),
                 RecursiveMode::Recursive,
                 "Warp data directory",
             );
             if should_register_config_local_dir {
+                let config_dir_filter = Arc::new(ManagedDirFilter::new(&config_local_dir));
                 Self::register_path(
                     ctx,
                     &watcher,
                     config_local_dir.clone(),
-                    WatchFilter::accept_all(),
+                    config_dir_filter.watch_filter(),
                     RecursiveMode::Recursive,
                     "Warp config directory",
                 );

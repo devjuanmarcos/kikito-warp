@@ -5,10 +5,20 @@ mod confirmation;
 mod diff;
 mod extras;
 mod graph;
+mod hover;
 mod menus;
 mod refs;
+mod settings;
 
-pub(crate) use menus::{file_items, history_items};
+pub(crate) use commit::COMMIT_MENU_POSITION_ID;
+pub(crate) use hover::positioning as commit_hover_positioning;
+pub(crate) use hover::{GitCommitHover, render as commit_hover};
+pub(crate) use menus::{commit_items, file_items, history_items, repository_items};
+pub(crate) use settings::{
+    GRAPH_CURRENT_BRANCH_ONLY_FLAG, REMEMBER_COLLAPSED_GIT_SECTIONS_FLAG, SourceControlSettings,
+    SourceControlSettingsChangedEvent, save_git_panel_preferences,
+};
+pub(crate) const REPOSITORY_MENU_POSITION_ID: &str = "source_control:repository_menu_button";
 
 #[cfg(not(windows))]
 pub(crate) use confirmation::discard_dialog;
@@ -82,13 +92,18 @@ pub enum GitRemoteAction {
 pub(crate) struct GitPanelState {
     pub layout: GitPanelLayout,
     pub history_menu: Option<(String, warpui::geometry::vector::Vector2F)>,
+    pub commit_hover: Option<GitCommitHover>,
+    pub hover_generation: u64,
     pub repositories_collapsed: bool,
     pub changes_collapsed: bool,
+    pub staged_collapsed: bool,
+    pub working_tree_collapsed: bool,
+    pub merge_collapsed: bool,
     pub stashes_collapsed: bool,
     pub graph_collapsed: bool,
     /// "Só a atual": only commits reachable from HEAD.
     pub graph_current_only: bool,
-    pub commit_menu_open: bool,
+    pub commit_menu: Option<warpui::geometry::vector::Vector2F>,
     pub branches_open: bool,
     pub expanded_commit: Option<String>,
     pub remote_busy: Option<GitRemoteAction>,

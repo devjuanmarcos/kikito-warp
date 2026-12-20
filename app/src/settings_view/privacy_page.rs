@@ -1197,7 +1197,7 @@ impl SettingsWidget for SecretRedactionWidget {
                             )
                         } else {
                             ui_builder
-                                .switch(self.switch_state.clone())
+                                .kikito_switch(self.switch_state.clone())
                                 .check(*safe_mode_settings.safe_mode_enabled.value())
                                 .build()
                                 .on_click(move |ctx, _, _| {
@@ -1508,7 +1508,7 @@ impl SettingsWidget for AppAnalyticsWidget {
         };
 
         let switch = ui_builder
-            .switch(self.switch_state.clone())
+            .kikito_switch(self.switch_state.clone())
             .check(is_checked);
         let switch = if is_toggleable {
             switch
@@ -1612,7 +1612,7 @@ impl SettingsWidget for CrashReportsWidget {
                 ToggleState::Enabled,
                 appearance,
                 ui_builder
-                    .switch(self.switch_state.clone())
+                    .kikito_switch(self.switch_state.clone())
                     .check(privacy_settings.is_crash_reporting_enabled)
                     .build()
                     .on_click(move |ctx, _, _| {
@@ -1697,7 +1697,7 @@ impl SettingsWidget for CloudConversationStorageWidget {
         };
 
         let switch = ui_builder
-            .switch(self.switch_state.clone())
+            .kikito_switch(self.switch_state.clone())
             .check(is_checked);
         let switch = if matches!(toggle_state, ToggleState::Enabled) {
             switch

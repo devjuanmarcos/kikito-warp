@@ -741,6 +741,14 @@ impl AIContextMenu {
 
     /// Reset the menu to the main menu state only if there are more than 1 available categories.
     pub fn reset_menu_state(&mut self, ctx: &mut ViewContext<Self>) {
+        // Repositories of unfocused sessions are indexed lazily; @-context needs them now.
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(path) = ActiveSession::as_ref(ctx)
+            .path_if_local(ctx.window_id())
+            .map(std::path::Path::to_path_buf)
+        {
+            crate::ai::outline::ensure_indexed_for_path(&path, ctx);
+        }
         let categories = Self::get_categories_for_mode(
             self.state.is_ai_or_autodetect_mode,
             self.state.is_shared_session_viewer,

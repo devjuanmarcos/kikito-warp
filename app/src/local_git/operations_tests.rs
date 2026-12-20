@@ -678,7 +678,11 @@ async fn discard_restores_only_selected_tracked_worktree_file() {
         .await
         .unwrap();
     service
-        .discard_worktree(Path::new("one.txt"), false, super::UntrackedDisposition::Permanent)
+        .discard_worktree(
+            Path::new("one.txt"),
+            false,
+            super::UntrackedDisposition::Permanent,
+        )
         .await
         .unwrap();
 
@@ -706,7 +710,11 @@ async fn discard_removes_only_selected_untracked_file() {
         .await
         .unwrap();
     service
-        .discard_worktree(Path::new("one.txt"), true, super::UntrackedDisposition::Permanent)
+        .discard_worktree(
+            Path::new("one.txt"),
+            true,
+            super::UntrackedDisposition::Permanent,
+        )
         .await
         .unwrap();
 
@@ -1059,6 +1067,37 @@ async fn commit_records_staged_content_and_preserves_later_worktree_edits() {
 }
 
 #[tokio::test]
+async fn copy_commit_message_reads_the_selected_commit_body_without_touching_changes() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.name", "Kikito Tests"]);
+    git(root, &["config", "user.email", "tests@example.invalid"]);
+    let message =
+        "feat: título completo\n\nPrimeiro parágrafo.\nSegunda linha.\n\nReviewed-by: Fixture";
+    git(root, &["commit", "--allow-empty", "-qm", message]);
+    let selected = git_output(root, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(root, &["commit", "--allow-empty", "-qm", "another commit"]);
+    std::fs::write(root.join("local.txt"), "local content\n").unwrap();
+    let before = git_output(root, &["status", "--porcelain=v1"]);
+
+    assert_eq!(
+        super::read_commit_message(root, &selected).await.unwrap(),
+        message
+    );
+    assert_eq!(
+        super::read_commit_message(root, "HEAD").await.unwrap(),
+        "another commit"
+    );
+    assert!(super::read_commit_message(root, "--all").await.is_err());
+    assert_eq!(git_output(root, &["status", "--porcelain=v1"]), before);
+    assert_eq!(
+        std::fs::read(root.join("local.txt")).unwrap(),
+        b"local content\n"
+    );
+}
+
+#[tokio::test]
 async fn commit_rejects_an_empty_message_without_changing_repository_state() {
     let temporary = tempfile::tempdir().unwrap();
     git(temporary.path(), &["init", "-q"]);
@@ -1231,15 +1270,29 @@ async fn discard_preserves_staged_content_for_single_and_bulk_actions() {
             super::LocalGitService::open(root)
                 .await
                 .unwrap()
-                .discard_worktree(Path::new("tracked.txt"), false, super::UntrackedDisposition::Permanent)
+                .discard_worktree(
+                    Path::new("tracked.txt"),
+                    false,
+                    super::UntrackedDisposition::Permanent,
+                )
                 .await
                 .unwrap();
         } else {
-            super::discard_all(root, mode == "all", super::UntrackedDisposition::Permanent).await.unwrap();
+            super::discard_all(root, mode == "all", super::UntrackedDisposition::Permanent)
+                .await
+                .unwrap();
         }
 
-        assert_eq!(std::fs::read_to_string(&tracked).unwrap(), "staged\n", "{mode}");
-        assert_eq!(git_output(root, &["diff", "--cached"]), staged_diff, "{mode}");
+        assert_eq!(
+            std::fs::read_to_string(&tracked).unwrap(),
+            "staged\n",
+            "{mode}"
+        );
+        assert_eq!(
+            git_output(root, &["diff", "--cached"]),
+            staged_diff,
+            "{mode}"
+        );
         assert!(git_output(root, &["diff"]).is_empty(), "{mode}");
         assert_eq!(root.join("untracked.txt").exists(), mode != "all", "{mode}");
     }
@@ -1443,14 +1496,27 @@ async fn recycle_discard_rejects_repository_roots_and_tracked_paths() {
     std::fs::write(root.join("untracked.txt"), "keep untracked\n").unwrap();
     git(root, &["add", "tracked.txt"]);
     let service = super::LocalGitService::open(root).await.unwrap();
-    for path in [Path::new("."), Path::new("tracked.txt"), Path::new("../outside.txt"), root] {
+    for path in [
+        Path::new("."),
+        Path::new("tracked.txt"),
+        Path::new("../outside.txt"),
+        root,
+    ] {
         assert_eq!(
-            service.discard_worktree(path, true, super::UntrackedDisposition::RecycleBin).await,
+            service
+                .discard_worktree(path, true, super::UntrackedDisposition::RecycleBin)
+                .await,
             Err(super::GitError::InvalidReference),
         );
     }
-    assert_eq!(std::fs::read_to_string(root.join("tracked.txt")).unwrap(), "staged content\n");
-    assert_eq!(std::fs::read_to_string(root.join("untracked.txt")).unwrap(), "keep untracked\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("tracked.txt")).unwrap(),
+        "staged content\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("untracked.txt")).unwrap(),
+        "keep untracked\n"
+    );
     assert!(root.join(".git").is_dir());
 }
 
@@ -1469,11 +1535,22 @@ async fn discard_paths_only_changes_the_confirmed_snapshot() {
     git(root, &["add", "tracked.txt"]);
     std::fs::write(root.join("tracked.txt"), "unstaged\n").unwrap();
     std::fs::write(root.join("confirmed.txt"), "confirmed\n").unwrap();
-    let targets = vec![("tracked.txt".to_owned(), false), ("confirmed.txt".to_owned(), true)];
+    let targets = vec![
+        ("tracked.txt".to_owned(), false),
+        ("confirmed.txt".to_owned(), true),
+    ];
     std::fs::write(root.join("created-after-confirmation.txt"), "preserve\n").unwrap();
-    super::discard_paths(root, &targets, super::UntrackedDisposition::Permanent).await.unwrap();
-    assert_eq!(std::fs::read_to_string(root.join("tracked.txt")).unwrap(), "staged\n");
-    assert_eq!(std::fs::read_to_string(root.join("created-after-confirmation.txt")).unwrap(), "preserve\n");
+    super::discard_paths(root, &targets, super::UntrackedDisposition::Permanent)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("tracked.txt")).unwrap(),
+        "staged\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("created-after-confirmation.txt")).unwrap(),
+        "preserve\n"
+    );
     assert!(!root.join("confirmed.txt").exists());
     assert!(!git_output(root, &["diff", "--cached"]).is_empty());
 }
@@ -1503,17 +1580,70 @@ async fn discard_validates_conflicts_before_recycling_and_bulk_preserves_merge_e
     std::fs::write(root.join("untracked.txt"), "recoverable\n").unwrap();
     let merge_entries = git_output(root, &["ls-files", "--unmerged"]);
     assert!(!merge_entries.is_empty());
-    let targets = vec![("untracked.txt".to_owned(), true), ("conflict.txt".to_owned(), false)];
+    let targets = vec![
+        ("untracked.txt".to_owned(), true),
+        ("conflict.txt".to_owned(), false),
+    ];
     assert_eq!(
         super::discard_paths(root, &targets, super::UntrackedDisposition::RecycleBin).await,
         Err(super::GitError::UnresolvedConflict),
     );
-    assert_eq!(std::fs::read(root.join("untracked.txt")).unwrap(), b"recoverable\n");
-    assert_eq!(std::fs::read(root.join("ordinary.txt")).unwrap(), b"local\n");
+    assert_eq!(
+        std::fs::read(root.join("untracked.txt")).unwrap(),
+        b"recoverable\n"
+    );
+    assert_eq!(
+        std::fs::read(root.join("ordinary.txt")).unwrap(),
+        b"local\n"
+    );
     assert_eq!(git_output(root, &["ls-files", "--unmerged"]), merge_entries);
-    super::discard_all(root, true, super::UntrackedDisposition::Permanent).await.unwrap();
+    super::discard_all(root, true, super::UntrackedDisposition::Permanent)
+        .await
+        .unwrap();
     assert_eq!(std::fs::read(root.join("ordinary.txt")).unwrap(), b"base\n");
-    assert_eq!(std::fs::read(root.join("conflict.txt")).unwrap(), b"theirs\n");
+    assert_eq!(
+        std::fs::read(root.join("conflict.txt")).unwrap(),
+        b"theirs\n"
+    );
     assert!(!root.join("untracked.txt").exists());
+    assert_eq!(git_output(root, &["ls-files", "--unmerged"]), merge_entries);
+}
+
+#[tokio::test]
+async fn staging_working_tree_group_keeps_unmerged_index_entries_unresolved() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "core.autocrlf", "false"]);
+    git(root, &["config", "user.name", "Kikito Tests"]);
+    git(root, &["config", "user.email", "tests@example.invalid"]);
+    std::fs::write(root.join("conflict.txt"), "base\n").unwrap();
+    std::fs::write(root.join("ordinary.txt"), "base\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let base = git_output(root, &["rev-parse", "HEAD"]).trim().to_owned();
+    std::fs::write(root.join("conflict.txt"), "ours\n").unwrap();
+    git(root, &["commit", "-qam", "ours"]);
+    let ours = git_output(root, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(root, &["checkout", "-q", &base]);
+    std::fs::write(root.join("conflict.txt"), "theirs\n").unwrap();
+    git(root, &["commit", "-qam", "theirs"]);
+    let theirs = git_output(root, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(root, &["read-tree", "-m", &base, &ours, &theirs]);
+    let merge_entries = git_output(root, &["ls-files", "--unmerged"]);
+    assert!(!merge_entries.is_empty());
+    std::fs::write(root.join("ordinary.txt"), "selected\n").unwrap();
+    std::fs::write(root.join("new.txt"), "new\n").unwrap();
+
+    super::stage_worktree_changes(root).await.unwrap();
+
+    assert_eq!(git_output(root, &["show", ":ordinary.txt"]), "selected\n");
+    assert_eq!(git_output(root, &["show", ":new.txt"]), "new\n");
+    assert_eq!(git_output(root, &["ls-files", "--unmerged"]), merge_entries);
+    assert_eq!(
+        std::fs::read(root.join("conflict.txt")).unwrap(),
+        b"theirs\n"
+    );
+    super::stage_worktree_changes(root).await.unwrap();
     assert_eq!(git_output(root, &["ls-files", "--unmerged"]), merge_entries);
 }

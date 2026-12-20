@@ -146,6 +146,7 @@ pub(crate) enum SurfaceDestination {
     RightPanel,
     VerticalTabs,
     AgentManagement,
+    Browser,
 }
 
 impl SurfaceDestination {
@@ -166,6 +167,7 @@ impl SurfaceDestination {
         Self::RightPanel,
         Self::VerticalTabs,
         Self::AgentManagement,
+        Self::Browser,
     ];
 
     fn name(self) -> &'static str {
@@ -186,6 +188,7 @@ impl SurfaceDestination {
             Self::RightPanel => "right_panel",
             Self::VerticalTabs => "vertical_tabs",
             Self::AgentManagement => "agent_management",
+            Self::Browser => "browser",
         }
     }
 }
@@ -373,6 +376,16 @@ pub(crate) fn surface_unavailable_reason(
             Some("agent management is unavailable or disabled")
         }
         SurfaceDestination::AgentManagement => None,
+        SurfaceDestination::Browser
+            if !cfg!(all(
+                windows,
+                feature = "local_fs",
+                feature = "project-browser"
+            )) =>
+        {
+            Some("the project browser is only available in the Windows desktop app")
+        }
+        SurfaceDestination::Browser => None,
     }
 }
 

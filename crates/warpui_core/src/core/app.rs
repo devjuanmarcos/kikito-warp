@@ -597,6 +597,9 @@ pub type FrameDrawnCallback = dyn Fn(&mut AppContext, WindowId);
 
 pub type BeforeOpenUrlCallback = dyn Fn(&str, &AppContext) -> String;
 
+/// Predicate identifying typed actions dispatched at a high frequency.
+type HighFrequencyActionFilter = Box<dyn Fn(&dyn Action) -> bool>;
+
 pub struct AppContext {
     /////////////////////////
     // Fields from AppContext
@@ -610,6 +613,12 @@ pub struct AppContext {
     /// is the fastest commonly-used hasher for this type.
     singleton_models: FxHashMap<TypeId, AnyModelHandle>,
     last_frame_position_cache: HashMap<WindowId, crate::presenter::PositionCache>,
+    /// Views painted in each window's most recently built scene.
+    last_frame_painted_views: HashMap<WindowId, EntityIdSet>,
+    /// Views whose re-render is deferred until the next frame that paints them.
+    views_awaiting_paint: HashMap<WindowId, EntityIdSet>,
+    /// Identifies typed actions dispatched often enough that they're logged at debug level.
+    high_frequency_action_filter: Option<HighFrequencyActionFilter>,
     /// Last cursor position observed after scene layout, used to notify platform IME code only
     /// when layout moves the active cursor.
     last_observed_active_cursor_positions: FxHashMap<WindowId, Option<CursorInfo>>,
@@ -798,6 +807,9 @@ impl AppContext {
             windows: Default::default(),
             ref_counts: Arc::new(Mutex::new(RefCounts::default())),
             last_frame_position_cache: Default::default(),
+            last_frame_painted_views: Default::default(),
+            views_awaiting_paint: Default::default(),
+            high_frequency_action_filter: None,
             last_observed_active_cursor_positions: Default::default(),
             platform_delegate,
             // AppContext fields
@@ -1664,6 +1676,15 @@ impl AppContext {
         action: &dyn Action,
         log_level: log::Level,
     ) -> bool {
+        let log_level = if self
+            .high_frequency_action_filter
+            .as_ref()
+            .is_some_and(|is_high_frequency| is_high_frequency(action))
+        {
+            log_level.max(log::Level::Debug)
+        } else {
+            log_level
+        };
         log::log!(
             log_level,
             "dispatching typed action: {}::{action:?}",
@@ -2773,6 +2794,8 @@ impl AppContext {
         self.last_observed_active_cursor_positions
             .remove(&window_id);
         self.view_parents.remove(&window_id);
+        self.last_frame_painted_views.remove(&window_id);
+        self.views_awaiting_paint.remove(&window_id);
         autotracking::close_window(window_id);
 
         let mut subscriptions = EntityIdMap::default();
@@ -2944,7 +2967,7 @@ impl AppContext {
                 break;
             }
 
-            {
+            let painted_views = {
                 let mut presenter = presenter.borrow_mut();
                 presenter.invalidate(invalidation, self);
 
@@ -2974,6 +2997,20 @@ impl AppContext {
                 // Cache the last position cache after rendering.
                 self.last_frame_position_cache
                     .insert(window_id, presenter.position_cache().clone());
+                presenter.painted_views().clone()
+            };
+
+            let revealed_deferred_views =
+                self.invalidate_views_awaiting_paint(window_id, &painted_views);
+            self.last_frame_painted_views
+                .insert(window_id, painted_views);
+            // The loop's final iteration doesn't rebuild the scene, so ask the platform for
+            // another frame to render the revealed views.
+            if revealed_deferred_views
+                && iter == 3
+                && let Some(platform_window) = self.windows().platform_window(window_id)
+            {
+                platform_window.request_redraw();
             }
 
             // Synthesize a MouseMoved event in case any elements
@@ -3203,6 +3240,9 @@ impl AppContext {
         if let Some(parents) = self.view_parents.get_mut(&source_window_id) {
             parents.remove(&view_id);
         }
+        if let Some(awaiting) = self.views_awaiting_paint.get_mut(&source_window_id) {
+            awaiting.remove(&view_id);
+        }
 
         self.window_invalidations
             .entry(target_window_id)
@@ -3403,12 +3443,49 @@ impl AppContext {
         }
     }
 
+    /// Drops subscriptions and observations registered by entities that no longer exist.
+    ///
+    /// Emitters only discard a dead subscriber's callback the next time they fire, so a callback
+    /// on a rarely-firing emitter (often a singleton) would otherwise keep every handle it
+    /// captured alive indefinitely, e.g. a closed tab's terminal model.
+    fn remove_callbacks_of_dropped_subscribers(&mut self, dropped: &EntityIdSet) {
+        if dropped.is_empty() {
+            return;
+        }
+        let is_live_subscription = |sub: &Subscription| match sub {
+            Subscription::FromModel { model_id, .. } => !dropped.contains(model_id),
+            Subscription::FromView { view_id, .. } => !dropped.contains(view_id),
+            Subscription::FromApp { .. } => true,
+        };
+        let is_live_observation = |obs: &Observation| match obs {
+            Observation::FromModel { model_id, .. } => !dropped.contains(model_id),
+            Observation::FromView { view_id, .. } => !dropped.contains(view_id),
+            Observation::FromApp { .. } => true,
+        };
+        self.subscriptions.retain(|_, subs| {
+            subs.retain(is_live_subscription);
+            !subs.is_empty()
+        });
+        self.observations.retain(|_, obs| {
+            obs.retain(is_live_observation);
+            !obs.is_empty()
+        });
+    }
+
     fn remove_dropped_items(&mut self) {
         loop {
             let dropped_items = self.ref_counts.lock().take_dropped();
             if dropped_items.is_empty() {
                 break;
             }
+
+            let dropped_subscribers: EntityIdSet = dropped_items
+                .models
+                .iter()
+                .copied()
+                .chain(dropped_items.views.iter().map(|(_, view_id)| *view_id))
+                .collect();
+            self.remove_callbacks_of_dropped_subscribers(&dropped_subscribers);
 
             for model_id in dropped_items.models {
                 self.models.remove(&model_id);
@@ -3459,6 +3536,9 @@ impl AppContext {
                 }
                 if let Some(parents) = self.view_parents.get_mut(&current_window_id) {
                     parents.remove(&view_id);
+                }
+                if let Some(awaiting) = self.views_awaiting_paint.get_mut(&current_window_id) {
+                    awaiting.remove(&view_id);
                 }
 
                 autotracking::remove_view(current_window_id, view_id);
@@ -3870,6 +3950,12 @@ impl AppContext {
             // dispatch it at the `trace` log level so it doesn't clutter the
             // logs by default.
             Event::MouseMoved { .. } | Event::ScrollWheel { .. } => log::Level::Trace,
+            // Drags arrive at pointer frequency, and every dispatched action is formatted and
+            // written synchronously to the log file on this thread.
+            Event::LeftMouseDragged { .. } => {
+                App::record_last_active_timestamp();
+                log::Level::Trace
+            }
             _ => {
                 // Update last user action timestamp for non-hover events
                 App::record_last_active_timestamp();
@@ -4819,6 +4905,9 @@ impl AppContext {
     /// Opens the given URL and returns whether the platform accepted the launch request.
     pub fn try_open_url(&self, url: &str) -> bool {
         let effective_url = (self.before_open_url_callback)(url, self);
+        if effective_url.trim().is_empty() {
+            return false;
+        }
         self.platform_delegate.open_url(&effective_url)
     }
 
@@ -4898,6 +4987,68 @@ impl AppContext {
             })
             .ok_or_else(|| anyhow!("window not found"))
     }
+    /// Sets the predicate identifying typed actions that are dispatched at a high frequency (for
+    /// example, on every mouse move or keystroke), which are logged at debug level instead of info.
+    pub fn set_high_frequency_action_filter(
+        &mut self,
+        filter: impl Fn(&dyn Action) -> bool + 'static,
+    ) {
+        self.high_frequency_action_filter = Some(Box::new(filter));
+    }
+
+    /// Returns whether `view_id` was painted in the most recently built scene of `window_id`.
+    ///
+    /// Returns `true` when the window hasn't built a scene yet (including windows that aren't
+    /// rendered through the GUI presenter), so unknown visibility is treated as visible.
+    pub fn was_view_painted_in_last_frame(&self, window_id: WindowId, view_id: EntityId) -> bool {
+        self.last_frame_painted_views
+            .get(&window_id)
+            .is_none_or(|painted| painted.contains(&view_id))
+    }
+
+    /// Returns whether a scene has been built for `window_id`, i.e. whether
+    /// [`Self::was_view_painted_in_last_frame`] reflects real paint information for it.
+    pub fn has_built_scene_for_window(&self, window_id: WindowId) -> bool {
+        self.last_frame_painted_views.contains_key(&window_id)
+    }
+
+    /// Defers invalidating `view_id` until the next scene of `window_id` that paints it.
+    pub fn notify_view_when_painted(&mut self, window_id: WindowId, view_id: EntityId) {
+        self.views_awaiting_paint
+            .entry(window_id)
+            .or_default()
+            .insert(view_id);
+    }
+
+    /// Invalidates the views awaiting paint that were painted in `painted_views`, returning
+    /// whether any were invalidated.
+    fn invalidate_views_awaiting_paint(
+        &mut self,
+        window_id: WindowId,
+        painted_views: &EntityIdSet,
+    ) -> bool {
+        let Some(awaiting) = self.views_awaiting_paint.get_mut(&window_id) else {
+            return false;
+        };
+        let revealed = awaiting
+            .iter()
+            .filter(|view_id| painted_views.contains(view_id))
+            .copied()
+            .collect_vec();
+        if revealed.is_empty() {
+            return false;
+        }
+        for view_id in &revealed {
+            awaiting.remove(view_id);
+        }
+        self.window_invalidations
+            .entry(window_id)
+            .or_default()
+            .updated
+            .extend(revealed);
+        true
+    }
+
     /// Returns the cached element position from the last rendered frame, if there is one.
     pub fn element_position_by_id_at_last_frame<S>(
         &self,

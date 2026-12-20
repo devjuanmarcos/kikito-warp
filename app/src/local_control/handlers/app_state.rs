@@ -7,9 +7,9 @@ mod tests;
 use std::path::{Path, PathBuf};
 
 use ::local_control::protocol::{
-    Direction as ControlDirection, DirectionParams, FileOpenParams, PageQueryParams, QueryParams,
-    ResizeParams, TabActivateParams, TabActivationMode, TabCreateParams, TabTarget, TabType,
-    TargetSelector, TextParams,
+    BrowserOpenParams, Direction as ControlDirection, DirectionParams, FileOpenParams,
+    PageQueryParams, QueryParams, ResizeParams, TabActivateParams, TabActivationMode,
+    TabCreateParams, TabTarget, TabType, TargetSelector, TextParams,
 };
 use ::local_control::{ActionKind, ControlError, ErrorCode, InstanceId};
 use serde_json::json;
@@ -99,6 +99,35 @@ pub(crate) fn handle(
             target,
             ctx,
         ),
+        ActionKind::SurfaceBrowserOpen => {
+            let BrowserOpenParams {
+                query,
+                terminal_session,
+            } = decode_params(params)?;
+            let terminal_session = terminal_session
+                .filter(|session| !session.trim().is_empty())
+                .map(|session| {
+                    uuid::Uuid::parse_str(session.trim()).map_err(|_| {
+                        ControlError::new(
+                            ErrorCode::InvalidParams,
+                            format!("terminal_session must be a UUID, got {session:?}"),
+                        )
+                    })
+                })
+                .transpose()?
+                .filter(|session| !session.is_nil());
+            surface_workspace_action(
+                instance_id,
+                action,
+                SurfaceDestination::Browser,
+                WorkspaceAction::OpenLocalBrowserAt {
+                    address: query.filter(|query| !query.trim().is_empty()),
+                    terminal_session,
+                },
+                target,
+                ctx,
+            )
+        }
         ActionKind::SessionNext => workspace_action(
             instance_id,
             action,

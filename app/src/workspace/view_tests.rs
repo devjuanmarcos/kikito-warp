@@ -43,6 +43,7 @@ use crate::ai::outline::RepoOutlines;
 use crate::ai::persisted_workspace::PersistedWorkspace;
 use crate::ai::restored_conversations::RestoredAgentConversations;
 use crate::ai::skills::SkillManager;
+use crate::antivirus::AntivirusInfo;
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::cloud_object::model::view::CloudViewModel;
 use crate::context_chips::prompt::Prompt;
@@ -70,7 +71,7 @@ use crate::settings::cloud_preferences_syncer::CloudPreferencesSyncer;
 use crate::settings_view::DisplayCount;
 use crate::settings_view::keybindings::KeybindingChangedNotifier;
 use crate::suggestions::ignored_suggestions_model::IgnoredSuggestionsModel;
-use crate::system::SystemStats;
+use crate::system::{SystemInfo, SystemStats};
 use crate::tab_configs::tab_config::{TabConfigPaneNode, TabConfigPaneType};
 use crate::terminal::cli_agent_sessions::CLIAgentSessionsModel;
 use crate::terminal::history::History;
@@ -111,6 +112,8 @@ pub(crate) fn initialize_app_with_team_client(app: &mut App, team_client: Arc<dy
     app.add_singleton_model(|ctx| AutoupdateState::new(ServerApiProvider::as_ref(ctx).get()));
     app.add_singleton_model(|_| NetworkStatus::new());
     app.add_singleton_model(|_| SystemStats::new());
+    app.add_singleton_model(SystemInfo::new);
+    app.add_singleton_model(AntivirusInfo::new);
     app.add_singleton_model(|_| crate::tab::TabShortcutModifierState::new());
     app.add_singleton_model(SyncQueue::mock);
     app.add_singleton_model(CloudModel::mock);
@@ -283,6 +286,41 @@ pub(crate) fn mock_workspace(app: &mut App) -> ViewHandle<Workspace> {
         )
     });
     workspace
+}
+
+/// Kikito renders a tab's panes only inside the selected local workspace project (tabs outside
+/// any project are listed on Home instead), and focus ancestry is established when a view is
+/// rendered. Focus tests therefore place the workspace's tabs in a selected project so the active
+/// tab is actually on screen.
+fn show_tabs_in_local_project(workspace: &ViewHandle<Workspace>, app: &mut App) {
+    workspace.update(app, |workspace, ctx| {
+        let tab_identities = workspace
+            .tabs
+            .iter()
+            .map(|tab| tab.workspace_tab_id.clone())
+            .collect::<Vec<_>>();
+        let project_path = std::env::temp_dir().to_string_lossy().into_owned();
+        workspace.local_workspace.update(ctx, |model, _| {
+            let organization_id = model
+                .add_organization("Testes")
+                .expect("add test organization");
+            let project_id = model
+                .add_project(organization_id, "Projeto de teste", &project_path)
+                .expect("add test project");
+            for tab_identity in &tab_identities {
+                let tab_id = model
+                    .ensure_tab_identity(tab_identity)
+                    .expect("register tab identity");
+                model
+                    .assign_tab(project_id, tab_id)
+                    .expect("assign tab to project");
+            }
+            model
+                .select_project(project_id)
+                .expect("select test project");
+        });
+        ctx.notify();
+    });
 }
 
 #[test]
@@ -583,11 +621,10 @@ fn test_theme_chooser_does_not_suppress_tab_bar_traffic_light_padding() {
     });
 }
 
-/// Regression for account-first onboarding users who select Warp Drive and
-/// conversation history, skip signup, and create an account later. The stored
-/// preferences should remain true while unavailable, then take effect
-/// automatically as account and AI availability change—without an off/on
-/// toggle.
+/// Kikito ships on the OSS channel, where the account-backed Warp Drive and conversation-history
+/// tool panels are removed from the sidebar. Onboarding preferences must still be preserved (and
+/// keep tracking account/AI availability) so the settings layer stays consistent, but the panels
+/// must never surface, even after signup and AI enablement.
 #[test]
 fn test_tools_panel_preferences_activate_after_signup_and_ai_enablement() {
     let _skip_anon_guard = FeatureFlag::SkipFirebaseAnonymousUser.override_enabled(true);
@@ -596,9 +633,8 @@ fn test_tools_panel_preferences_activate_after_signup_and_ai_enablement() {
 
     App::test((), |mut app| async move {
         initialize_app(&mut app);
+        assert_eq!(ChannelState::channel(), Channel::Oss);
 
-        // Preserve the user's onboarding intent while starting logged out with
-        // AI disabled (the account-skipped account-first completion state).
         app.update(|ctx| {
             WarpDriveSettings::handle(ctx).update(ctx, |settings, ctx| {
                 settings
@@ -621,51 +657,31 @@ fn test_tools_panel_preferences_activate_after_signup_and_ai_enablement() {
             auth_state.set_credentials(None);
         });
 
-        let workspace = mock_workspace(&mut app);
-        workspace.update(&mut app, |workspace, ctx| {
+        let assert_account_panels_hidden = |workspace: &Workspace| {
             assert!(
-                workspace
+                !workspace
                     .left_panel_views
                     .contains(&ToolPanelView::WarpDrive),
-                "the stored preference should keep the locked Warp Drive entry visible"
+                "the OSS channel must not surface the Warp Drive tool panel"
             );
             assert!(
-                workspace
+                !workspace
                     .left_panel_views
                     .contains(&ToolPanelView::ConversationListView),
-                "the stored preference should keep the locked conversations entry visible"
+                "the OSS channel must not surface the conversation-history tool panel"
             );
-            workspace.left_panel_view.update(ctx, |left_panel, ctx| {
-                left_panel.handle_action_with_force_open(&LeftPanelAction::WarpDrive, false, ctx);
-                assert_eq!(
-                    left_panel.active_view_availability(ctx),
-                    left_panel::ToolPanelAvailability::RequiresAccount
-                );
-                drop(left_panel.render(ctx));
+        };
 
-                left_panel.handle_action_with_force_open(
-                    &LeftPanelAction::ConversationListView,
-                    false,
-                    ctx,
-                );
-                assert_eq!(
-                    left_panel.active_view_availability(ctx),
-                    left_panel::ToolPanelAvailability::RequiresAccount
-                );
-                drop(left_panel.render(ctx));
-            });
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            assert_account_panels_hidden(workspace);
             workspace.handle_left_panel_event(&LeftPanelEvent::SignInRequested, ctx);
             assert!(
-                workspace
+                !workspace
                     .current_workspace_state
                     .is_require_login_modal_open,
-                "locked-panel Sign in should open the existing auth modal"
+                "the OSS channel has no sign-in entry point"
             );
-            // Keep the remainder of this state-transition test focused on the
-            // tool panel rather than modal rendering.
-            workspace
-                .current_workspace_state
-                .is_require_login_modal_open = false;
         });
         app.read(|ctx| {
             // Availability must not erase the raw onboarding preferences.
@@ -677,8 +693,6 @@ fn test_tools_panel_preferences_activate_after_signup_and_ai_enablement() {
             assert!(!AISettings::as_ref(ctx).is_conversation_history_enabled(ctx));
         });
 
-        // Signing up makes account-backed features available. AuthComplete
-        // must refresh the existing workspace even though no setting changed.
         app.update(|ctx| {
             AuthStateProvider::as_ref(ctx)
                 .get()
@@ -694,43 +708,12 @@ fn test_tools_panel_preferences_activate_after_signup_and_ai_enablement() {
                 &AuthManagerEvent::AuthComplete,
                 ctx,
             );
-            assert!(
-                workspace
-                    .left_panel_views
-                    .contains(&ToolPanelView::WarpDrive),
-                "Drive entry remains visible and unlocks after signup"
-            );
-            assert!(
-                workspace
-                    .left_panel_views
-                    .contains(&ToolPanelView::ConversationListView),
-                "conversation entry remains visible while waiting for AI"
-            );
+            assert_account_panels_hidden(workspace);
             assert!(!workspace.auth_state.is_anonymous_or_logged_out());
             assert!(WarpDriveSettings::is_warp_drive_enabled(ctx));
             assert!(!AISettings::as_ref(ctx).is_conversation_history_enabled(ctx));
-            workspace.left_panel_view.update(ctx, |left_panel, ctx| {
-                left_panel.handle_action_with_force_open(&LeftPanelAction::WarpDrive, false, ctx);
-                assert_eq!(
-                    left_panel.active_view_availability(ctx),
-                    left_panel::ToolPanelAvailability::Available
-                );
-
-                left_panel.handle_action_with_force_open(
-                    &LeftPanelAction::ConversationListView,
-                    false,
-                    ctx,
-                );
-                assert_eq!(
-                    left_panel.active_view_availability(ctx),
-                    left_panel::ToolPanelAvailability::RequiresAi
-                );
-                drop(left_panel.render(ctx));
-            });
         });
 
-        // Enabling AI later should make the preserved conversation-history
-        // preference effective through the existing AI-settings subscription.
         app.update(|ctx| {
             AISettings::handle(ctx).update(ctx, |settings, ctx| {
                 settings
@@ -739,43 +722,9 @@ fn test_tools_panel_preferences_activate_after_signup_and_ai_enablement() {
                     .expect("enable AI");
             });
         });
-        workspace.update(&mut app, |workspace, ctx| {
-            assert!(
-                workspace
-                    .left_panel_views
-                    .contains(&ToolPanelView::ConversationListView)
-            );
-            workspace.left_panel_view.update(ctx, |left_panel, ctx| {
-                left_panel.handle_action_with_force_open(
-                    &LeftPanelAction::ConversationListView,
-                    false,
-                    ctx,
-                );
-                assert_eq!(
-                    left_panel.active_view_availability(ctx),
-                    left_panel::ToolPanelAvailability::Available
-                );
-            });
-        });
-        app.read(|ctx| {
+        workspace.read(&app, |workspace, ctx| {
+            assert_account_panels_hidden(workspace);
             assert!(AISettings::as_ref(ctx).is_conversation_history_enabled(ctx));
-        });
-
-        // The raw setting still controls whether the toolbelt entry exists.
-        app.update(|ctx| {
-            AISettings::handle(ctx).update(ctx, |settings, ctx| {
-                settings
-                    .show_conversation_history
-                    .set_value(false, ctx)
-                    .expect("hide conversation history");
-            });
-        });
-        workspace.read(&app, |workspace, _| {
-            assert!(
-                !workspace
-                    .left_panel_views
-                    .contains(&ToolPanelView::ConversationListView)
-            );
         });
     });
 }
@@ -945,7 +894,7 @@ fn open_worktree_sidecar(workspace: &ViewHandle<Workspace>, app: &mut App) {
                 menu.items().iter().position(|item| {
                     matches!(
                         item,
-                        MenuItem::Item(fields) if fields.label() == "New worktree config"
+                        MenuItem::Item(fields) if fields.label() == "Nova configuração de worktree"
                     )
                 })
             })
@@ -1046,7 +995,7 @@ fn test_worktree_sidecar_pointer_entry_does_not_select_top_repo() {
                     menu.items().iter().position(|item| {
                         matches!(
                             item,
-                            MenuItem::Item(fields) if fields.label() == "New worktree config"
+                            MenuItem::Item(fields) if fields.label() == "Nova configuração de worktree"
                         )
                     })
                 })
@@ -1658,7 +1607,7 @@ fn reopen_closed_session_menu_item(
     menu_items: &[MenuItem<WorkspaceAction>],
 ) -> &MenuItemFields<WorkspaceAction> {
     match menu_items.last() {
-        Some(MenuItem::Item(fields)) if fields.label() == "Reopen closed session" => fields,
+        Some(MenuItem::Item(fields)) if fields.label() == "Reabrir sessão fechada" => fields,
         _ => panic!("expected Reopen closed session to be the last new-session menu item"),
     }
 }
@@ -2579,6 +2528,7 @@ fn test_closing_tab_context_menu_restores_active_tab_focus() {
         initialize_app(&mut app);
 
         let workspace = mock_workspace(&mut app);
+        show_tabs_in_local_project(&workspace, &mut app);
         let (window_id, menu) = workspace.update(&mut app, |workspace, ctx| {
             workspace.toggle_tab_right_click_menu(
                 0,
@@ -2658,7 +2608,7 @@ fn test_selecting_rename_from_pane_context_menu_preserves_editor_focus() {
         });
 
         menu.update(&mut app, |menu, ctx| {
-            assert!(menu.set_selected_by_name("Rename pane", ctx));
+            assert!(menu.set_selected_by_name("Renomear painel", ctx));
             menu.handle_action(&MenuAction::Enter, ctx);
         });
 
@@ -2695,7 +2645,7 @@ fn test_selecting_rename_from_tab_group_context_menu_preserves_editor_focus() {
         });
 
         menu.update(&mut app, |menu, ctx| {
-            assert!(menu.set_selected_by_name("Rename", ctx));
+            assert!(menu.set_selected_by_name("Renomear", ctx));
             menu.handle_action(&MenuAction::Enter, ctx);
         });
 
@@ -2860,6 +2810,85 @@ fn test_remove_project_with_active_last_tab_keeps_workspace_open() {
             assert_eq!(workspace.tabs[0].pane_group.id(), surviving_pane_group);
             assert_eq!(workspace.active_tab_pane_group().id(), surviving_pane_group);
             assert_eq!(workspace.tab_count(), 2);
+        });
+    });
+}
+
+/// Closing a project's last tab shows its empty state over a stand-in tab that never renders; the
+/// new tab shortcut it advertises must still reach the workspace and open a tab in the project.
+#[test]
+fn test_new_tab_shortcut_opens_tab_in_emptied_local_project() {
+    use crate::util::bindings::{CustomAction, custom_tag_to_keystroke};
+
+    App::test((), |mut app| async move {
+        // Custom triggers are converted as bindings are registered, so (as in the app) the
+        // conversion must be installed before `initialize_app` registers the workspace bindings.
+        app.update(|ctx| {
+            ctx.convert_custom_triggers_to_keystroke_triggers(custom_tag_to_keystroke)
+        });
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        let window_id = app.read(|ctx| workspace.window_id(ctx));
+
+        let project = workspace.update(&mut app, |workspace, ctx| {
+            workspace.add_terminal_tab(false, ctx);
+            let emptied_tab = workspace.tabs[0].workspace_tab_id.clone();
+            let other_tab = workspace.tabs[1].workspace_tab_id.clone();
+            let project = workspace.local_workspace.update(ctx, |model, ctx| {
+                let organization = model.add_organization("Atalhos").unwrap();
+                let emptied = model
+                    .add_project(organization, "Esvaziado", "C:/kikito-regression/esvaziado")
+                    .unwrap();
+                let other = model
+                    .add_project(organization, "Outro", "C:/kikito-regression/outro")
+                    .unwrap();
+                let emptied_tab = model.ensure_tab_identity(&emptied_tab).unwrap();
+                let other_tab = model.ensure_tab_identity(&other_tab).unwrap();
+                model.assign_tab(emptied, emptied_tab).unwrap();
+                model.assign_tab(other, other_tab).unwrap();
+                model.select_project(emptied).unwrap();
+                ctx.notify();
+                emptied
+            });
+            workspace.activate_tab(0, ctx);
+            project
+        });
+
+        workspace.update(&mut app, |workspace, ctx| {
+            workspace.handle_action(&WorkspaceAction::CloseActiveTab, ctx);
+            assert_eq!(
+                workspace.local_workspace.as_ref(ctx).selected_project(),
+                Some(project)
+            );
+            assert!(workspace.shows_local_project_empty_state(ctx));
+        });
+
+        let responder_chain = app.read(|ctx| {
+            let focused = ctx
+                .focused_view_id(window_id)
+                .expect("a view should be focused");
+            ctx.view_ancestors(window_id, focused)
+        });
+        assert!(
+            responder_chain.contains(&workspace.id()),
+            "the workspace should be in the responder chain"
+        );
+        let keystroke = custom_tag_to_keystroke(CustomAction::NewTab.into()).unwrap();
+        assert!(
+            app.dispatch_keystroke(window_id, &responder_chain, &keystroke, false)
+                .unwrap()
+        );
+
+        workspace.read(&app, |workspace, ctx| {
+            assert!(!workspace.shows_local_project_empty_state(ctx));
+            let active_tab = &workspace.tabs[workspace.active_tab_index].workspace_tab_id;
+            let model = workspace.local_workspace.as_ref(ctx);
+            assert_eq!(
+                model
+                    .tab_identity_id(active_tab)
+                    .and_then(|tab_id| model.tab_owner(tab_id)),
+                Some(project)
+            );
         });
     });
 }
@@ -3058,6 +3087,39 @@ fn test_terminal_model_isnt_leaked() {
 }
 
 #[test]
+fn test_terminal_model_isnt_leaked_with_agent_view() {
+    let _agent_view = FeatureFlag::AgentView.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+
+        UndoCloseSettings::handle(&app).update(&mut app, |settings, ctx| {
+            settings
+                .enabled
+                .set_value(false, ctx)
+                .expect("Can turn off undo-close via settings.")
+        });
+
+        let workspace = mock_workspace(&mut app);
+
+        let terminal_model = workspace.update(&mut app, |workspace, ctx| {
+            workspace.add_terminal_tab(false, ctx);
+            let model = workspace.get_active_session_terminal_model(ctx).unwrap();
+            Arc::downgrade(&model)
+        });
+
+        workspace.update(&mut app, |workspace, ctx| {
+            workspace.remove_tab(workspace.active_tab_index(), true, true, ctx);
+        });
+        app.update(|_| ());
+
+        assert!(
+            terminal_model.upgrade().is_none(),
+            "The terminal model should not exist once the tab is closed."
+        )
+    });
+}
+
+#[test]
 fn test_open_or_toggle_warp_drive() {
     App::test((), |mut app| async move {
         initialize_app(&mut app);
@@ -3246,6 +3308,7 @@ fn test_tab_context_menu_share_session_items() {
         initialize_app(&mut app);
         let workspace = mock_workspace(&mut app);
         let shared_pane_id = setup_session_sharing_test(&workspace, &mut app);
+        show_tabs_in_local_project(&workspace, &mut app);
 
         workspace.update(&mut app, |workspace, ctx| {
             // Focus the shared session
@@ -3258,17 +3321,15 @@ fn test_tab_context_menu_share_session_items() {
         });
 
         // When there's a single shared session in a tab (focused), the options
-        // for sharing are "Stop sharing" and "Stop sharing all".
+        // for sharing are "Parar de compartilhar" and "Parar de compartilhar todas".
         workspace.read(&app, |workspace, ctx| {
             let items =
                 workspace.tabs[1].menu_items(1, 3, &workspace.tab_groups, false, true, true, ctx);
-            assert!(
-                items[0].is_approximately_same_item_as(
-                    &MenuItemFields::new("Stop sharing").into_item()
-                )
-            );
+            assert!(items[0].is_approximately_same_item_as(
+                &MenuItemFields::new("Parar de compartilhar").into_item()
+            ));
             assert!(items[1].is_approximately_same_item_as(
-                &MenuItemFields::new("Stop sharing all").into_item()
+                &MenuItemFields::new("Parar de compartilhar todas").into_item()
             ));
         });
 
@@ -3283,17 +3344,15 @@ fn test_tab_context_menu_share_session_items() {
         });
 
         // When there's a single shared session in a tab (unfocused), the options
-        // for sharing are "Share session" and "Stop sharing all".
+        // for sharing are "Compartilhar sessão" and "Parar de compartilhar todas".
         workspace.read(&app, |workspace, ctx| {
             let items =
                 workspace.tabs[1].menu_items(1, 3, &workspace.tab_groups, false, true, true, ctx);
-            assert!(
-                items[0].is_approximately_same_item_as(
-                    &MenuItemFields::new("Share session").into_item()
-                )
-            );
+            assert!(items[0].is_approximately_same_item_as(
+                &MenuItemFields::new("Compartilhar sessão").into_item()
+            ));
             assert!(items[1].is_approximately_same_item_as(
-                &MenuItemFields::new("Stop sharing all").into_item()
+                &MenuItemFields::new("Parar de compartilhar todas").into_item()
             ));
         });
 
@@ -3303,15 +3362,13 @@ fn test_tab_context_menu_share_session_items() {
             workspace.stop_sharing_all_panes_in_tab(&tab, ctx);
         });
 
-        // When there's no shared sessions in a tab, the only option is "Share session".
+        // When there's no shared sessions in a tab, the only option is "Compartilhar sessão".
         workspace.read(&app, |workspace, ctx| {
             let items =
                 workspace.tabs[1].menu_items(1, 3, &workspace.tab_groups, false, true, true, ctx);
-            assert!(
-                items[0].is_approximately_same_item_as(
-                    &MenuItemFields::new("Share session").into_item()
-                )
-            );
+            assert!(items[0].is_approximately_same_item_as(
+                &MenuItemFields::new("Compartilhar sessão").into_item()
+            ));
             assert!(items[1].is_approximately_same_item_as(&MenuItem::Separator));
         });
     });
@@ -3344,6 +3401,7 @@ fn test_switch_focus_panels() {
     App::test((), |mut app| async move {
         initialize_app(&mut app);
         let workspace = mock_workspace(&mut app);
+        show_tabs_in_local_project(&workspace, &mut app);
 
         workspace.update(&mut app, |view, ctx| {
             view.focus_active_tab(ctx);
@@ -4335,11 +4393,11 @@ fn test_unified_new_session_menu_uses_new_worktree_config_label_and_order() {
 
             assert_eq!(
                 labels.get(separator_index + 1),
-                Some(&"New worktree config".to_string())
+                Some(&"Nova configuração de worktree".to_string())
             );
             assert_eq!(
                 labels.get(separator_index + 2),
-                Some(&"New tab config".to_string())
+                Some(&"Nova configuração de aba".to_string())
             );
         });
     });
@@ -4561,10 +4619,16 @@ fn test_worktree_sidecar_hides_linked_worktrees_from_repo_list() {
                     .collect::<Vec<_>>()
             });
 
-            let main_repo_label = main_repo.to_string_lossy().to_string();
-            let linked_worktree_label = linked_worktree.to_string_lossy().to_string();
+            // Repo rows show home-relative paths, and the temp dir lives under the home
+            // directory on Windows.
+            let home = dirs::home_dir().map(|path| path.display().to_string());
+            let main_repo_label =
+                user_friendly_path(&main_repo.to_string_lossy(), home.as_deref()).into_owned();
+            let linked_worktree_label =
+                user_friendly_path(&linked_worktree.to_string_lossy(), home.as_deref())
+                    .into_owned();
 
-            assert!(labels.iter().any(|label| label == "Search repos"));
+            assert!(labels.iter().any(|label| label == "Buscar repositórios"));
             assert!(labels.iter().any(|label| label == &main_repo_label));
             assert!(!labels.iter().any(|label| label == &linked_worktree_label));
         });
@@ -5460,11 +5524,9 @@ fn test_pin_tab_on_grouped_tab_extracts_then_pins() {
     });
 }
 
-/// Regression for the tools-panel tab visibility toggles surfaced in the
-/// Appearance settings page: toggling a tab's backing setting must add/remove
-/// that tab from the tools panel live, and re-enabling Warp Drive must make it
-/// selectable again (the original report was that Warp Drive could vanish from
-/// the tools panel with no way back).
+/// Regression for the tools-panel tab visibility toggles surfaced in the Appearance settings page.
+/// Kikito ships on the OSS channel, where Warp Drive is removed from the tools panel: toggling its
+/// backing setting must never surface it, nor leave it as the active view.
 #[test]
 fn test_tools_panel_warp_drive_toggle_updates_available_views() {
     // Force the non-anonymous path so `is_warp_drive_enabled` follows the
@@ -5473,79 +5535,42 @@ fn test_tools_panel_warp_drive_toggle_updates_available_views() {
 
     App::test((), |mut app| async move {
         initialize_app(&mut app);
+        assert_eq!(ChannelState::channel(), Channel::Oss);
         let workspace = mock_workspace(&mut app);
 
-        // Warp Drive is enabled by default, so it is an available tools-panel
-        // tab and can be made the active view.
-        workspace.update(&mut app, |workspace, ctx| {
-            assert!(
-                workspace
-                    .left_panel_views
-                    .contains(&ToolPanelView::WarpDrive),
-                "Warp Drive should be an available tools-panel tab by default"
-            );
-            workspace.left_panel_view.update(ctx, |lp, ctx| {
-                lp.handle_action_with_force_open(&LeftPanelAction::WarpDrive, false, ctx);
-            });
-            assert_eq!(
-                workspace.left_panel_view.as_ref(ctx).active_view(),
-                ToolPanelView::WarpDrive,
-                "Warp Drive should be selectable as the active view"
-            );
-        });
-
-        // Turning the toggle off (via its backing setting) removes Warp Drive
-        // from the tools panel; if other tabs remain the active view falls back
-        // to one of them.
-        app.update(|ctx| {
-            WarpDriveSettings::handle(ctx).update(ctx, |settings, ctx| {
-                settings
-                    .enable_warp_drive
-                    .set_value(false, ctx)
-                    .expect("disable warp drive");
-            });
-        });
-        workspace.update(&mut app, |workspace, ctx| {
+        let assert_warp_drive_hidden = |workspace: &Workspace, ctx: &AppContext| {
             assert!(
                 !workspace
                     .left_panel_views
                     .contains(&ToolPanelView::WarpDrive),
-                "Disabling the setting should remove Warp Drive from the tools panel"
+                "the OSS channel must not surface the Warp Drive tool panel"
             );
-            if !workspace.left_panel_views.is_empty() {
-                assert_ne!(
-                    workspace.left_panel_view.as_ref(ctx).active_view(),
-                    ToolPanelView::WarpDrive,
-                    "Active view should fall back to a remaining tab when Warp Drive is removed"
-                );
-            }
-        });
-
-        // Re-enabling restores Warp Drive as a selectable tab.
-        app.update(|ctx| {
-            WarpDriveSettings::handle(ctx).update(ctx, |settings, ctx| {
-                settings
-                    .enable_warp_drive
-                    .set_value(true, ctx)
-                    .expect("re-enable warp drive");
-            });
-        });
-        workspace.update(&mut app, |workspace, ctx| {
-            assert!(
-                workspace
-                    .left_panel_views
-                    .contains(&ToolPanelView::WarpDrive),
-                "Re-enabling the setting should restore Warp Drive to the tools panel"
-            );
-            workspace.left_panel_view.update(ctx, |lp, ctx| {
-                lp.handle_action_with_force_open(&LeftPanelAction::WarpDrive, false, ctx);
-            });
-            assert_eq!(
+            assert_ne!(
                 workspace.left_panel_view.as_ref(ctx).active_view(),
                 ToolPanelView::WarpDrive,
-                "Warp Drive should be selectable again after re-enabling"
+                "Warp Drive must not be the active tools-panel view on the OSS channel"
             );
+        };
+
+        workspace.read(&app, |workspace, ctx| {
+            assert!(*WarpDriveSettings::as_ref(ctx).enable_warp_drive);
+            assert_warp_drive_hidden(workspace, ctx);
         });
+
+        for enabled in [false, true] {
+            app.update(|ctx| {
+                WarpDriveSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    settings
+                        .enable_warp_drive
+                        .set_value(enabled, ctx)
+                        .expect("toggle warp drive");
+                });
+            });
+            workspace.read(&app, |workspace, ctx| {
+                assert_eq!(WarpDriveSettings::is_warp_drive_enabled(ctx), enabled);
+                assert_warp_drive_hidden(workspace, ctx);
+            });
+        }
     });
 }
 

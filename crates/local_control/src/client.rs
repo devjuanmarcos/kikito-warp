@@ -163,7 +163,72 @@ fn request_credential_over_socket(
     Ok(response)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+/// Exchanges one newline-delimited credential request over the instance's broker pipe.
+///
+/// The pipe's default DACL only grants write access to its owner, SYSTEM and administrators, so
+/// other users cannot submit a request. The broker closes the pipe after replying, which ends the
+/// read.
+fn request_credential_over_owner_ipc(
+    instance: &InstanceRecord,
+    request: &CredentialRequest,
+) -> Result<String, ControlError> {
+    use std::io::{Read as _, Write as _};
+
+    const PIPE_BUSY_RETRIES: u32 = 40;
+    const ERROR_PIPE_BUSY: i32 = 231;
+
+    let pipe_name = instance.broker_pipe_name()?;
+    let mut attempt = 0;
+    let mut pipe = loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipe_name)
+        {
+            Ok(pipe) => break pipe,
+            Err(err)
+                if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempt < PIPE_BUSY_RETRIES =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(err) => {
+                return Err(ControlError::with_details(
+                    ErrorCode::TransportUnavailable,
+                    "failed to connect to the owner-authenticated local-control credential broker",
+                    err.to_string(),
+                ));
+            }
+        }
+    };
+    let mut request = serde_json::to_vec(request).map_err(|err| {
+        ControlError::with_details(
+            ErrorCode::InvalidRequest,
+            "failed to serialize local-control credential request",
+            err.to_string(),
+        )
+    })?;
+    request.push(b'\n');
+    pipe.write_all(&request).map_err(|err| {
+        ControlError::with_details(
+            ErrorCode::TransportUnavailable,
+            "failed to write local-control credential request",
+            err.to_string(),
+        )
+    })?;
+    let mut response = String::new();
+    pipe.read_to_string(&mut response).map_err(|err| {
+        ControlError::with_details(
+            ErrorCode::TransportUnavailable,
+            "failed to read local-control credential response",
+            err.to_string(),
+        )
+    })?;
+    Ok(response)
+}
+
+#[cfg(all(not(unix), not(windows)))]
 /// Fails closed on platforms without an owner-authenticated broker transport.
 fn request_credential_over_owner_ipc(
     _instance: &InstanceRecord,

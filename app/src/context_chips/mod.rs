@@ -138,6 +138,46 @@ const GIT_REFRESH_CONFIG: RefreshConfig =
         interval: Duration::from_secs(30),
     };
 
+/// Builds a periodically-refreshed git chip backed by a shell command.
+///
+/// Outside a repository the command fails deterministically, and every periodic refresh would
+/// spawn another shell process (a full PowerShell on Windows) per session. A failure is therefore
+/// only retried once the session, directory, branch, or a `git` command could have changed it.
+fn git_shell_chip(
+    title: &str,
+    generator: context_chip::ShellCommandGenerator,
+    on_click_generator: Option<context_chip::ShellCommandGenerator>,
+) -> ContextChip {
+    let runtime_policy = ChipRuntimePolicy::for_shell_generator(&generator)
+        .with_invalidate_on_commands(["git"])
+        .with_failure_retry_inputs([
+            ChipFingerprintInput::SessionId,
+            ChipFingerprintInput::WorkingDirectory,
+            ChipFingerprintInput::GitBranch,
+            ChipFingerprintInput::InvalidatingCommandCount,
+        ]);
+    ContextChip::shell_builtin_with_runtime_policy(
+        title,
+        generator,
+        on_click_generator,
+        GIT_REFRESH_CONFIG,
+        runtime_policy,
+    )
+}
+
+/// Builds an svn chip, which only runs inside an svn working copy.
+fn svn_shell_chip(title: &str, generator: context_chip::ShellCommandGenerator) -> ContextChip {
+    let runtime_policy =
+        ChipRuntimePolicy::for_shell_generator(&generator).with_required_ancestor_dir(".svn");
+    ContextChip::shell_builtin_with_runtime_policy(
+        title,
+        generator,
+        None,
+        RefreshConfig::OnDemandOnly,
+        runtime_policy,
+    )
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChipResult {
     kind: ContextChipKind,
@@ -304,26 +344,23 @@ impl ContextChipKind {
                 log::warn!("Tried to use custom chip {title}");
                 None
             }
-            Self::ShellGitBranch => Some(ContextChip::shell_builtin(
+            Self::ShellGitBranch => Some(git_shell_chip(
                 "Branch do Git",
                 builtins::shell_git_branch(),
                 Some(builtins::shell_other_git_branches()),
-                GIT_REFRESH_CONFIG,
             )),
-            Self::GitBranchStatus => Some(ContextChip::shell_builtin(
+            Self::GitBranchStatus => Some(git_shell_chip(
                 "Status da branch do Git",
                 builtins::shell_git_branch_status(),
                 // Same branch list as ShellGitBranch, so clicking the chip
                 // opens the same branch-switcher menu.
                 Some(builtins::shell_other_git_branches()),
-                GIT_REFRESH_CONFIG,
             )),
             Self::GitDiffStats => Some(
-                ContextChip::shell_builtin(
+                git_shell_chip(
                     "Estatísticas do diff do Git",
                     builtins::shell_git_line_changes(),
                     None,
-                    GIT_REFRESH_CONFIG,
                 )
                 .with_allow_empty_value(),
             ),
@@ -333,23 +370,32 @@ impl ContextChipKind {
                 |_| None,
                 RefreshConfig::OnDemandOnly,
             )),
-            Self::KubernetesContext => Some(ContextChip::shell_builtin(
-                "Contexto do Kubernetes",
-                builtins::kubernetes_current_context(),
-                None,
-                RefreshConfig::OnDemandOnly,
-            )),
-            Self::SvnBranch => Some(ContextChip::shell_builtin(
+            Self::KubernetesContext => {
+                let generator = builtins::kubernetes_current_context();
+                // Without a configured context `kubectl` fails on every prompt refresh, and each
+                // attempt spawns a shell process.
+                let runtime_policy = ChipRuntimePolicy::for_shell_generator(&generator)
+                    .with_invalidate_on_commands(["kubectl", "kubectx", "kubens"])
+                    .with_failure_retry_inputs([
+                        ChipFingerprintInput::SessionId,
+                        ChipFingerprintInput::WorkingDirectory,
+                        ChipFingerprintInput::InvalidatingCommandCount,
+                    ]);
+                Some(ContextChip::shell_builtin_with_runtime_policy(
+                    "Contexto do Kubernetes",
+                    generator,
+                    None,
+                    RefreshConfig::OnDemandOnly,
+                    runtime_policy,
+                ))
+            }
+            Self::SvnBranch => Some(svn_shell_chip(
                 "Branch do SVN",
                 builtins::svn_branch_context(),
-                None,
-                RefreshConfig::OnDemandOnly,
             )),
-            Self::SvnDirtyItems => Some(ContextChip::shell_builtin(
+            Self::SvnDirtyItems => Some(svn_shell_chip(
                 "Quantidade de arquivos sem commit no SVN",
                 builtins::svn_dirty_items(),
-                None,
-                RefreshConfig::OnDemandOnly,
             )),
             Self::Ssh => Some(ContextChip::builtin(
                 "Login remoto",

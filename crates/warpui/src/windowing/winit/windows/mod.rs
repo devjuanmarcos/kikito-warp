@@ -1,6 +1,8 @@
+#[cfg(feature = "project-browser")]
+pub(super) mod browser_composition;
 pub mod clipboard;
-mod network;
 pub(super) mod native_modal;
+mod network;
 mod registry;
 mod system_caption_buttons;
 mod window_attribute;

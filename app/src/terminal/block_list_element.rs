@@ -74,6 +74,7 @@ use crate::terminal::alt_screen::{should_intercept_mouse, should_intercept_scrol
 use crate::terminal::block_list_viewport::AutoscrollBehavior;
 use crate::terminal::blockgrid_renderer::BlockGridParams;
 use crate::terminal::input::inline_menu::InlineMenuPositioner;
+use crate::terminal::links::is_link_open_click;
 use crate::terminal::model::block::{Block, BlockSection, TranscriptScope};
 use crate::terminal::model::blocks::{
     BlockHeight, BlockHeightItem, BlockHeightSummary, BlockList, BlockListPoint, TotalIndex,
@@ -1620,7 +1621,15 @@ impl BlockListElement {
                             if on_long_running_block
                                 && !should_intercept_mouse(&model, modifiers.shift, app)
                             {
-                                let within_block = viewport.block_list_point_to_grid_point(point);
+                                let within_block = viewport
+                                    .block_list_point_to_grid_point(point)
+                                    .filter(|within_block| {
+                                        !is_link_open_click(
+                                            &model,
+                                            &WithinModel::BlockList(*within_block),
+                                            modifiers,
+                                        )
+                                    });
 
                                 if let Some(within_block) = within_block {
                                     let grid_point =
@@ -1768,7 +1777,12 @@ impl BlockListElement {
                         .is_some_and(|block| block.is_active_and_long_running());
 
                     let alt_mouse_action = on_long_running_block
-                        && !should_intercept_mouse(&model, modifiers.shift, app);
+                        && !should_intercept_mouse(&model, modifiers.shift, app)
+                        && !is_link_open_click(
+                            &model,
+                            &WithinModel::BlockList(within_block),
+                            modifiers,
+                        );
 
                     if alt_mouse_action {
                         let grid_point = point_from_first_visible_row(&viewport, within_block);

@@ -1,0 +1,51 @@
+{
+  "status": "overlay-visible",
+  "hosting": "composition",
+  "pixels": {
+    "reference": [
+      255,
+      0,
+      255
+    ],
+    "width": 1280,
+    "pageReference": [
+      0,
+      200,
+      0
+    ],
+    "overPage": [
+      255,
+      0,
+      255
+    ],
+    "scale": 1,
+    "height": 800
+  },
+  "artifacts": "D:\\DEVJUANMARCOS\\PROJETOS\\KIKITO WARP\\target\\project-browser-composition/run-8iuIEJ",
+  "input": {
+    "status": "passed",
+    "method": "Win32 SendInput",
+    "pageClicks": [
+      {
+        "x": 400,
+        "y": 236
+      },
+      {
+        "x": 420,
+        "y": 256
+      }
+    ],
+    "secondPageClicks": [
+      {
+        "x": 260,
+        "y": 236
+      },
+      {
+        "x": 280,
+        "y": 256
+      }
+    ],
+    "overlayClicks": 1
+  },
+  "scope": "Physical overlay visibility and plain left-click routing across two pages, overlay and header; drag/capture, modifiers, other buttons, keyboard, DPI variants, IME and accessibility remain unverified."
+}

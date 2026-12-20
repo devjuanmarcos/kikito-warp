@@ -13,8 +13,11 @@ pub struct AntivirusInfo(Option<String>);
 
 impl AntivirusInfo {
     pub fn new(_ctx: &mut ModelContext<Self>) -> Self {
+        // The result only feeds telemetry and crash reports, which the OSS channel never sends.
         #[cfg(windows)]
-        _ctx.spawn(async move { Self::scan().await }, Self::on_scan_complete);
+        if warp_core::channel::ChannelState::channel() != warp_core::channel::Channel::Oss {
+            _ctx.spawn(async move { Self::scan().await }, Self::on_scan_complete);
+        }
 
         Self(None)
     }

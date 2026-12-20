@@ -177,9 +177,11 @@ pub enum WorkspaceAction {
     AddLocalWorkspaceTerminal,
     ToggleLocalWorkspaceSourceControl,
     ToggleLocalWorkspaceSourceControlForProject(ProjectId),
+    ToggleLocalWorkspaceContainers,
     StageLocalGitPath(String),
     UnstageLocalGitPath(String),
     StageAllLocalGit,
+    StageLocalGitWorkingTreeGroup,
     UnstageAllLocalGit,
     CommitLocalGit,
     CommitAllLocalGit,
@@ -198,6 +200,14 @@ pub enum WorkspaceAction {
     },
     ConfirmDiscardLocalGitPath,
     CancelDiscardLocalGitPath,
+    OpenLocalBrowser,
+    /// Opens the project browser and, given an address (URL or search text), a new tab with it.
+    OpenLocalBrowserAt {
+        address: Option<String>,
+        /// Terminal session whose tab group gets the tab; `None` is the user's own group.
+        terminal_session: Option<uuid::Uuid>,
+    },
+    OpenLocalApiClient,
     OpenLocalGitDiff {
         path: String,
         staged: bool,
@@ -228,8 +238,9 @@ pub enum WorkspaceAction {
         tab_id: i32,
         position: Vector2F,
     },
-    /// Opens the menu that picks where project tabs are listed.
-    OpenLocalWorkspaceTabsLayoutMenu,
+    /// Opens the "Ir para projeto" modal, which filters the local projects by name as the user
+    /// types.
+    OpenLocalWorkspaceProjectSwitcher,
     DismissLocalWorkspaceMenus,
     RenameLocalWorkspaceTab(i32),
     /// Lists project tabs in a sidebar beside the projects (`true`) or in the project bar.
@@ -255,6 +266,13 @@ pub enum WorkspaceAction {
     CherryPickLocalGitCommit(String),
     RevertLocalGitCommit(String),
     CopyLocalGitText(String),
+    CopyLocalGitCommitMessage(String),
+    OpenLocalGitCommitHover(String),
+    KeepLocalGitCommitHover(String),
+    DismissLocalGitCommitHover(String),
+    ToggleLocalGitStagedGroup,
+    ToggleLocalGitWorkingTreeGroup,
+    ToggleLocalGitMergeGroup,
     ResolveLocalGitConflict {
         path: String,
         theirs: bool,
@@ -1098,7 +1116,6 @@ impl WorkspaceAction {
             ContinueThirdPartyConversationLocally { .. } => true,
             ActivateTab(_)
             | ActivateTabByNumber(_)
-            | SetTabShortcutModifierKey { .. }
             | ActivatePrevTab
             | ActivateNextTab
             | ActivateLastTab
@@ -1182,6 +1199,7 @@ impl WorkspaceAction {
             // workspace would most likely require a save, so that if the app gets
             // restarted, the user can continue working
             AutoupdateFailureLink
+            | SetTabShortcutModifierKey { .. }
             | ApplyUpdate
             | CopyVersion(_)
             | DownloadNewVersion
@@ -1409,9 +1427,11 @@ impl WorkspaceAction {
             | AssignActiveTabToLocalWorkspaceProject
             | ToggleLocalWorkspaceSourceControl
             | ToggleLocalWorkspaceSourceControlForProject(_)
+            | ToggleLocalWorkspaceContainers
             | StageLocalGitPath(_)
             | UnstageLocalGitPath(_)
             | StageAllLocalGit
+            | StageLocalGitWorkingTreeGroup
             | UnstageAllLocalGit
             | CommitLocalGit
             | CommitAllLocalGit
@@ -1428,6 +1448,9 @@ impl WorkspaceAction {
             | ConfirmDiscardLocalGitPath
             | CancelDiscardLocalGitPath
             | OpenLocalGitDiff { .. }
+            | OpenLocalBrowser
+            | OpenLocalBrowserAt { .. }
+            | OpenLocalApiClient
             | ApplyLocalGitHunk { .. }
             | OpenLocalGitBranchMenu(_)
             | DismissLocalGitBranchMenu
@@ -1439,7 +1462,7 @@ impl WorkspaceAction {
             | CancelLocalGitCreateBranch
             | OpenLocalWorkspaceNewTabMenu { .. }
             | OpenLocalWorkspaceTabMenu { .. }
-            | OpenLocalWorkspaceTabsLayoutMenu
+            | OpenLocalWorkspaceProjectSwitcher
             | DismissLocalWorkspaceMenus
             | RenameLocalWorkspaceTab(_)
             | SetLocalWorkspaceTabsInSidebar(_)
@@ -1458,6 +1481,13 @@ impl WorkspaceAction {
             | CherryPickLocalGitCommit(_)
             | RevertLocalGitCommit(_)
             | CopyLocalGitText(_)
+            | CopyLocalGitCommitMessage(_)
+            | OpenLocalGitCommitHover(_)
+            | KeepLocalGitCommitHover(_)
+            | DismissLocalGitCommitHover(_)
+            | ToggleLocalGitStagedGroup
+            | ToggleLocalGitWorkingTreeGroup
+            | ToggleLocalGitMergeGroup
             | ResolveLocalGitConflict { .. }
             | InitLocalGitRepository
             | CommitAndSyncLocalGit

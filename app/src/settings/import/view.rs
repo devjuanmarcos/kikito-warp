@@ -120,6 +120,8 @@ impl ToggleableSetting {
 impl SettingsImportView {
     pub fn new(ctx: &mut ViewContext<Self>) -> Self {
         let model_handle = ImportedConfigModel::handle(ctx);
+        #[cfg(feature = "local_fs")]
+        model_handle.update(ctx, |model, ctx| model.ensure_search_started(ctx));
         let is_complete = model_handle.as_ref(ctx).finished_searching_for_settings();
 
         ctx.subscribe_to_model(&model_handle, |me, model_handle, _, ctx| {

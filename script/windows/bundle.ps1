@@ -38,6 +38,21 @@ Param (
 
 if ($RELEASE_TAG) {
     $env:GIT_RELEASE_TAG = $RELEASE_TAG
+} elseif (-not $env:GIT_RELEASE_TAG) {
+    # Without a release tag the binary bakes in no version (`option_env!("GIT_RELEASE_TAG")`) and
+    # the About page shows a placeholder, so derive one from git. Only `v*` tags are considered
+    # because the repo also carries non-release tags (e.g. repo-sync watermarks) whose `/` would
+    # break the installer's `versions\<version>` directory.
+    $DERIVED_RELEASE_TAG = git -C "$PSScriptRoot" describe --tags --match 'v*' 2> $null
+    if (-not $DERIVED_RELEASE_TAG) {
+        $DERIVED_RELEASE_TAG = git -C "$PSScriptRoot" rev-parse --short HEAD 2> $null
+    }
+    if ($DERIVED_RELEASE_TAG) {
+        $env:GIT_RELEASE_TAG = "$DERIVED_RELEASE_TAG".Trim()
+        Write-Output "Derived release tag $env:GIT_RELEASE_TAG from git"
+    } else {
+        Write-Warning 'Unable to derive GIT_RELEASE_TAG from git; the build will not embed a version'
+    }
 }
 
 # Use provided ARCH parameter if set, otherwise detect from system
@@ -162,7 +177,7 @@ if ("$CHANNEL" -eq 'local') {
     $PRODUCT_SITE_URL = 'https://github.com/devjuanmarcos/kikito-warp'
     # The OSS channel does not ship Sentry, so drop the crash_reporting feature
     # (which would otherwise pull in the Sentry SDK as a dependency).
-    $FEATURES = 'release_bundle,gui'
+    $FEATURES = 'release_bundle,gui,project-browser,local_fs'
 }
 
 if (-not $APP_DISPLAY_NAME) {
@@ -269,6 +284,15 @@ if (-Not $SKIP_BUILD_BINARY) {
     if (-Not $?) {
         Write-Error "Failed to build Warp $WARP_BIN binary with profile $CARGO_PROFILE"
         exit 1
+    }
+
+    if ("$CHANNEL" -eq 'oss') {
+        # Kikito MCP server (`kikito-browser mcp`), installed next to the CLI shim in bin\.
+        cargo build -p kikito_browser --profile "$CARGO_PROFILE" --bin kikito-browser --target $PLATFORM_TARGET
+        if (-Not $?) {
+            Write-Error "Failed to build the kikito-browser binary with profile $CARGO_PROFILE"
+            exit 1
+        }
     }
 
     # If we desire an executable name different from the cargo bin, rename it.

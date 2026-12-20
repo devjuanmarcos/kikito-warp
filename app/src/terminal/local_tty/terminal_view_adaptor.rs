@@ -541,17 +541,21 @@ fn wire_up_terminal_view_session_sharing(
         // When agent view is enabled, we listen to the agent view controller
         // as the authoritative source for which conversation is selected.
         let session_sharer_for_conversation = session_sharer.clone();
-        let ai_context_model_for_conversation = ai_context_model.clone();
+        // Weak: this callback is stored on the controller, which the context model transitively
+        // owns, so a strong handle would keep the closed terminal alive.
+        let ai_context_model_for_conversation = ai_context_model.downgrade();
         let conversation_remote_update_guard = sharer_remote_update_guard.clone();
         ctx.subscribe_to_model(
             &agent_view_controller,
             move |agent_view_controller, event, ctx| match event {
                 AgentViewControllerEvent::EnteredAgentView { .. } => {
-                    if conversation_remote_update_guard.should_broadcast() {
+                    if conversation_remote_update_guard.should_broadcast()
+                        && let Some(ai_context_model) = ai_context_model_for_conversation.upgrade(ctx)
+                    {
                         TerminalManager::<TerminalView>::send_selected_conversation_update_for_sharer(
                             &session_sharer_for_conversation,
                             &agent_view_controller,
-                            &ai_context_model_for_conversation,
+                            &ai_context_model,
                             ctx,
                         );
                     }
@@ -561,11 +565,13 @@ fn wire_up_terminal_view_session_sharing(
                     final_exchange_count,
                     ..
                 } => {
-                    if conversation_remote_update_guard.should_broadcast() {
+                    if conversation_remote_update_guard.should_broadcast()
+                        && let Some(ai_context_model) = ai_context_model_for_conversation.upgrade(ctx)
+                    {
                         TerminalManager::<TerminalView>::send_selected_conversation_update_for_sharer(
                             &session_sharer_for_conversation,
                             &agent_view_controller,
-                            &ai_context_model_for_conversation,
+                            &ai_context_model,
                             ctx,
                         );
                     }
@@ -584,7 +590,8 @@ fn wire_up_terminal_view_session_sharing(
         // When agent view is disabled, we fallback to the legacy behavior
         // of listening for pending query state changes to know which conversation is selected.
         let session_sharer_for_conversation = session_sharer.clone();
-        let agent_view_controller_for_conversation = agent_view_controller.clone();
+        // Weak for the same reason as above: the context model transitively owns the controller.
+        let agent_view_controller_for_conversation = agent_view_controller.downgrade();
         let conversation_remote_update_guard = sharer_remote_update_guard.clone();
         ctx.subscribe_to_model(&ai_context_model, move |ai_context_model, event, ctx| {
             if !matches!(event, BlocklistAIContextEvent::PendingQueryStateUpdated) {
@@ -595,9 +602,13 @@ fn wire_up_terminal_view_session_sharing(
                 return;
             }
 
+            let Some(agent_view_controller) = agent_view_controller_for_conversation.upgrade(ctx)
+            else {
+                return;
+            };
             TerminalManager::<TerminalView>::send_selected_conversation_update_for_sharer(
                 &session_sharer_for_conversation,
-                &agent_view_controller_for_conversation,
+                &agent_view_controller,
                 &ai_context_model,
                 ctx,
             );

@@ -25,14 +25,15 @@ use warpui::{
     Action, AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle, id,
 };
 
+use super::agents_mcp::{AgentsMcpWidget, McpClient, copy_snippet};
 use super::ai_shared::{
     render_ai_feature_switch, render_ai_setting_toggle, render_toolbar_layout_editor, styles,
     update_editor_interaction_state,
 };
 use super::settings_page::{
-    AdditionalInfo, CONTENT_FONT_SIZE, LocalOnlyIconState, MatchData, PageTitle, PageType,
-    SettingsPageMeta, SettingsPageViewHandle, SettingsWidget, ToggleState, build_toggle_element,
-    render_body_item_label,
+    AdditionalInfo, CONTENT_FONT_SIZE, Category, LocalOnlyIconState, MatchData, PageTitle,
+    PageType, SettingsPageMeta, SettingsPageViewHandle, SettingsWidget, ToggleState,
+    build_toggle_element, render_body_item_label,
 };
 use super::{SettingsAction, SettingsSection, ToggleSettingActionPair, flags};
 use crate::ai::blocklist::agent_view::agent_input_footer::editor::{
@@ -51,7 +52,10 @@ use crate::view_components::dropdown::DropdownAction;
 use crate::view_components::{Dropdown, SubmittableTextInput, SubmittableTextInputEvent};
 use crate::{TelemetryEvent, send_telemetry_from_ctx};
 
-const PAGE_TITLE: &str = "Agentes de CLI de terceiros";
+const PAGE_TITLE: &str = "Agentes";
+const PAGE_DESCRIPTION: &str = "Conecte o Codex e o Claude Code ao Kikito Terminal. Cada agente enxerga só o \
+                                projeto e o terminal de onde foi aberto, e usa o navegador embutido sem disputar \
+                                abas.";
 
 pub struct CLIAgentsPageView {
     page: PageType<Self>,
@@ -125,7 +129,9 @@ impl CLIAgentsPageView {
     }
 
     fn build_page() -> PageType<Self> {
-        let widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = vec![
+        let mcp_widgets: Vec<Box<dyn SettingsWidget<View = Self>>> =
+            vec![Box::new(AgentsMcpWidget::default())];
+        let terminal_widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = vec![
             Box::new(CLIAgentWidget::default()),
             Box::new(CLIAgentAutoToggleRichInputWidget::default()),
             Box::new(CLIAgentAutoOpenRichInputWidget::default()),
@@ -134,7 +140,13 @@ impl CLIAgentsPageView {
             Box::new(CLIAgentCommandsWidget),
             Box::new(CLIAgentToolbarLayoutWidget),
         ];
-        PageType::new_uncategorized(widgets, Some(PageTitle::new(PAGE_TITLE)))
+        PageType::new_categorized(
+            vec![
+                Category::new("", mcp_widgets),
+                Category::new("Agentes no terminal", terminal_widgets),
+            ],
+            Some(PageTitle::new(PAGE_TITLE).with_description(PAGE_DESCRIPTION)),
+        )
     }
 
     fn create_cli_agent_dropdowns(
@@ -243,6 +255,7 @@ pub enum CLIAgentsPageAction {
         pattern: String,
         agent: Option<CLIAgent>,
     },
+    CopyMcpSnippet(McpClient),
 }
 
 impl TypedActionView for CLIAgentsPageView {
@@ -250,6 +263,7 @@ impl TypedActionView for CLIAgentsPageView {
 
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         match action {
+            CLIAgentsPageAction::CopyMcpSnippet(client) => copy_snippet(*client, ctx),
             CLIAgentsPageAction::ToggleCLIAgentToolbar => {
                 match AISettings::handle(ctx).update(ctx, |settings, ctx| {
                     settings
@@ -321,8 +335,11 @@ impl SettingsPageMeta for CLIAgentsPageView {
         SettingsSection::ThirdPartyCLIAgents
     }
 
+    /// The toolbar for third-party CLI agents works without Warp's own agent, so the local build
+    /// keeps the page even with `AgentMode` off.
     fn should_render(&self, _ctx: &AppContext) -> bool {
         FeatureFlag::AgentMode.is_enabled()
+            || warp_core::channel::ChannelState::channel() == warp_core::channel::Channel::Oss
     }
 
     fn update_filter(&mut self, query: &str, ctx: &mut ViewContext<Self>) -> MatchData {

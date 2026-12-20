@@ -1,11 +1,13 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use ::settings::ToggleableSetting;
 use warp_core::execution_mode::AppExecutionMode;
 use warp_errors::report_error;
 use warp_graphql::mutations::create_anonymous_user::AnonymousUserType;
+use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::windowing::WindowManager;
-use warpui::{AppContext, SingletonEntity, TypedActionView};
+use warpui::{AppContext, Entity, ModelContext, SingletonEntity, TypedActionView};
 
 use crate::ai::agent::AIAgentExchangeId;
 use crate::ai::agent::conversation::AIConversationId;
@@ -82,7 +84,10 @@ pub fn init_global_actions(app: &mut AppContext) {
     app.add_global_action("workspace:toggle_mouse_reporting", toggle_mouse_reporting);
     app.add_global_action("workspace:toggle_scroll_reporting", toggle_scroll_reporting);
     app.add_global_action("workspace:toggle_focus_reporting", toggle_focus_reporting);
+    app.add_singleton_model(|_| AppStateSaveScheduler::default());
     app.add_global_action("workspace:save_app", save_app);
+    app.add_global_action("workspace:save_app_now", save_app_now);
+    app.add_global_action("workspace:flush_pending_save_app", flush_pending_save_app);
     app.add_global_action("workspace:fork_ai_conversation", fork_ai_conversation);
     app.add_global_action(
         "workspace:summarize_ai_conversation",
@@ -129,7 +134,65 @@ fn toggle_focus_reporting(_: &(), ctx: &mut AppContext) {
     });
 }
 
+/// Window drags and tab switches request a save for every event, and each snapshot walks every
+/// terminal model on the UI thread, so requests within this window collapse into one snapshot.
+const SAVE_APP_DEBOUNCE: Duration = Duration::from_millis(500);
+
+#[derive(Default)]
+pub struct AppStateSaveScheduler {
+    pending: Option<SpawnedFutureHandle>,
+}
+
+impl Entity for AppStateSaveScheduler {
+    type Event = ();
+}
+
+impl SingletonEntity for AppStateSaveScheduler {}
+
+impl AppStateSaveScheduler {
+    fn schedule(&mut self, ctx: &mut ModelContext<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.pending = Some(ctx.spawn(
+            async {
+                Timer::after(SAVE_APP_DEBOUNCE).await;
+            },
+            |me, _, ctx| {
+                me.pending = None;
+                write_app_snapshot(ctx);
+            },
+        ));
+    }
+
+    /// Returns whether a scheduled save was cancelled.
+    fn cancel_pending(&mut self) -> bool {
+        self.pending
+            .take()
+            .inspect(SpawnedFutureHandle::abort)
+            .is_some()
+    }
+}
+
 fn save_app(_: &(), ctx: &mut AppContext) {
+    AppStateSaveScheduler::handle(ctx).update(ctx, |scheduler, ctx| scheduler.schedule(ctx));
+}
+
+/// Saves a scheduled snapshot right away, e.g. before the writer shuts down.
+fn flush_pending_save_app(_: &(), ctx: &mut AppContext) {
+    if AppStateSaveScheduler::handle(ctx).update(ctx, |scheduler, _| scheduler.cancel_pending()) {
+        write_app_snapshot(ctx);
+    }
+}
+
+fn save_app_now(_: &(), ctx: &mut AppContext) {
+    AppStateSaveScheduler::handle(ctx).update(ctx, |scheduler, _| {
+        scheduler.cancel_pending();
+    });
+    write_app_snapshot(ctx);
+}
+
+fn write_app_snapshot(ctx: &mut AppContext) {
     if !AppExecutionMode::as_ref(ctx).can_save_session() {
         return;
     }

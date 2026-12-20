@@ -133,6 +133,18 @@ pub struct PageQueryParams {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct BrowserOpenParams {
+    /// URL or search text for a new tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// UUID of the Kikito terminal session (`WARP_TERMINAL_SESSION_UUID`) whose tab group gets
+    /// the tab, so an agent's tabs stay apart from the user's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_session: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QueryParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,

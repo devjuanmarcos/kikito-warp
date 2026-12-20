@@ -71,7 +71,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::{Arc, Mutex};
 
 use ::local_control::auth::CredentialGrant;
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 use ::local_control::auth::{CredentialRequest, ScopedCredential};
 use ::local_control::{
     ActionKind, AuthToken, ControlEndpoint, ControlError, ControlResponse, ErrorCode,
@@ -86,17 +86,23 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 pub use bridge::LocalControlBridge;
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 use chrono::Duration;
 use permissions::ensure_feature_enabled;
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 use permissions::{ensure_action_allowed, ensure_protocol_version};
+#[cfg(windows)]
+use tokio::io::AsyncBufReadExt as _;
 #[cfg(unix)]
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncReadExt as _;
+#[cfg(any(unix, windows))]
+use tokio::io::AsyncWriteExt as _;
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use warp_core::channel::ChannelState;
 use warpui::{Entity, ModelContext, ModelSpawner, SingletonEntity};
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 const MAX_ACTIVE_CREDENTIALS: usize = 128;
 
 /// App-owned authority shared by one instance's broker and HTTP listener.
@@ -243,6 +249,14 @@ impl LocalControlServer {
             drop(runtime_guard);
             listener
         };
+        #[cfg(windows)]
+        let (broker_pipe_name, broker_pipe) = {
+            let runtime_guard = runtime.enter();
+            let pipe_name = registered_instance.record().broker_pipe_name()?;
+            let pipe = create_credential_broker_pipe(&pipe_name, true)?;
+            drop(runtime_guard);
+            (pipe_name, pipe)
+        };
         let state = ControlServerState {
             bridge_spawner,
             instance_id,
@@ -259,6 +273,12 @@ impl LocalControlServer {
         });
         #[cfg(unix)]
         runtime.spawn(run_credential_broker(broker_listener, state));
+        #[cfg(windows)]
+        runtime.spawn(run_credential_broker_pipe(
+            broker_pipe_name,
+            broker_pipe,
+            state,
+        ));
         let endpoint_url = control_endpoint.url();
         self._runtime = Some(runtime);
         self.control_endpoint = Some(control_endpoint);
@@ -430,7 +450,99 @@ fn ensure_peer_uid(stream: &tokio::net::UnixStream, expected_uid: u32) -> Result
     Ok(())
 }
 
-#[cfg(unix)]
+/// Creates one instance of the broker pipe. The first instance claims the name so another process
+/// cannot pre-create it and impersonate the broker.
+#[cfg(windows)]
+fn create_credential_broker_pipe(
+    pipe_name: &str,
+    first_instance: bool,
+) -> Result<NamedPipeServer, ControlError> {
+    ServerOptions::new()
+        .first_pipe_instance(first_instance)
+        .reject_remote_clients(true)
+        .create(pipe_name)
+        .map_err(|err| {
+            ControlError::with_details(
+                ErrorCode::Internal,
+                "failed to create local-control credential broker pipe",
+                err.to_string(),
+            )
+        })
+}
+
+/// Serves credential requests over the broker pipe, keeping one idle instance ready for the next
+/// client while a connected one is handled.
+#[cfg(windows)]
+async fn run_credential_broker_pipe(
+    pipe_name: String,
+    mut server: NamedPipeServer,
+    state: ControlServerState,
+) {
+    loop {
+        if let Err(err) = server.connect().await {
+            log::warn!("local-control credential broker pipe stopped: {err:#}");
+            return;
+        }
+        let connected = server;
+        server = match create_credential_broker_pipe(&pipe_name, false) {
+            Ok(server) => server,
+            Err(err) => {
+                log::warn!("local-control credential broker pipe stopped: {err:#}");
+                return;
+            }
+        };
+        let state = state.clone();
+        tokio::spawn(async move {
+            if let Err(err) = handle_credential_broker_pipe(connected, state).await {
+                log::warn!("local-control credential broker connection failed: {err:#}");
+            }
+        });
+    }
+}
+
+/// Answers one newline-delimited credential request.
+///
+/// The pipe's default DACL only lets its owner, SYSTEM and administrators write to it, so a
+/// request can only come from the user running Warp (or an administrator).
+#[cfg(windows)]
+async fn handle_credential_broker_pipe(
+    pipe: NamedPipeServer,
+    state: ControlServerState,
+) -> Result<(), ControlError> {
+    let mut reader = tokio::io::BufReader::new(pipe);
+    let mut line = String::new();
+    let response = match reader.read_line(&mut line).await {
+        Ok(_) => match serde_json::from_str::<CredentialRequest>(&line) {
+            Ok(request) => issue_credential(&state, request)
+                .await
+                .and_then(|credential| serialize_credential_broker_response(&credential)),
+            Err(err) => Err(ControlError::with_details(
+                ErrorCode::InvalidRequest,
+                "failed to decode local-control credential request",
+                err.to_string(),
+            )),
+        },
+        Err(err) => Err(ControlError::with_details(
+            ErrorCode::InvalidRequest,
+            "failed to read local-control credential request",
+            err.to_string(),
+        )),
+    };
+    let bytes = match response {
+        Ok(bytes) => bytes,
+        Err(error) => serialize_credential_broker_response(&ErrorResponseEnvelope::new(error))?,
+    };
+    let mut pipe = reader.into_inner();
+    pipe.write_all(&bytes).await.map_err(|err| {
+        ControlError::with_details(
+            ErrorCode::TransportUnavailable,
+            "failed to write local-control credential response",
+            err.to_string(),
+        )
+    })
+}
+
+#[cfg(any(unix, windows))]
 fn serialize_credential_broker_response(
     response: &impl serde::Serialize,
 ) -> Result<Vec<u8>, ControlError> {
@@ -447,7 +559,7 @@ fn serialize_credential_broker_response(
 ///
 /// The bearer secret and its grant are retained only in the running instance's
 /// process-local map; neither is written back into the discovery registry.
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 async fn issue_credential(
     state: &ControlServerState,
     request: CredentialRequest,
@@ -596,7 +708,7 @@ async fn handle_control_request(
     (status, Json(response)).into_response()
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 fn insert_credential(
     credentials: &mut HashMap<String, CredentialGrant>,
     secret: String,
@@ -640,7 +752,7 @@ fn lookup_credential(
     Ok(grant)
 }
 fn local_control_publication_supported() -> bool {
-    cfg!(not(target_os = "windows"))
+    cfg!(any(unix, windows))
 }
 
 /// Performs browser-origin hardening for local-control endpoints.

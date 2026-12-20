@@ -100,7 +100,9 @@ fn abort_config_parse_cancels_and_removes_inflight_task() {
             },
         )]),
         next_parse_generation: 1,
-        home_provider_watchers: HashMap::new(),
+        home_config_watcher: None,
+        watched_home_subdirs: HashSet::new(),
+        third_party_home_configs_enabled: true,
         project_repo_watchers: HashSet::new(),
         pending_scans: HashMap::new(),
     };
@@ -484,7 +486,9 @@ fn startup_scan_parses_existing_subdir_config_before_completion() {
 
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        let watcher = app.add_singleton_model(FileMCPWatcher::new);
+        let watcher = app.add_singleton_model(|ctx| {
+            FileMCPWatcher::new_with_third_party_home_configs(true, ctx)
+        });
         let collector = app.add_model(|_| WatcherEventCollector);
         let (tx, rx) = futures::channel::oneshot::channel();
         let mut tx = Some(tx);
@@ -512,6 +516,71 @@ fn startup_scan_parses_existing_subdir_config_before_completion() {
             rx.await.expect("startup scan should complete"),
             "the Codex config must be parsed before startup scan completion"
         );
+    });
+
+    match previous_home {
+        // TODO: Audit that the environment access only happens in single-threaded code.
+        Some(home) => unsafe { std::env::set_var("HOME", home) },
+        // TODO: Audit that the environment access only happens in single-threaded code.
+        None => unsafe { std::env::remove_var("HOME") },
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn startup_scan_reads_but_does_not_watch_third_party_home_configs_when_disabled() {
+    let home = tempfile::tempdir().expect("temporary home should be created");
+    let codex_dir = home.path().join(".codex");
+    std::fs::create_dir_all(&codex_dir).expect("Codex directory should be created");
+    std::fs::write(
+        codex_dir.join("config.toml"),
+        "[mcp_servers.test]
+command = \"test-command\"
+",
+    )
+    .expect("Codex config should be written");
+
+    let previous_home = std::env::var_os("HOME");
+    // TODO: Audit that the environment access only happens in single-threaded code.
+    unsafe { std::env::set_var("HOME", home.path()) };
+
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let watcher = app.add_singleton_model(|ctx| {
+            FileMCPWatcher::new_with_third_party_home_configs(false, ctx)
+        });
+        let collector = app.add_model(|_| WatcherEventCollector);
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let mut tx = Some(tx);
+        let mut saw_third_party = false;
+        collector.update(&mut app, |_, ctx| {
+            ctx.subscribe_to_model(&watcher, move |_, _, event, _| match event {
+                FileMCPWatcherEvent::ConfigParsed { provider, .. }
+                | FileMCPWatcherEvent::ConfigRemoved { provider, .. }
+                    if *provider != MCPProvider::Warp =>
+                {
+                    saw_third_party = true;
+                }
+                FileMCPWatcherEvent::ScanComplete(PendingScan::InitialGlobal) => {
+                    if let Some(sender) = tx.take() {
+                        let _ = sender.send(saw_third_party);
+                    }
+                }
+                FileMCPWatcherEvent::ConfigParsed { .. }
+                | FileMCPWatcherEvent::ConfigRemoved { .. }
+                | FileMCPWatcherEvent::ConfigError { .. }
+                | FileMCPWatcherEvent::ScanComplete(PendingScan::CloudEnvRepo(_)) => {}
+            });
+        });
+
+        assert!(
+            rx.await.expect("startup scan should complete"),
+            "third-party home configs should still be read once so the MCP page can list them"
+        );
+        watcher.read(&app, |watcher, _| {
+            assert!(watcher.watched_home_subdirs.is_empty());
+            assert!(watcher.home_config_watcher.is_none());
+        });
     });
 
     match previous_home {

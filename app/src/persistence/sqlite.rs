@@ -34,8 +34,8 @@ use diesel::{
     OptionalExtension, QueryDsl, RunQueryDsl, SelectableHelper,
 };
 use diesel_migrations::MigrationHarness;
-use itertools::Itertools;
 use instant::Instant;
+use itertools::Itertools;
 use libsqlite3_sys as sqlite3;
 use lsp::supported_servers::LSPServerType;
 use num_traits::FromPrimitive;
@@ -43,8 +43,8 @@ use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use persistence::model::AMBIENT_AGENT_PANE_KIND;
 use smallvec::SmallVec;
-use uuid::Uuid;
 use url::Url;
+use uuid::Uuid;
 use warp_core::features::FeatureFlag;
 use warp_errors::{report_error, report_if_error};
 use warpui::platform::FullscreenState;
@@ -231,10 +231,13 @@ fn establish_connection(database_url: &str, read_only: bool) -> Result<SqliteCon
     // The auto-checkpoint interval is lowered from the default of 1000 because all writes
     // already run in a background thread and can afford to checkpoint slightly more often.
     // At the default value, the WAL can grow larger than a typical database (for our usage).
+    // In WAL mode, NORMAL only risks losing the latest commits on power loss (never corruption)
+    // and avoids an fsync per transaction, which otherwise delays UI-acknowledged writes.
     conn.batch_execute(
         r#"
         PRAGMA journal_mode=WAL;
         PRAGMA wal_autocheckpoint=500;
+        PRAGMA synchronous=NORMAL;
     "#,
     )
     .context("Failed to enable WAL")?;
@@ -556,7 +559,11 @@ fn reconstruct_database(path: &Path) -> Result<SqliteConnection> {
 
 fn start_writer(conn: SqliteConnection, database_path: PathBuf) -> Result<WriterHandles> {
     let (tx, rx) = std::sync::mpsc::sync_channel(CHANNEL_SIZE);
-    let snapshot_pending = Arc::new(Mutex::new(SnapshotState { pending: None, accepting: true, generation: 0 }));
+    let snapshot_pending = Arc::new(Mutex::new(SnapshotState {
+        pending: None,
+        accepting: true,
+        generation: 0,
+    }));
     let snapshot_sender = SnapshotSender::new(tx.clone(), snapshot_pending.clone());
     let mut current_conn = conn;
     let handle = thread::Builder::new()
@@ -565,6 +572,7 @@ fn start_writer(conn: SqliteConnection, database_path: PathBuf) -> Result<Writer
             let mut paused = false;
             let mut active_generation = 0;
             let mut pending_snapshot = None;
+            let mut last_saved_snapshot: Option<AppState> = None;
             let mut retry_at: Option<Instant> = None;
             loop {
                 let received = if let Some(deadline) = retry_at {
@@ -577,13 +585,19 @@ fn start_writer(conn: SqliteConnection, database_path: PathBuf) -> Result<Writer
                     match event {
                         Ok(event) => Ok(event),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            let mut state = snapshot_pending.lock().unwrap_or_else(|error| error.into_inner());
-                            let latest = (state.generation == active_generation).then(|| state.pending.take()).flatten();
+                            let mut state = snapshot_pending
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner());
+                            let latest = (state.generation == active_generation)
+                                .then(|| state.pending.take())
+                                .flatten();
                             drop(state);
                             let snapshot = latest.or_else(|| pending_snapshot.take());
                             drop(pending_snapshot.take());
                             retry_at = None;
-                            Ok(ModelEvent::Snapshot(snapshot.expect("pending snapshot must exist")))
+                            Ok(ModelEvent::Snapshot(
+                                snapshot.expect("pending snapshot must exist"),
+                            ))
                         }
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(()),
                     }
@@ -605,12 +619,16 @@ fn start_writer(conn: SqliteConnection, database_path: PathBuf) -> Result<Writer
                     }
                 };
 
-                let events = events.into_iter().chain(std::iter::once(ModelEvent::SnapshotWake));
+                let events = events
+                    .into_iter()
+                    .chain(std::iter::once(ModelEvent::SnapshotWake));
                 for event in events {
                     let event = match event {
                         ModelEvent::SnapshotWake if paused => continue,
                         ModelEvent::SnapshotWake => {
-                            let mut state = snapshot_pending.lock().unwrap_or_else(|error| error.into_inner());
+                            let mut state = snapshot_pending
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner());
                             if state.generation != active_generation {
                                 continue;
                             }
@@ -625,12 +643,16 @@ fn start_writer(conn: SqliteConnection, database_path: PathBuf) -> Result<Writer
                         #[cfg(test)]
                         ModelEvent::SnapshotTestBarrier { entered, release } => {
                             let _ = entered.send(());
-                            let _ = release.into_inner().unwrap_or_else(|error| error.into_inner()).recv();
+                            let _ = release
+                                .into_inner()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .recv();
                         }
                         ModelEvent::ReconstructAndResume { generation } => {
                             match reconstruct_database(&database_path) {
                                 Ok(conn) => {
                                     current_conn = conn;
+                                    last_saved_snapshot = None;
                                     paused = false;
                                     active_generation = generation;
                                     log::info!("SQLite Writer is resumed");
@@ -643,6 +665,7 @@ fn start_writer(conn: SqliteConnection, database_path: PathBuf) -> Result<Writer
                         ModelEvent::PauseAndRemoveDatabase => {
                             paused = true;
                             pending_snapshot = None;
+                            last_saved_snapshot = None;
                             retry_at = None;
                             log::info!("SQLite Writer is paused");
 
@@ -657,32 +680,48 @@ fn start_writer(conn: SqliteConnection, database_path: PathBuf) -> Result<Writer
                         }
                         ModelEvent::Terminate => {
                             if !paused {
-                                let mut state = snapshot_pending.lock().unwrap_or_else(|error| error.into_inner());
+                                let mut state = snapshot_pending
+                                    .lock()
+                                    .unwrap_or_else(|error| error.into_inner());
                                 if state.generation == active_generation
                                     && let Some(snapshot) = state.pending.take()
                                 {
                                     pending_snapshot = Some(snapshot);
                                 }
                             }
-                            if let Some(snapshot) = pending_snapshot.take() {
+                            if let Some(snapshot) = pending_snapshot
+                                .take()
+                                .filter(|snapshot| last_saved_snapshot.as_ref() != Some(snapshot))
+                            {
                                 let result = reconnect_writer(&mut current_conn, &database_path)
                                     .and_then(|()| save_app_state(&mut current_conn, &snapshot));
                                 if let Err(err) = result {
-                                    report_db_error("saving pending app state", err, &database_path);
+                                    report_db_error(
+                                        "saving pending app state",
+                                        err,
+                                        &database_path,
+                                    );
                                 }
                             }
                             log::info!("Shutting down SQLite writer thread");
                             return;
                         }
                         ModelEvent::Snapshot(snapshot) if !paused => {
-                            if let Err(err) = save_app_state(&mut current_conn, &snapshot) {
+                            if last_saved_snapshot.as_ref() == Some(&snapshot) {
+                                pending_snapshot = None;
+                                retry_at = None;
+                            } else if let Err(err) = save_app_state(&mut current_conn, &snapshot) {
+                                last_saved_snapshot = None;
                                 pending_snapshot = Some(snapshot);
                                 retry_at = Some(Instant::now() + Duration::from_secs(5));
                                 report_db_error("Model", err, &database_path);
-                                if let Err(err) = reconnect_writer(&mut current_conn, &database_path) {
+                                if let Err(err) =
+                                    reconnect_writer(&mut current_conn, &database_path)
+                                {
                                     report_db_error("reconnecting writer", err, &database_path);
                                 }
                             } else {
+                                last_saved_snapshot = Some(snapshot);
                                 pending_snapshot = None;
                                 retry_at = None;
                             }
@@ -694,7 +733,9 @@ fn start_writer(conn: SqliteConnection, database_path: PathBuf) -> Result<Writer
                             }
                             if let Err(err) = handle_model_event(event, &mut current_conn) {
                                 report_db_error("Model", err, &database_path);
-                                if let Err(err) = reconnect_writer(&mut current_conn, &database_path) {
+                                if let Err(err) =
+                                    reconnect_writer(&mut current_conn, &database_path)
+                                {
                                     report_db_error("reconnecting writer", err, &database_path);
                                 }
                             }
@@ -703,7 +744,11 @@ fn start_writer(conn: SqliteConnection, database_path: PathBuf) -> Result<Writer
                 }
             }
         })?;
-    Ok(WriterHandles { handle, sender: tx, snapshot_sender })
+    Ok(WriterHandles {
+        handle,
+        sender: tx,
+        snapshot_sender,
+    })
 }
 
 fn reconnect_writer(conn: &mut SqliteConnection, database_path: &Path) -> Result<()> {
@@ -715,6 +760,28 @@ fn reconnect_writer(conn: &mut SqliteConnection, database_path: &Path) -> Result
     Ok(())
 }
 
+#[cfg(feature = "project-browser")]
+fn save_project_browser_snapshot(
+    connection: &mut SqliteConnection,
+    snapshot: project_browser::BrowserSnapshot,
+) -> Result<()> {
+    connection.transaction(|connection| {
+        let project_ids = schema::local_workspace_projects::table
+            .select(schema::local_workspace_projects::id)
+            .load::<i32>(connection)?
+            .into_iter()
+            .map(|id| {
+                u64::try_from(id)
+                    .ok()
+                    .and_then(project_browser::ProjectId::new)
+                    .context("invalid workspace project identity")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        persistence::project_browser::save_for_projects(connection, snapshot, project_ids)?;
+        Ok(())
+    })
+}
+
 /// Handles a single [`ModelEvent`] by dispatching to an event-specific function.
 /// Events which affect the SQLite writer event loop _must_ instead be handled by the event loop itself:
 /// * [`ModelEvent::PauseAndRemoveDatabase`]
@@ -722,6 +789,14 @@ fn reconnect_writer(conn: &mut SqliteConnection, database_path: &Path) -> Result
 /// * [`ModelEvent::Terminate`]
 fn handle_model_event(event: ModelEvent, connection: &mut SqliteConnection) -> anyhow::Result<()> {
     match event {
+        #[cfg(feature = "project-browser")]
+        ModelEvent::SaveProjectBrowser { snapshot, response } => {
+            let result = save_project_browser_snapshot(connection, snapshot)
+                .map_err(|error| error.to_string());
+            let failure = result.as_ref().err().map(|error| anyhow!("{error}"));
+            let _ = response.send(result);
+            failure.map_or(Ok(()), Err)
+        }
         #[cfg(test)]
         ModelEvent::SnapshotTestBarrier { .. } => {
             panic!("Unhandled control-flow event {event:?}");
@@ -997,7 +1072,10 @@ fn report_db_error(err_kind: &str, err: anyhow::Error, database_path: &Path) {
 /// Filter a collection of model events to remove skippable events:
 /// * [`ModelEvent::Snapshot`] includes the entire app state, so we only need the latest one.
 fn deduplicate_events(mut events: SmallVec<[ModelEvent; 8]>) -> SmallVec<[ModelEvent; 8]> {
-    if let Some(last_snapshot) = events.iter().rposition(|event| matches!(event, ModelEvent::Snapshot(_))) {
+    if let Some(last_snapshot) = events
+        .iter()
+        .rposition(|event| matches!(event, ModelEvent::Snapshot(_)))
+    {
         let mut index = 0;
         events.retain(|event| {
             let keep = index >= last_snapshot || !matches!(event, ModelEvent::Snapshot(_));
@@ -1335,7 +1413,11 @@ fn save_pane_state(
         }
         LeafContents::GetStarted => GET_STARTED_PANE_KIND,
         LeafContents::AIDocument(_) => AI_DOCUMENT_PANE_KIND,
-        LeafContents::EnvironmentManagement(_) | LeafContents::NetworkLog => {
+        LeafContents::EnvironmentManagement(_)
+        | LeafContents::NetworkLog
+        | LeafContents::GitDiff
+        | LeafContents::Browser
+        | LeafContents::ApiClient => {
             // These pane types are filtered out before this function is
             // called; see `LeafContents::is_persisted` and the skip in
             // `save_app_state`. Reaching this arm would mean a `pane_nodes`
@@ -1563,7 +1645,10 @@ fn save_pane_state(
                 .values(ambient_agent_pane)
                 .execute(conn)?;
         }
-        LeafContents::NetworkLog => {
+        LeafContents::NetworkLog
+        | LeafContents::GitDiff
+        | LeafContents::Browser
+        | LeafContents::ApiClient => {
             // Unreachable: filtered by `is_persisted` in `save_app_state`.
         }
     }
@@ -2603,7 +2688,9 @@ fn box_persisted_generic_string_object(
 #[cfg(feature = "integration_tests")]
 pub fn read_integration_test_app_state() -> Result<Option<AppState>> {
     let path = database_file_path_for_current_scope();
-    let path = path.to_str().ok_or_else(|| anyhow!("integration database path is not UTF-8"))?;
+    let path = path
+        .to_str()
+        .ok_or_else(|| anyhow!("integration database path is not UTF-8"))?;
     let mut conn = establish_ro_connection(path)?;
     Ok(read_sqlite_data(&mut conn, None, PersistedDataScope::Full)?.app_state)
 }
@@ -2624,6 +2711,8 @@ fn read_sqlite_data(
 ) -> Result<PersistedData, Error> {
     if matches!(data_scope, PersistedDataScope::CodebaseIndicesOnly) {
         return Ok(PersistedData {
+            #[cfg(feature = "project-browser")]
+            project_browser: None,
             app_state: None,
             cloud_objects: Default::default(),
             workspaces: Default::default(),
@@ -3069,6 +3158,12 @@ fn read_sqlite_data(
     let mcp_servers_to_restore = get_mcp_servers_to_restore(conn)?;
 
     Ok(PersistedData {
+        #[cfg(feature = "project-browser")]
+        project_browser: data_scope.session_restoration().then(|| {
+            persistence::project_browser::load(conn)
+                .map(|model| model.snapshot())
+                .map_err(|error| error.to_string())
+        }),
         app_state,
         cloud_objects,
         workspaces,

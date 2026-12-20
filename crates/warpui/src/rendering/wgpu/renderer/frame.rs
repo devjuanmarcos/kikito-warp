@@ -1,3 +1,4 @@
+use pathfinder_color::ColorU;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use wgpu::{CommandEncoder, RenderPass, SurfaceTexture};
@@ -5,7 +6,7 @@ use wgpu::{CommandEncoder, RenderPass, SurfaceTexture};
 use crate::Scene;
 use crate::rendering::wgpu::Resources;
 use crate::rendering::wgpu::renderer::{WGPUContext, glyph, image, rect};
-use crate::scene::Layer;
+use crate::scene::{Layer, Rect};
 
 #[derive(Default)]
 struct PerFrameState {
@@ -22,6 +23,7 @@ pub(super) struct Frame<'a> {
     rect_pipeline: &'a rect::Pipeline,
     glyph_pipeline: &'a mut glyph::Pipeline,
     image_pipeline: &'a mut image::Pipeline,
+    native_surface_pipeline: Option<&'a rect::Pipeline>,
 }
 
 impl<'a> Frame<'a> {
@@ -31,6 +33,7 @@ impl<'a> Frame<'a> {
         rect_pipeline: &'a rect::Pipeline,
         glyph_pipeline: &'a mut glyph::Pipeline,
         image_pipeline: &'a mut image::Pipeline,
+        native_surface_pipeline: Option<&'a rect::Pipeline>,
     ) -> Self {
         glyph_pipeline.update_config(&scene.rendering_config().glyphs);
 
@@ -38,6 +41,15 @@ impl<'a> Frame<'a> {
         let mut per_frame_state = PerFrameState::default();
 
         for layer in scene.layers() {
+            let native_surface_state = layer.native_surface_bounds.and_then(|bounds| {
+                let mut clear_layer = Layer::default();
+                clear_layer.rects.push(Rect {
+                    bounds,
+                    background: ColorU::transparent_black().into(),
+                    ..Default::default()
+                });
+                rect_pipeline.initialize_for_layer(&clear_layer, scene, &mut per_frame_state.rect)
+            });
             let rect_layer_state =
                 rect_pipeline.initialize_for_layer(layer, scene, &mut per_frame_state.rect);
             let glyph_layer_state =
@@ -49,6 +61,7 @@ impl<'a> Frame<'a> {
                 rect_layer_state,
                 glyph_layer_state,
                 image_layer_state,
+                native_surface_state,
             });
         }
 
@@ -75,6 +88,7 @@ impl<'a> Frame<'a> {
             rect_pipeline,
             glyph_pipeline,
             image_pipeline,
+            native_surface_pipeline,
         }
     }
 
@@ -116,19 +130,26 @@ impl<'a> Frame<'a> {
         let device_bounds = RectF::new(Vector2F::zero(), surface_size);
 
         for layer_state in &self.layer_state {
-            if let Some(bounds) = layer_state.layer.clip_bounds {
-                // Make sure the scissor rect doesn't extend beyond the boundaries
-                // of the window.
-                let bounds = (bounds * self.scene.scale_factor()).intersection(device_bounds);
-                let Some(intersection) = bounds else {
-                    // The layer's clip bounds don't intersect the window bounds
-                    // at all; we can skip drawing anything in this layer.
-                    continue;
-                };
-
-                Self::set_scissor_rect(&mut render_pass, intersection);
-            } else {
-                Self::set_scissor_rect(&mut render_pass, device_bounds);
+            let bounds = layer_state
+                .layer
+                .clip_bounds
+                .map_or(Some(device_bounds), |bounds| {
+                    (bounds * self.scene.scale_factor()).intersection(device_bounds)
+                });
+            let Some(bounds) = bounds else { continue };
+            if let Some(state) = &layer_state.native_surface_state {
+                let native_bounds =
+                    layer_state.layer.native_surface_bounds.unwrap() * self.scene.scale_factor();
+                if let Some(clear_bounds) = native_bounds.intersection(bounds)
+                    && Self::set_scissor_rect(&mut render_pass, clear_bounds)
+                {
+                    self.native_surface_pipeline
+                        .expect("native surface pipeline initialized")
+                        .draw(&mut render_pass, state, &self.per_frame_state.rect);
+                }
+            }
+            if !Self::set_scissor_rect(&mut render_pass, bounds) {
+                continue;
             }
 
             if let Some(rect_layer_state) = &layer_state.rect_layer_state {
@@ -157,23 +178,29 @@ impl<'a> Frame<'a> {
         }
     }
 
-    fn set_scissor_rect(render_pass: &mut RenderPass<'_>, scissor_rect_bounds: RectF) {
-        // Round the corners independently and derive width/height from those. Rounding origin and
-        // size independently can produce a rect that extends beyond the surface when the origin
-        // rounds up and the size also rounds up.
-        let origin_x = scissor_rect_bounds.origin_x().round() as u32;
-        let origin_y = scissor_rect_bounds.origin_y().round() as u32;
-        let max_x = scissor_rect_bounds.max_x().round() as u32;
-        let max_y = scissor_rect_bounds.max_y().round() as u32;
-        let width = max_x.saturating_sub(origin_x);
-        let height = max_y.saturating_sub(origin_y);
-
-        // wgpu runtime assertions will fail if a scissor rect is set with a 0 width or height. See
-        // https://github.com/gfx-rs/wgpu/issues/1750
-        if height != 0 && width != 0 {
-            render_pass.set_scissor_rect(origin_x, origin_y, width, height);
-        }
+    fn set_scissor_rect(render_pass: &mut RenderPass<'_>, scissor_rect_bounds: RectF) -> bool {
+        let Some((origin_x, origin_y, width, height)) = scissor_rect(scissor_rect_bounds) else {
+            return false;
+        };
+        render_pass.set_scissor_rect(origin_x, origin_y, width, height);
+        true
     }
+}
+
+fn scissor_rect(scissor_rect_bounds: RectF) -> Option<(u32, u32, u32, u32)> {
+    // Round the corners independently and derive width/height from those. Rounding origin and
+    // size independently can produce a rect that extends beyond the surface when the origin
+    // rounds up and the size also rounds up.
+    let origin_x = scissor_rect_bounds.origin_x().round() as u32;
+    let origin_y = scissor_rect_bounds.origin_y().round() as u32;
+    let max_x = scissor_rect_bounds.max_x().round() as u32;
+    let max_y = scissor_rect_bounds.max_y().round() as u32;
+    let width = max_x.saturating_sub(origin_x);
+    let height = max_y.saturating_sub(origin_y);
+
+    // wgpu runtime assertions will fail if a scissor rect is set with a 0 width or height. See
+    // https://github.com/gfx-rs/wgpu/issues/1750
+    (height != 0 && width != 0).then_some((origin_x, origin_y, width, height))
 }
 
 impl Drop for Frame<'_> {
@@ -190,4 +217,9 @@ struct LayerState<'a> {
     rect_layer_state: Option<rect::LayerState>,
     glyph_layer_state: Option<glyph::LayerState>,
     image_layer_state: Option<image::LayerState>,
+    native_surface_state: Option<rect::LayerState>,
 }
+
+#[cfg(test)]
+#[path = "frame_tests.rs"]
+mod tests;

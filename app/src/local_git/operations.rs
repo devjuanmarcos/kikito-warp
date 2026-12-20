@@ -60,6 +60,7 @@ pub(super) enum GitOperation {
     MergeBase { left: String, right: String },
     Stage { path: PathBuf },
     StageAll,
+    StagePaths { paths: Vec<PathBuf> },
     Unstage { path: PathBuf },
     DiscardWorktree { path: PathBuf, untracked: bool },
     Commit { message: String, amend: bool },
@@ -99,12 +100,15 @@ pub(super) enum GitOperation {
     CherryPick { commit: String },
     RevertCommit { commit: String },
     CommitFiles { commit: String },
+    CommitMessage { commit: String },
+    CommitNumstat { commit: String },
     CommitParents { commit: String },
     ReadTreeEntry { revision: String, path: PathBuf },
     ReadIndexEntry { path: PathBuf },
     ReadBlob { object: String },
     DiffRenames { before: String, after: String },
     ReadFileMode,
+    ReadSymlinks,
     ReadDiffAttribute { path: PathBuf },
     ResolveConflict { path: PathBuf, theirs: bool },
     Init,
@@ -125,12 +129,15 @@ impl GitOperation {
             | Self::RemoteUrl { .. }
             | Self::StashList
             | Self::CommitFiles { .. }
+            | Self::CommitMessage { .. }
+            | Self::CommitNumstat { .. }
             | Self::CommitParents { .. }
             | Self::ReadTreeEntry { .. }
             | Self::ReadIndexEntry { .. }
             | Self::ReadBlob { .. }
             | Self::DiffRenames { .. }
             | Self::ReadFileMode
+            | Self::ReadSymlinks
             | Self::ReadDiffAttribute { .. } => OperationKind::LocalRead,
             Self::Diff { .. } => OperationKind::LocalRead,
             Self::Stage { .. }
@@ -138,6 +145,7 @@ impl GitOperation {
             | Self::CreateBranchFromRef { .. }
             | Self::RenameBranch { .. }
             | Self::StageAll
+            | Self::StagePaths { .. }
             | Self::Unstage { .. }
             | Self::DiscardWorktree { .. }
             | Self::Commit { .. }
@@ -178,13 +186,77 @@ impl GitOperation {
 
     pub(super) fn arguments(&self) -> Vec<String> {
         match self {
-            Self::CommitParents { commit } => vec!["rev-list".into(), "--parents".into(), "--max-count=1".into(), commit.clone(), "--".into()],
-            Self::ReadTreeEntry { revision, path } => vec!["ls-tree".into(), "-z".into(), revision.clone(), "--".into(), literal_pathspec(path)],
-            Self::ReadIndexEntry { path } => vec!["ls-files".into(), "--stage".into(), "-z".into(), "--".into(), literal_pathspec(path)],
+            Self::CommitMessage { commit } => vec![
+                "show".into(),
+                "--no-patch".into(),
+                "--format=%B".into(),
+                commit.clone(),
+                "--".into(),
+            ],
+            Self::CommitNumstat { commit } => vec![
+                "show".into(),
+                "--numstat".into(),
+                "-z".into(),
+                "--format=".into(),
+                "--diff-merges=first-parent".into(),
+                "--find-renames".into(),
+                "--no-ext-diff".into(),
+                "--no-textconv".into(),
+                commit.clone(),
+                "--".into(),
+            ],
+            Self::CommitParents { commit } => vec![
+                "rev-list".into(),
+                "--parents".into(),
+                "--max-count=1".into(),
+                commit.clone(),
+                "--".into(),
+            ],
+            Self::ReadTreeEntry { revision, path } => vec![
+                "ls-tree".into(),
+                "-z".into(),
+                revision.clone(),
+                "--".into(),
+                literal_pathspec(path),
+            ],
+            Self::ReadIndexEntry { path } => vec![
+                "ls-files".into(),
+                "--stage".into(),
+                "-z".into(),
+                "--".into(),
+                literal_pathspec(path),
+            ],
             Self::ReadBlob { object } => vec!["cat-file".into(), "blob".into(), object.clone()],
-            Self::DiffRenames { before, after } => vec!["diff-tree".into(), "--no-commit-id".into(), "-r".into(), "--name-status".into(), "-z".into(), "-M".into(), before.clone(), after.clone(), "--".into()],
-            Self::ReadFileMode => vec!["config".into(), "--type=bool".into(), "--default=true".into(), "core.filemode".into()],
-            Self::ReadDiffAttribute { path } => vec!["check-attr".into(), "-z".into(), "diff".into(), "--".into(), path.to_string_lossy().into_owned()],
+            Self::DiffRenames { before, after } => vec![
+                "diff-tree".into(),
+                "--no-commit-id".into(),
+                "-r".into(),
+                "--name-status".into(),
+                "-z".into(),
+                "-M".into(),
+                before.clone(),
+                after.clone(),
+                "--".into(),
+            ],
+            Self::ReadFileMode => vec![
+                "config".into(),
+                "--type=bool".into(),
+                "--default=true".into(),
+                "core.filemode".into(),
+            ],
+            Self::ReadSymlinks => vec![
+                "config".into(),
+                "--type=bool".into(),
+                "--default=true".into(),
+                "core.symlinks".into(),
+            ],
+            Self::ReadDiffAttribute { path } => vec![
+                "check-attr".into(),
+                "-z".into(),
+                "diff".into(),
+                "--".into(),
+                path.to_string_lossy().into_owned(),
+            ],
             Self::Status => vec![
                 "status".into(),
                 "--porcelain=v2".into(),
@@ -234,6 +306,11 @@ impl GitOperation {
             }
             Self::Stage { path } => vec!["add".into(), "--".into(), literal_pathspec(path)],
             Self::StageAll => vec!["add".into(), "--all".into(), "--".into(), ".".into()],
+            Self::StagePaths { paths } => {
+                let mut arguments = vec!["add".into(), "--".into()];
+                arguments.extend(paths.iter().map(|path| literal_pathspec(path)));
+                arguments
+            }
             Self::Unstage { path } => vec![
                 "restore".into(),
                 "--staged".into(),
@@ -414,10 +491,14 @@ impl GitOperation {
 
     pub(super) fn label(&self) -> &'static str {
         match self {
+            Self::CommitMessage { .. } => "ler a mensagem completa do commit",
+            Self::CommitNumstat { .. } => "ler as estatísticas do commit",
             Self::CommitParents { .. } => "ler o commit e seus pais",
-            Self::ReadTreeEntry { .. } | Self::ReadIndexEntry { .. } | Self::ReadBlob { .. } => "ler o conteúdo do arquivo no Git",
+            Self::ReadTreeEntry { .. } | Self::ReadIndexEntry { .. } | Self::ReadBlob { .. } => {
+                "ler o conteúdo do arquivo no Git"
+            }
             Self::DiffRenames { .. } => "ler os renomes da comparação",
-            Self::ReadFileMode => "ler a configuração de modo dos arquivos",
+            Self::ReadFileMode | Self::ReadSymlinks => "ler a configuração de modo dos arquivos",
             Self::ReadDiffAttribute { .. } => "ler o atributo de comparação do arquivo",
             Self::Status => "ler o estado do repositório",
             Self::DiscoverRepository => "identificar o repositório local",
@@ -431,6 +512,7 @@ impl GitOperation {
             Self::MergeBase { .. } => "comparar referências locais",
             Self::Stage { .. } => "preparar o arquivo",
             Self::StageAll => "preparar todas as alterações",
+            Self::StagePaths { .. } => "preparar as alterações selecionadas",
             Self::Unstage { .. } => "retirar o arquivo da preparação",
             Self::DiscardWorktree { .. } => "descartar as alterações selecionadas",
             Self::Commit { .. } => "criar o commit local",

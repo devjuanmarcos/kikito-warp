@@ -1,4 +1,4 @@
-use warpui::{AppContext, Entity, ModelContext, ModelHandle};
+use warpui::{AppContext, Entity, EntityId, ModelContext, ModelHandle};
 
 #[cfg(feature = "local_fs")]
 mod local;
@@ -66,6 +66,35 @@ impl GitRepoStatusModel {
             #[cfg(feature = "local_fs")]
             Self::Local(m) => m.as_ref(ctx).metadata(),
             Self::Remote(m) => m.as_ref(ctx).metadata(),
+        }
+    }
+
+    /// Records whether `consumer` is shown to the user; see
+    /// [`LocalGitRepoStatusModel::set_consumer_on_screen`]. Remote models are push-driven and
+    /// ignore this.
+    #[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
+    pub fn set_consumer_on_screen(
+        &self,
+        consumer: EntityId,
+        on_screen: bool,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        match self {
+            #[cfg(feature = "local_fs")]
+            Self::Local(m) => m.update(ctx, |m, ctx| {
+                m.set_consumer_on_screen(consumer, on_screen, ctx)
+            }),
+            Self::Remote(_) => {}
+        }
+    }
+
+    /// Forgets `consumer`; see [`Self::set_consumer_on_screen`].
+    #[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
+    pub fn remove_consumer(&self, consumer: EntityId, ctx: &mut ModelContext<Self>) {
+        match self {
+            #[cfg(feature = "local_fs")]
+            Self::Local(m) => m.update(ctx, |m, ctx| m.remove_consumer(consumer, ctx)),
+            Self::Remote(_) => {}
         }
     }
 

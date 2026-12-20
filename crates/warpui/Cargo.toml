@@ -6,6 +6,11 @@ authors.workspace = true
 publish.workspace = true
 license = "MIT"
 
+[[example]]
+name = "project_browser"
+path = "examples/project_browser/main.rs"
+required-features = ["project-browser"]
+
 [[test]]
 name = "headless_main_thread"
 path = "tests/headless_main_thread.rs"
@@ -32,8 +37,16 @@ settings_value = ["warpui_core/settings_value"]
 # Enables utilities for testing.
 test-util = ["warpui_core/test-util"]
 experimental-wgpu-renderer = ["dep:wgpu", "dep:bytemuck", "dep:version-compare"]
+project-browser = [
+    "dep:webview2-com",
+    "dep:serde_json",
+    "dep:project_browser",
+    "windows/Win32_Graphics_DirectComposition",
+    "windows/Win32_Graphics_Direct2D_Common",
+]
 
 [dependencies]
+project_browser = { workspace = true, optional = true }
 warp_errors.workspace = true
 async-task.workspace = true
 anyhow.workspace = true
@@ -63,6 +76,7 @@ warpui_core.workspace = true
 wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]
+project_browser.workspace = true
 asset_cache.workspace = true
 env_logger.workspace = true
 futures-timer = "3.0.2"
@@ -161,6 +175,7 @@ memmap2 = "0.9.3"
 owned_ttf_parser = "0.25.0"
 resvg.workspace = true
 serde.workspace = true
+serde_json = { workspace = true, optional = true }
 version-compare.workspace = true
 winit.workspace = true
 wgpu.workspace = true
@@ -209,6 +224,7 @@ zbus.workspace = true
 virtual-fs.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = { version = "0.39.1", optional = true }
 chrono.workspace = true
 dwrote = { git = "https://github.com/warpdotdev/dwrote-rs", rev = "a71ce6c0136f7d0954a9a8b181b5b2d8ace5eb9c", default-features = false }
 image = { workspace = true, features = ["bmp"] }

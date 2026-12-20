@@ -60,6 +60,8 @@ lazy_static! {
 
 /// Set of resources needed to render using wgpu.
 pub struct Resources {
+    #[cfg(all(windows, feature = "project-browser"))]
+    instance: Arc<wgpu::Instance>,
     pub device: wgpu::Device,
     pub device_lost: Arc<AtomicBool>,
     pub queue: Queue,
@@ -72,6 +74,43 @@ pub struct Resources {
 }
 
 impl Resources {
+    #[cfg(all(windows, feature = "project-browser"))]
+    pub(crate) fn use_composition_visual(
+        &mut self,
+        visual: &windows::Win32::Graphics::DirectComposition::IDCompositionVisual,
+    ) -> Result<()> {
+        use windows::core::Interface;
+
+        anyhow::ensure!(
+            self.adapter.get_info().backend == Backend::Dx12,
+            "browser composition requires the DX12 renderer"
+        );
+        // wgpu retains a COM reference to this visual for the lifetime of the surface.
+        let surface = unsafe {
+            self.instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(
+                    visual.as_raw(),
+                ))?
+        };
+        let capabilities = surface.get_capabilities(&self.adapter);
+        let mut config = self.surface_config.borrow().clone();
+        anyhow::ensure!(
+            capabilities.formats.contains(&config.format),
+            "browser UI surface format is unsupported"
+        );
+        anyhow::ensure!(
+            capabilities
+                .alpha_modes
+                .contains(&CompositeAlphaMode::PreMultiplied),
+            "browser UI surface requires premultiplied alpha"
+        );
+        config.alpha_mode = CompositeAlphaMode::PreMultiplied;
+        block_on(configure_surface(&surface, &self.device, &config))?;
+        self.surface = surface;
+        *self.surface_config.borrow_mut() = config;
+        Ok(())
+    }
+
     /// Attempts to construct a new instance of [`Resources`] via the provided `window_handle`.
     pub fn new(
         window_handle: impl Into<wgpu::SurfaceTarget<'static>> + wgpu::rwh::HasDisplayHandle,
@@ -127,6 +166,8 @@ impl Resources {
             });
 
             Ok(Self {
+                #[cfg(all(windows, feature = "project-browser"))]
+                instance: instance.clone(),
                 device,
                 device_lost,
                 queue,

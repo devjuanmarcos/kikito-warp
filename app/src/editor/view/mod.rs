@@ -622,7 +622,8 @@ pub fn init(ctx: &mut AppContext) {
             EditorAction::Up,
         )
         .with_context_predicate(id!("EditorView") & !id!("IMEOpen"))
-        .with_key_binding("ctrl-p"),
+        // On Windows and Linux `ctrl-p` opens the workspace's "Ir para projeto" modal.
+        .with_mac_key_binding("ctrl-p"),
         EditableBinding::new(
             "editor_view:down",
             "Mover o cursor para baixo",

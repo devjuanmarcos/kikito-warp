@@ -109,6 +109,10 @@ pub fn init(app: &mut AppContext) {
     global_actions::init_global_actions(app);
     notebooks::init(app);
     code::init(app);
+    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    crate::browser::view::init(app);
+    #[cfg(not(target_family = "wasm"))]
+    crate::api_client::init(app);
     sync_inputs::init(app);
     lsp::init(app);
 
@@ -329,6 +333,39 @@ pub fn init(app: &mut AppContext) {
     )
     .with_group(bindings::BindingGroup::Navigation.as_str())
     .with_context_predicate(id!("Workspace"))]);
+
+    // Text editors only bind `ctrl-p` (cursor up) on macOS, so on Windows and Linux this
+    // workspace binding also wins while the terminal input or another editor has focus.
+    app.register_editable_bindings([EditableBinding::new(
+        "workspace:go_to_project",
+        "Ir para projeto",
+        WorkspaceAction::OpenLocalWorkspaceProjectSwitcher,
+    )
+    .with_group(bindings::BindingGroup::Navigation.as_str())
+    .with_context_predicate(id!("Workspace"))
+    .with_linux_or_windows_key_binding("ctrl-p")]);
+
+    app.register_editable_bindings([EditableBinding::new(
+        "workspace:toggle_containers_panel",
+        "Alternar painel de containers",
+        WorkspaceAction::ToggleLocalWorkspaceContainers,
+    )
+    .with_enabled(|| FeatureFlag::KikitoContainers.is_enabled())
+    .with_group(bindings::BindingGroup::Navigation.as_str())
+    .with_context_predicate(id!("Workspace"))
+    .with_mac_key_binding("cmd-alt-shift-C")
+    .with_linux_or_windows_key_binding("ctrl-alt-shift-C")]);
+
+    app.register_editable_bindings([EditableBinding::new(
+        "workspace:open_local_api_client",
+        "Abrir cliente de API",
+        WorkspaceAction::OpenLocalApiClient,
+    )
+    .with_enabled(|| FeatureFlag::KikitoApiClient.is_enabled())
+    .with_group(bindings::BindingGroup::Navigation.as_str())
+    .with_context_predicate(id!("Workspace"))
+    .with_mac_key_binding("cmd-alt-shift-A")
+    .with_linux_or_windows_key_binding("ctrl-alt-shift-A")]);
 
     #[cfg(target_os = "macos")]
     app.register_editable_bindings([EditableBinding::new(

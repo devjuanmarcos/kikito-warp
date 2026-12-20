@@ -33,6 +33,12 @@ mod overlay;
 mod positioned;
 mod save_position;
 
+use std::fmt::Debug;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use instant::Instant;
 use log::warn;
 pub use offset_positioning::*;
 use overlay::Overlay;
@@ -50,6 +56,28 @@ use crate::event::DispatchedEvent;
 use crate::text::word_boundaries::WordBoundariesPolicy;
 use crate::text::{IsRect, SelectionDirection, SelectionType};
 
+/// Minimum interval between "failed to compute position" warnings. A stack child whose anchor
+/// is missing fails on every frame, so unthrottled logging floods the log from the UI thread.
+const FAILED_CHILD_POSITION_WARNING_INTERVAL: Duration = Duration::from_secs(10);
+
+fn warn_failed_child_position(x_res: &impl Debug, y_res: &impl Debug) {
+    static LAST_WARNING: Mutex<Option<Instant>> = Mutex::new(None);
+    static SUPPRESSED_WARNINGS: AtomicUsize = AtomicUsize::new(0);
+
+    let now = Instant::now();
+    let mut last_warning = LAST_WARNING.lock().unwrap_or_else(PoisonError::into_inner);
+    if last_warning
+        .is_some_and(|last| now.duration_since(last) < FAILED_CHILD_POSITION_WARNING_INTERVAL)
+    {
+        SUPPRESSED_WARNINGS.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    *last_warning = Some(now);
+    let suppressed = SUPPRESSED_WARNINGS.swap(0, Ordering::Relaxed);
+    warn!(
+        "Failed to compute position for stack child element. Skipping child. X: {x_res:?}, Y: {y_res:?}. Suppressed {suppressed} similar warnings since the last one."
+    );
+}
 #[derive(Clone, Copy, Default)]
 pub enum EventDispatchMode {
     /// Current behavior: dispatch event to every child regardless of
@@ -263,9 +291,7 @@ impl Element for Stack {
                         if !offset_positioning.x_axis.anchor.is_conditional()
                             && !offset_positioning.y_axis.anchor.is_conditional()
                         {
-                            warn!(
-                                "Failed to compute position for stack child element. Skipping child. X: {x_res:?}, Y: {y_res:?}."
-                            );
+                            warn_failed_child_position(&x_res, &y_res);
                         }
 
                         ctx.position_cache.end();

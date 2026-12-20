@@ -1,12 +1,9 @@
-use pathfinder_geometry::vector::vec2f;
 use warp_core::ui::Icon;
 use warp_core::ui::theme::Fill;
 use warpui::elements::{
-    ChildAnchor, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Element, Expanded,
-    Flex, Hoverable, MainAxisAlignment, MainAxisSize, OffsetPositioning, ParentAnchor,
-    ParentElement, ParentOffsetBounds, Radius, Stack, Text,
+    ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Element, Expanded, Flex,
+    Hoverable, MainAxisAlignment, MainAxisSize, ParentElement, Radius, SavePosition, Text,
 };
-use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::ui_components::text_input::TextInput;
@@ -14,15 +11,14 @@ use warpui::ui_components::text_input::TextInput;
 use super::SourceControl;
 use super::changes::small_secondary_button;
 use crate::appearance::Appearance;
-use crate::local_git::{HeadState, RepositoryStatus};
+use crate::local_git::RepositoryStatus;
 use crate::workspace::action::WorkspaceAction;
-use crate::workspace::view::local_workspace::context_menu::{MenuItem, menu};
 use crate::workspace::view::local_workspace::ws_style::{mouse_state, neutral, radius, sized_icon};
 
 const MESSAGE_MIN_HEIGHT: f32 = 26.;
 const BUTTON_HEIGHT: f32 = 24.;
-const MENU_TOGGLE_WIDTH: f32 = 28.;
-const COMMIT_MENU_WIDTH: f32 = 200.;
+const MENU_TOGGLE_WIDTH: f32 = 24.;
+pub(crate) const COMMIT_MENU_POSITION_ID: &str = "source_control:commit_menu_button";
 
 /// Message box, split commit button with its menu, history confirmations and the last note.
 pub(super) fn render(
@@ -75,11 +71,6 @@ pub(super) fn render(
         .finish(),
     );
 
-    let label = if staged > 0 || changed == 0 {
-        "Commit"
-    } else {
-        "Commit de tudo"
-    };
     let split = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -89,7 +80,7 @@ pub(super) fn render(
                 1.,
                 primary_button(
                     Some(Icon::Check),
-                    Some(label),
+                    Some("Commit"),
                     can_commit,
                     CornerRadius::with_left(Radius::Pixels(4.)),
                     commit_action,
@@ -100,38 +91,24 @@ pub(super) fn render(
             .finish(),
         )
         .with_child(
-            ConstrainedBox::new(primary_button(
-                Some(Icon::ChevronDown),
-                None,
-                !pending,
-                CornerRadius::with_right(Radius::Pixels(4.)),
-                WorkspaceAction::ToggleLocalGitCommitMenu,
-                ("git-commit-menu", 0),
-                appearance,
-            ))
-            .with_width(MENU_TOGGLE_WIDTH)
+            SavePosition::new(
+                ConstrainedBox::new(primary_button(
+                    Some(Icon::ChevronDown),
+                    None,
+                    !pending,
+                    CornerRadius::with_right(Radius::Pixels(4.)),
+                    WorkspaceAction::ToggleLocalGitCommitMenu,
+                    ("git-commit-menu", 0),
+                    appearance,
+                ))
+                .with_width(MENU_TOGGLE_WIDTH)
+                .finish(),
+                COMMIT_MENU_POSITION_ID,
+            )
             .finish(),
         )
         .finish();
-    let mut split_with_menu = Stack::new().with_child(split);
-    if source_control.panel.commit_menu_open && !pending {
-        split_with_menu.add_positioned_overlay_child(
-            menu(
-                commit_menu_items(status, staged > 0),
-                None,
-                COMMIT_MENU_WIDTH,
-                WorkspaceAction::ToggleLocalGitCommitMenu,
-                appearance,
-            ),
-            OffsetPositioning::offset_from_parent(
-                vec2f(0., 4.),
-                ParentOffsetBounds::WindowByPosition,
-                ParentAnchor::BottomRight,
-                ChildAnchor::TopRight,
-            ),
-        );
-    }
-    body.add_child(split_with_menu.finish());
+    body.add_child(split);
 
     for (shown, text, confirm, cancel) in [
         (
@@ -220,86 +197,6 @@ pub(super) fn render(
         .finish()
 }
 
-/// The kit's commit menu, followed by the native history actions the kit has no room for.
-fn commit_menu_items(status: &RepositoryStatus, has_staged: bool) -> Vec<MenuItem> {
-    let mut items = vec![
-        MenuItem {
-            label: "Commit".into(),
-            icon: Icon::Check,
-            action: if has_staged {
-                WorkspaceAction::CommitLocalGit
-            } else {
-                WorkspaceAction::CommitAllLocalGit
-            },
-            danger: false,
-            separator_before: false,
-            checked: false,
-        },
-        MenuItem {
-            label: "Commit e push".into(),
-            icon: Icon::Upload,
-            action: WorkspaceAction::CommitAndPushLocalGit,
-            danger: false,
-            separator_before: false,
-            checked: false,
-        },
-        MenuItem {
-            label: "Commit e sincronizar".into(),
-            icon: Icon::Retry,
-            action: WorkspaceAction::CommitAndSyncLocalGit,
-            danger: false,
-            separator_before: false,
-            checked: false,
-        },
-        MenuItem {
-            label: "Preparar tudo".into(),
-            icon: Icon::Plus,
-            action: WorkspaceAction::StageAllLocalGit,
-            danger: false,
-            separator_before: true,
-            checked: false,
-        },
-        MenuItem {
-            label: "Remover tudo da preparação".into(),
-            icon: Icon::Minus,
-            action: WorkspaceAction::UnstageAllLocalGit,
-            danger: false,
-            separator_before: false,
-            checked: false,
-        },
-    ];
-    let has_commit = status.head_oid.is_some() && !matches!(status.head, HeadState::Unborn);
-    if has_commit {
-        items.extend([
-            MenuItem {
-                label: "Alterar último commit".into(),
-                icon: Icon::Pencil,
-                action: WorkspaceAction::RequestLocalGitAmend,
-                danger: false,
-                separator_before: true,
-                checked: false,
-            },
-            MenuItem {
-                label: "Desfazer último commit".into(),
-                icon: Icon::Retry,
-                action: WorkspaceAction::RequestUndoLocalGitCommit,
-                danger: false,
-                separator_before: false,
-                checked: false,
-            },
-            MenuItem {
-                label: "Reverter último commit".into(),
-                icon: Icon::Retry,
-                action: WorkspaceAction::RequestRevertLocalGitCommit,
-                danger: true,
-                separator_before: false,
-                checked: false,
-            },
-        ]);
-    }
-    items
-}
-
 /// Kit small primary `Button`; disabled it drops the fill and dims the label.
 fn primary_button(
     icon: Option<Icon>,
@@ -328,8 +225,7 @@ fn primary_button(
         }
         if let Some(label) = label {
             row.add_child(
-                Text::new_inline(label, appearance.ui_font_family(), 12.)
-                    .with_style(Properties::default().weight(Weight::Semibold))
+                Text::new_inline(label, appearance.ui_font_family(), 13.)
                     .with_color(color.into())
                     .finish(),
             );

@@ -373,6 +373,32 @@ fn synchronized_output_is_processed_after_the_frame_ends() {
     assert_eq!(parser.sync_output_buffer_len(), None);
 }
 
+#[test]
+fn synchronized_output_reuses_the_buffer_across_frames() {
+    let (mut parser, mut handler) = parse_bytes(b"\x1b[?2026h\x1b[1m\x1b[?2026l");
+    assert_eq!(handler.attr, Some(Attr::Bold));
+    let spare_buffer_ptr = parser.state.sync_output_spare_buffer.as_ptr();
+    assert!(
+        parser.state.sync_output_spare_buffer.capacity()
+            >= SYNC_OUTPUT_MAX_BUFFER_SIZE.as_u64() as usize
+    );
+
+    parser.parse_bytes(&mut handler, b"\x1b[?2026h\x1b[3m", &mut io::sink());
+    assert_eq!(parser.sync_output_buffer_len(), Some(4));
+    assert_eq!(
+        parser
+            .state
+            .sync_output
+            .buffer_mut()
+            .map(|buffer| buffer.as_ptr()),
+        Some(spare_buffer_ptr)
+    );
+
+    parser.parse_bytes(&mut handler, b"\x1b[?2026l", &mut io::sink());
+    assert_eq!(handler.attr, Some(Attr::Italic));
+    assert_eq!(parser.sync_output_buffer_len(), None);
+}
+
 #[cfg(windows)]
 #[test]
 fn synchronized_output_allocation_failure_keeps_processing() {

@@ -1294,13 +1294,13 @@ impl UseAgentToolbar {
 
         let button = ctx.add_typed_action_view(|ctx| {
             ActionButton::new(
-                "Use agent",
+                "Usar agente",
                 AgentFooterButtonTheme::new(Some(terminal_model.clone())),
             )
             .with_icon(Icon::Agent)
             .with_keybinding(KeystrokeSource::Fixed(USE_AGENT_KEYSTROKE.clone()), ctx)
             .with_size(button_size)
-            .with_tooltip("Ask the Warp agent to assist")
+            .with_tooltip("Pedir ajuda ao agente do Kikito")
             .with_tooltip_alignment(TooltipAlignment::Left)
             .on_click(|ctx| {
                 ctx.dispatch_typed_action(TerminalAction::SetInputModeAgent);
@@ -1308,13 +1308,13 @@ impl UseAgentToolbar {
         });
         let give_control_back_button = ctx.add_typed_action_view(|ctx| {
             ActionButton::new(
-                "Give control back to agent",
+                "Devolver o controle ao agente",
                 AgentFooterButtonTheme::new(Some(terminal_model.clone())),
             )
             .with_icon(Icon::Agent)
             .with_keybinding(KeystrokeSource::Fixed(USE_AGENT_KEYSTROKE.clone()), ctx)
             .with_size(button_size)
-            .with_tooltip("Ask the Warp agent to resume")
+            .with_tooltip("Pedir ao agente do Kikito para continuar")
             .with_tooltip_alignment(TooltipAlignment::Left)
             .on_click(|ctx| {
                 ctx.dispatch_typed_action(TerminalAction::SetInputModeAgent);
@@ -1457,6 +1457,25 @@ impl UseAgentToolbar {
         self.dismiss_button.update(ctx, |_, ctx| ctx.notify());
         self.dont_show_again_button
             .update(ctx, |_, ctx| ctx.notify());
+    }
+
+    /// Like [`Self::notify_and_notify_children`], but deferred until each view is next painted.
+    pub(in crate::terminal) fn notify_and_notify_children_when_painted(
+        &mut self,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        ctx.notify_when_painted();
+        self.agent_input_footer
+            .update(ctx, |_, ctx| ctx.notify_when_painted());
+        self.warpify_footer_view
+            .update(ctx, |_, ctx| ctx.notify_when_painted());
+        self.button.update(ctx, |_, ctx| ctx.notify_when_painted());
+        self.give_control_back_button
+            .update(ctx, |_, ctx| ctx.notify_when_painted());
+        self.dismiss_button
+            .update(ctx, |_, ctx| ctx.notify_when_painted());
+        self.dont_show_again_button
+            .update(ctx, |_, ctx| ctx.notify_when_painted());
     }
 
     /// Returns whether the user has dismissed this footer.

@@ -58,6 +58,16 @@ impl ActiveSession {
             .and_then(|wd| wd.to_local_path())
     }
 
+    /// The local working directories of the active sessions across all windows.
+    pub fn local_working_directories(&self) -> impl Iterator<Item = &Path> {
+        self.window_sessions.values().filter_map(|window_state| {
+            window_state
+                .working_directory
+                .as_ref()
+                .and_then(|wd| wd.to_local_path())
+        })
+    }
+
     /// The current working directory of the active session (local or remote).
     pub fn working_directory(&self, window_id: WindowId) -> Option<&LocalOrRemotePath> {
         self.window_sessions

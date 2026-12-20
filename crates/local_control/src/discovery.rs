@@ -32,8 +32,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-#[cfg(windows)]
-use command::blocking::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{ActionMetadata, ControlError, ErrorCode, PROTOCOL_VERSION};
@@ -176,6 +174,20 @@ impl InstanceRecord {
         })?;
         Ok(discovery_dir().join(&credential_broker.socket_path))
     }
+
+    /// Named pipe that serves the broker on Windows, which has no Unix-socket broker transport.
+    ///
+    /// The name is derived from the validated instance ID, never from published metadata.
+    pub fn broker_pipe_name(&self) -> Result<String, ControlError> {
+        self.validate_local_control_authority()?;
+        if self.credential_broker.is_none() {
+            return Err(ControlError::new(
+                ErrorCode::LocalControlDisabled,
+                "local-control credential broker is disabled for this instance",
+            ));
+        }
+        Ok(broker_pipe_name(&self.instance_id))
+    }
 }
 
 /// RAII registration for one app-owned discovery record and broker socket.
@@ -280,6 +292,15 @@ impl Drop for RegisteredInstance {
 pub fn discovery_dir() -> PathBuf {
     if let Some(path) = std::env::var_os(DISCOVERY_DIR_ENV) {
         return PathBuf::from(path);
+    }
+    // The per-user local app data directory inherits an ACL limited to the owner, SYSTEM and
+    // administrators, which is the Windows counterpart of the owner-only Unix directory.
+    #[cfg(windows)]
+    let local_app_data = std::env::var_os("LOCALAPPDATA");
+    #[cfg(not(windows))]
+    let local_app_data: Option<std::ffi::OsString> = None;
+    if let Some(path) = local_app_data {
+        return PathBuf::from(path).join("warp").join("local-control");
     }
     if let Some(path) = std::env::var_os("XDG_RUNTIME_DIR") {
         return PathBuf::from(path).join("warp").join("local-control");
@@ -440,11 +461,23 @@ fn is_pid_alive(pid: u32) -> bool {
 
 #[cfg(windows)]
 fn is_pid_alive(pid: u32) -> bool {
-    Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-        .output()
-        .map(|o| !String::from_utf8_lossy(&o.stdout).contains("No tasks"))
-        .unwrap_or(true)
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // Only a process that no longer exists counts as dead: removing the record of a live
+    // instance hides it from every client until it restarts.
+    let process = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(process) => process,
+        Err(error) => return error.code() == ERROR_ACCESS_DENIED.to_hresult(),
+    };
+    let mut exit_code = 0;
+    let queried = unsafe { GetExitCodeProcess(process, &mut exit_code) };
+    unsafe {
+        let _ = CloseHandle(process);
+    }
+    queried.is_err() || exit_code == STILL_ACTIVE.0 as u32
 }
 #[cfg(all(not(unix), not(windows)))]
 fn is_pid_alive(_: u32) -> bool {
@@ -458,6 +491,11 @@ fn broker_socket_filename(instance_id: &InstanceId) -> PathBuf {
     PathBuf::from(format!("{}{BROKER_SOCKET_SUFFIX}", instance_id.0))
 }
 
+/// Instance-derived Windows pipe name of the credential broker.
+pub fn broker_pipe_name(instance_id: &InstanceId) -> String {
+    format!(r"\\.\pipe\warp-local-control-{}", instance_id.0)
+}
+
 #[cfg(unix)]
 fn set_private_dir_permissions(path: &Path) -> Result<(), ControlError> {
     let mut permissions = fs::metadata(path)
@@ -468,7 +506,13 @@ fn set_private_dir_permissions(path: &Path) -> Result<(), ControlError> {
         .map_err(|err| permissions_error("protect local-control discovery directory", err))
 }
 
-#[cfg(not(unix))]
+/// The directory lives under `%LOCALAPPDATA%`, whose inherited ACL already excludes other users.
+#[cfg(windows)]
+fn set_private_dir_permissions(_path: &Path) -> Result<(), ControlError> {
+    Ok(())
+}
+
+#[cfg(all(not(unix), not(windows)))]
 fn set_private_dir_permissions(_path: &Path) -> Result<(), ControlError> {
     Err(ControlError::new(
         ErrorCode::LocalControlDisabled,
@@ -486,7 +530,13 @@ fn set_private_permissions(path: &Path) -> Result<(), ControlError> {
         .map_err(|err| permissions_error("protect local-control discovery record", err))
 }
 
-#[cfg(not(unix))]
+/// Records inherit the owner-only ACL of the discovery directory.
+#[cfg(windows)]
+fn set_private_permissions(_path: &Path) -> Result<(), ControlError> {
+    Ok(())
+}
+
+#[cfg(all(not(unix), not(windows)))]
 fn set_private_permissions(_path: &Path) -> Result<(), ControlError> {
     Err(ControlError::new(
         ErrorCode::LocalControlDisabled,

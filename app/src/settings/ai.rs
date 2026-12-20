@@ -2235,14 +2235,25 @@ impl AISettings {
         CompiledCommandsForCodingAgentToolbar::register(app);
 
         app.update_model(&Self::handle(app), |_me, ctx| {
-            ctx.subscribe_to_model(&FocusedTerminalInfo::handle(ctx), |_me, _, event, ctx| {
-                if matches!(event, FocusedTerminalInfoEvent::TerminalInfoUpdated) {
-                    // Pipe the event so that any view that listens for settings changes will be notified.
-                    ctx.emit(AISettingsChangedEvent::IsAnyAIEnabled {
-                        change_event_reason: ChangeEventReason::LocalChange,
-                    });
-                }
-            });
+            // Focus moves on every tab switch, but only the remote-session policy depends on it.
+            // Settings events mark every AI preference dirty for cloud sync and make codebase
+            // indexing reset, so they are only piped through when that policy flips.
+            let mut was_disabled_by_remote_policy = false;
+            ctx.subscribe_to_model(
+                &FocusedTerminalInfo::handle(ctx),
+                move |me, _, event, ctx| match event {
+                    FocusedTerminalInfoEvent::TerminalInfoUpdated => {
+                        let disabled = me.is_ai_disabled_due_to_remote_session_org_policy(ctx);
+                        if disabled == was_disabled_by_remote_policy {
+                            return;
+                        }
+                        was_disabled_by_remote_policy = disabled;
+                        ctx.emit(AISettingsChangedEvent::IsAnyAIEnabled {
+                            change_event_reason: ChangeEventReason::LocalChange,
+                        });
+                    }
+                },
+            );
         });
     }
 

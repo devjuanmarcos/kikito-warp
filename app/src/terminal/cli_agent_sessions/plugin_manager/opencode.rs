@@ -32,8 +32,8 @@ impl CliAgentPluginManager for OpenCodePluginManager {
 }
 
 static INSTALL_INSTRUCTIONS: LazyLock<PluginInstructions> = LazyLock::new(|| PluginInstructions {
-    title: "Instalar o plugin Warp para OpenCode",
-    subtitle: "Adicione o plugin Warp à configuração do OpenCode e reinicie o OpenCode.",
+    title: "Instalar o plugin do Kikito para OpenCode",
+    subtitle: "Adicione o plugin do Kikito à configuração do OpenCode e reinicie o OpenCode.",
     steps: &[
         PluginInstructionStep {
             description: "Abra ou crie o arquivo opencode.json. Ele pode ficar na raiz do projeto ou no caminho da configuração global:",
@@ -52,7 +52,7 @@ static INSTALL_INSTRUCTIONS: LazyLock<PluginInstructions> = LazyLock::new(|| Plu
 });
 
 static UPDATE_INSTRUCTIONS: LazyLock<PluginInstructions> = LazyLock::new(|| PluginInstructions {
-    title: "Atualizar o plugin Warp para OpenCode",
+    title: "Atualizar o plugin do Kikito para OpenCode",
     subtitle: "Fixe a versão mais recente do plugin no arquivo opencode.json. O OpenCode armazena os plugins em cache por especificação de versão; alterar essa especificação faz com que o plugin seja baixado novamente ao reiniciar.",
     steps: &[
         PluginInstructionStep {

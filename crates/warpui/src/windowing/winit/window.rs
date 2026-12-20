@@ -669,6 +669,8 @@ struct RenderingResources {
 }
 
 struct Inner {
+    #[cfg(all(windows, feature = "project-browser"))]
+    browser_composition: Option<Rc<super::windows::browser_composition::BrowserComposition>>,
     window: Arc<winit::window::Window>,
     #[cfg(windows)]
     is_cloaked: bool,
@@ -716,6 +718,62 @@ pub(super) struct Window {
 }
 
 impl Window {
+    /// Marks a newly painted scene as installed; its unpainted browser pages are hidden once it
+    /// has been presented.
+    fn install_browser_frame(&self) {
+        #[cfg(all(windows, feature = "project-browser"))]
+        if let Some(inner) = self.inner.borrow().as_ref()
+            && let Some(composition) = &inner.browser_composition
+        {
+            composition.install_frame();
+        }
+    }
+
+    #[cfg(all(windows, feature = "project-browser"))]
+    pub(super) fn browser_composition(
+        &self,
+    ) -> Result<Rc<super::windows::browser_composition::BrowserComposition>> {
+        let hwnd = self.browser_parent()?;
+        let mut inner = self.inner.borrow_mut();
+        let inner = inner
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("window is not open"))?;
+        if let Some(composition) = &inner.browser_composition {
+            composition.commit()?;
+            return Ok(composition.clone());
+        }
+        let resources = &mut inner
+            .rendering_resources
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("window renderer is not available"))?
+            .resources;
+        anyhow::ensure!(
+            resources.adapter.get_info().backend == wgpu::Backend::Dx12,
+            "browser composition requires the DX12 renderer"
+        );
+        let composition = super::windows::browser_composition::BrowserComposition::new(hwnd)?;
+        resources.use_composition_visual(&composition.ui)?;
+        inner.backend_preference = Some(wgpu::Backend::Dx12);
+        inner.browser_composition = Some(composition.clone());
+        composition.commit()?;
+        inner.window.request_redraw();
+        Ok(composition)
+    }
+
+    #[cfg(all(windows, feature = "project-browser"))]
+    pub(super) fn browser_parent(&self) -> Result<windows::Win32::Foundation::HWND> {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let inner = self.inner.borrow();
+        let inner = inner
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("window is not open"))?;
+        let RawWindowHandle::Win32(handle) = inner.window.window_handle()?.as_raw() else {
+            anyhow::bail!("browser requires a Windows window");
+        };
+        Ok(windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut _))
+    }
+
     pub fn new(callbacks: WindowCallbacks) -> Self {
         Self {
             callbacks,
@@ -768,6 +826,8 @@ impl Window {
 
         let window_id = window.id();
         self.inner.replace(Some(Inner {
+            #[cfg(all(windows, feature = "project-browser"))]
+            browser_composition: None,
             window,
             #[cfg(windows)]
             is_cloaked: true,
@@ -813,6 +873,10 @@ impl Window {
         // underlying surface, reconfigure the surface with the new size.
         if inner.surface_requires_reconfiguration || inner.surface_size != window_size {
             resources.update_surface_size(window_size)?;
+            #[cfg(all(windows, feature = "project-browser"))]
+            if let Some(composition) = &inner.browser_composition {
+                composition.commit()?;
+            }
             inner.surface_size = window_size;
             inner.surface_requires_reconfiguration = false;
         }
@@ -825,6 +889,9 @@ impl Window {
         new_scene: Option<Rc<Scene>>,
         font_cache: &fonts::Cache,
     ) -> Result<(), renderer::Error> {
+        if self.scene.borrow().is_none() && new_scene.is_some() {
+            self.install_browser_frame();
+        }
         let mut scene = self.scene.borrow_mut();
 
         if scene.is_none() {
@@ -875,6 +942,13 @@ impl Window {
             })),
             capture_callback,
         )?;
+
+        #[cfg(all(windows, feature = "project-browser"))]
+        if let Some(composition) = &inner.browser_composition
+            && let Err(error) = composition.finish_frame()
+        {
+            log::warn!("Failed to hide unpainted browser pages: {error:#}");
+        }
 
         #[cfg(windows)]
         {
@@ -941,6 +1015,20 @@ impl Window {
         };
 
         enable_decorations_if_needed(&inner.window, &resources.adapter.get_info());
+
+        #[cfg(all(windows, feature = "project-browser"))]
+        let resources = {
+            let mut resources = resources;
+            if let Some(composition) = &inner.browser_composition
+                && let Err(error) = resources
+                    .use_composition_visual(&composition.ui)
+                    .and_then(|()| composition.commit().map_err(Into::into))
+            {
+                report_error!(error.context("Failed to restore browser composition surface"));
+                return;
+            }
+            resources
+        };
 
         let renderer = Renderer::new(&resources, GlyphConfig::default());
 
@@ -1237,6 +1325,17 @@ impl Window {
     fn set_title(&self, title: &str) {
         if let Some(Inner { window, .. }) = self.inner.borrow().as_ref() {
             window.set_title(title)
+        }
+    }
+
+    /// Applies the cursor a web page asks for. Called from WebView2 callbacks, which may run while
+    /// the window is borrowed, so a busy window skips the update instead of panicking.
+    #[cfg(all(windows, feature = "project-browser"))]
+    pub(super) fn set_browser_cursor(&self, icon: CursorIcon) {
+        if let Ok(inner) = self.inner.try_borrow()
+            && let Some(Inner { window, .. }) = inner.as_ref()
+        {
+            window.set_cursor(winit::window::Cursor::Icon(icon));
         }
     }
 
@@ -1714,6 +1813,7 @@ impl platform::WindowContext for Window {
     }
 
     fn render_scene(&self, scene: Rc<Scene>) {
+        self.install_browser_frame();
         self.scene.borrow_mut().replace(scene);
         if let Some(inner) = self.inner.borrow_mut().as_mut() {
             inner.window.request_redraw();

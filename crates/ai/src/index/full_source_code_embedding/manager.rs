@@ -473,6 +473,9 @@ impl CodebaseIndexManager {
     /// artifacts.
     #[cfg(feature = "local_fs")]
     pub fn clean_up_deleted_indices(&mut self, ctx: &mut ModelContext<Self>) {
+        if self.codebase_indices.is_empty() {
+            return;
+        }
         let codebase_roots = self.codebase_indices.keys().cloned().collect_vec();
         ctx.spawn(
             async move {
@@ -508,6 +511,9 @@ impl CodebaseIndexManager {
     /// Fully clears all persisted data related to the given indices and
     /// stops receiving watcher events for it.
     fn drop_indices(&mut self, to_drop: Vec<PathBuf>, ctx: &mut ModelContext<Self>) {
+        if to_drop.is_empty() {
+            return;
+        }
         // Drop the in-memory indices and unregister the filewatcher.
         for codebase_root in &to_drop {
             self.drop_index_from_memory(codebase_root, ctx);

@@ -6441,6 +6441,11 @@ impl CodeReviewView {
             // Repository name/owner doesn't affect the git-ops UI.
             GitHubRepoEvent::RepositoryInfoChanged => {}
         });
+        // The review pane keeps PR info fresh for as long as it's open.
+        let view_id = ctx.view_id();
+        handle.update(ctx, |model, ctx| {
+            model.set_consumer_on_screen(view_id, true, ctx);
+        });
         self.github_repo_model = Some(handle);
     }
 
@@ -6452,6 +6457,10 @@ impl CodeReviewView {
 
     fn unsubscribe_from_github_repo_model(&mut self, ctx: &mut ViewContext<Self>) {
         if let Some(handle) = self.github_repo_model.take() {
+            let view_id = ctx.view_id();
+            handle.update(ctx, |model, ctx| {
+                model.set_consumer_on_screen(view_id, false, ctx);
+            });
             ctx.unsubscribe_to_model(&handle);
         }
     }

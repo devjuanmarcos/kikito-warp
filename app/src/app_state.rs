@@ -152,6 +152,11 @@ pub enum LeafContents {
     /// The in-app network log pane. Not persisted across restarts because the
     /// backing log is an in-memory ring buffer that starts empty on launch.
     NetworkLog,
+    GitDiff,
+    /// Project browser pane. Tabs persist in the browser metadata store, not as a pane leaf.
+    Browser,
+    /// API client pane. Requests live in the project's `.kikito/api/` folder, not as a pane leaf.
+    ApiClient,
     /// A new first-time user experience which prioritizes choosing a coding repository.
     GetStarted,
 }
@@ -175,7 +180,8 @@ impl LeafContents {
             LeafContents::NetworkLog
             // Environment management panes are opened on-demand via workspace
             // actions and have no persistable state.
-            | LeafContents::EnvironmentManagement(_) => false,
+              | LeafContents::EnvironmentManagement(_) => false,
+            LeafContents::GitDiff | LeafContents::Browser | LeafContents::ApiClient => false,
             LeafContents::Terminal(_)
             | LeafContents::Notebook(_)
             | LeafContents::AIDocument(_)

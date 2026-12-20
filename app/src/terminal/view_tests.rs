@@ -177,7 +177,7 @@ fn has_pending_user_query_block(view: &TerminalView) -> bool {
 fn agent_view_lifecycle_updates_input_mode() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
         let terminal = add_window_with_terminal(&mut app, None);
 
         terminal.read(&app, |view, ctx| {
@@ -2559,7 +2559,7 @@ fn unregister_cli_agent_session_restores_unlocked_input_config() {
 fn clear_buffer_action_in_fullscreen_agent_view_starts_new_conversation() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
 
@@ -3305,8 +3305,8 @@ fn root_cloud_mode_pane_sets_root_cloud_mode_context_key() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
         app.add_singleton_model(ImportedConfigModel::new);
-        FeatureFlag::AgentView.set_enabled(true);
-        FeatureFlag::CloudMode.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
+        let _cloud_mode_flag = FeatureFlag::CloudMode.override_enabled(true);
 
         let terminal = add_window_with_cloud_mode_terminal(&mut app);
         let nested_terminal = add_window_with_cloud_mode_terminal(&mut app);
@@ -3368,8 +3368,8 @@ fn root_cloud_mode_pane_sets_root_cloud_mode_context_key() {
 fn set_input_mode_agent_does_not_enter_local_agent_from_root_cloud_mode_pane() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
-        FeatureFlag::CloudMode.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
+        let _cloud_mode_flag = FeatureFlag::CloudMode.override_enabled(true);
 
         let terminal = add_window_with_cloud_mode_terminal(&mut app);
 
@@ -4790,7 +4790,7 @@ fn test_insert() {
     })
 }
 
-const BODY_PREFIX: &str = "Latest output: ";
+const BODY_PREFIX: &str = "Saída mais recente: ";
 
 /// Regression test for CORE-1654. Tests the "Insert into Input" functionality from the context menu.
 #[test]
@@ -5619,8 +5619,8 @@ fn test_context_menu_includes_clear_when_block_list_non_empty() {
                 .filter_map(|item| item.fields().map(|fields| fields.label()))
                 .collect();
             assert!(
-                labels.contains(&"Clear Blocks"),
-                "Expected `Clear Blocks` menu item, got {labels:?}"
+                labels.contains(&"Limpar blocos"),
+                "Expected `Limpar blocos` menu item, got {labels:?}"
             );
         });
     })
@@ -5647,8 +5647,8 @@ fn test_context_menu_omits_clear_when_block_list_empty() {
                 .filter_map(|item| item.fields().map(|fields| fields.label()))
                 .collect();
             assert!(
-                !labels.contains(&"Clear Blocks"),
-                "Did not expect `Clear Blocks` menu item when block list is empty, got {labels:?}"
+                !labels.contains(&"Limpar blocos"),
+                "Did not expect `Limpar blocos` menu item when block list is empty, got {labels:?}"
             );
         });
     })
@@ -5676,8 +5676,8 @@ fn test_context_menu_omits_clear_for_text_right_click() {
                 .filter_map(|item| item.fields().map(|fields| fields.label()))
                 .collect();
             assert!(
-                !labels.contains(&"Clear Blocks"),
-                "Did not expect `Clear Blocks` in text-selection right-click menu, got {labels:?}"
+                !labels.contains(&"Limpar blocos"),
+                "Did not expect `Limpar blocos` in text-selection right-click menu, got {labels:?}"
             );
         });
     })
@@ -6413,7 +6413,7 @@ fn test_create_notification_shorter_than_max() {
     let actual_content =
         trigger.create_notification_content(command.to_string(), output.to_string());
 
-    let expected_title = format!("'{command}' failed after 4s");
+    let expected_title = format!("'{command}' falhou após 4s");
     let expected_body = format!("{BODY_PREFIX}{output}");
 
     assert_eq!(actual_content.title, expected_title);
@@ -6422,11 +6422,12 @@ fn test_create_notification_shorter_than_max() {
 
 #[test]
 fn test_create_notification_as_long_as_max() {
-    let expected_title_suffix = " finished after 4s";
-    let max_command_len = UserNotification::MAX_TITLE_LENGTH - expected_title_suffix.len() - 2;
+    let expected_title_suffix = " concluído após 4s";
+    let max_command_len =
+        UserNotification::MAX_TITLE_LENGTH - expected_title_suffix.chars().count() - 2;
     let command = "a".repeat(max_command_len);
 
-    let max_output_len = UserNotification::MAX_BODY_LENGTH - BODY_PREFIX.len();
+    let max_output_len = UserNotification::MAX_BODY_LENGTH - BODY_PREFIX.chars().count();
     let output = "a".repeat(max_output_len);
 
     let command_succeeded = true;
@@ -6446,11 +6447,12 @@ fn test_create_notification_as_long_as_max() {
 
 #[test]
 fn test_create_notification_longer_than_max() {
-    let expected_title_suffix = " finished after 4s";
-    let max_command_len = UserNotification::MAX_TITLE_LENGTH - expected_title_suffix.len() - 2;
+    let expected_title_suffix = " concluído após 4s";
+    let max_command_len =
+        UserNotification::MAX_TITLE_LENGTH - expected_title_suffix.chars().count() - 2;
     let command = "a".repeat(max_command_len + 1);
 
-    let max_output_len = UserNotification::MAX_BODY_LENGTH - BODY_PREFIX.len();
+    let max_output_len = UserNotification::MAX_BODY_LENGTH - BODY_PREFIX.chars().count();
     let output = "a".repeat(max_output_len + 1);
 
     let command_succeeded = true;
@@ -6473,8 +6475,9 @@ fn test_create_notification_longer_than_max() {
 
 #[test]
 fn test_create_notification_char_boundaries_respected() {
-    let expected_title_suffix = " finished after 4s";
-    let max_command_len = UserNotification::MAX_TITLE_LENGTH - expected_title_suffix.len() - 2;
+    let expected_title_suffix = " concluído após 4s";
+    let max_command_len =
+        UserNotification::MAX_TITLE_LENGTH - expected_title_suffix.chars().count() - 2;
     let command = "😊".repeat(max_command_len + 1);
 
     let output = "error: failed to find directory";
@@ -7053,9 +7056,9 @@ fn test_prompt_context_menu_items_for_ps1() {
             let items = view.prompt_context_menu_items(ctx);
             let len = items.len();
             assert_eq!(len, 3);
-            assert_eq!(items[0].fields().unwrap().label(), "Copy prompt");
+            assert_eq!(items[0].fields().unwrap().label(), "Copiar prompt");
             assert!(items[1].is_separator());
-            assert_eq!(items[2].fields().unwrap().label(), "Edit prompt");
+            assert_eq!(items[2].fields().unwrap().label(), "Editar prompt");
             assert!(!items[2].fields().unwrap().is_disabled());
         });
     })
@@ -7109,14 +7112,14 @@ fn test_prompt_context_menu_items_for_context_chips() {
             // <context chip specific actions>
             // ------------
             // Edit prompt
-            assert_eq!(items[0].fields().unwrap().label(), "Copy prompt");
+            assert_eq!(items[0].fields().unwrap().label(), "Copiar prompt");
             assert!(items[1].is_separator());
             assert_eq!(
                 items[2].fields().unwrap().label(),
-                "Copy Time (12-hour format)"
+                "Copiar Hora (formato de 12 horas)"
             );
             assert!(items[3].is_separator());
-            assert_eq!(items[4].fields().unwrap().label(), "Edit prompt");
+            assert_eq!(items[4].fields().unwrap().label(), "Editar prompt");
             assert!(!items[4].fields().unwrap().is_disabled());
         });
     })
@@ -7153,9 +7156,9 @@ fn test_prompt_context_menu_items_for_no_context_chips() {
             // Copy prompt
             // ------------
             // Edit prompt
-            assert_eq!(items[0].fields().unwrap().label(), "Copy prompt");
+            assert_eq!(items[0].fields().unwrap().label(), "Copiar prompt");
             assert!(items[1].is_separator());
-            assert_eq!(items[2].fields().unwrap().label(), "Edit prompt");
+            assert_eq!(items[2].fields().unwrap().label(), "Editar prompt");
             assert!(!items[2].fields().unwrap().is_disabled());
         });
     })
@@ -7191,8 +7194,8 @@ fn test_prompt_context_menu_items_for_agent_toolbelt_flag() {
                     .filter_map(|item| item.fields().map(|fields| fields.label()))
                     .collect::<Vec<_>>();
 
-                assert!(!labels.contains(&"Edit prompt"));
-                assert!(!labels.contains(&"Edit agent toolbelt"));
+                assert!(!labels.contains(&"Editar prompt"));
+                assert!(!labels.contains(&"Editar barra de ferramentas do agente"));
             });
         }
 
@@ -7204,8 +7207,8 @@ fn test_prompt_context_menu_items_for_agent_toolbelt_flag() {
                     .iter()
                     .filter_map(|item| item.fields().map(|fields| fields.label()))
                     .collect::<Vec<_>>();
-                assert!(!labels.contains(&"Edit prompt"));
-                assert!(labels.contains(&"Edit agent toolbelt"));
+                assert!(!labels.contains(&"Editar prompt"));
+                assert!(labels.contains(&"Editar barra de ferramentas do agente"));
             });
         }
     })
@@ -7215,7 +7218,7 @@ fn test_prompt_context_menu_items_for_agent_toolbelt_flag() {
 fn agent_footer_updates_chip_groups_when_side_assignment_changes() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
         terminal.update(&mut app, |view, ctx| {
@@ -7409,7 +7412,7 @@ fn test_scroll_position_doesnt_change_when_block_finished() {
 fn inline_agent_view_exits_when_tagged_in_long_running_command_is_tagged_out() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
 
@@ -7471,7 +7474,7 @@ fn inline_agent_view_exits_when_tagged_in_long_running_command_is_tagged_out() {
 fn ctrl_c_after_stop_takeover_cancels_conversation() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
         let pty_writes: Rc<RefCell<Vec<Vec<u8>>>> = Rc::new(RefCell::new(Vec::new()));
@@ -7531,7 +7534,7 @@ fn ctrl_c_after_stop_takeover_cancels_conversation() {
 fn ctrl_c_after_transfer_takeover_does_not_cancel_conversation() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
         let pty_writes: Rc<RefCell<Vec<Vec<u8>>>> = Rc::new(RefCell::new(Vec::new()));
@@ -7642,7 +7645,7 @@ fn start_conversation_with_running_agent_command(
 fn shared_session_cancel_action_interrupts_running_agent_command() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
         let pty_writes = capture_pty_writes(&mut app, &terminal);
@@ -7670,7 +7673,7 @@ fn shared_session_cancel_action_interrupts_running_agent_command() {
 fn shared_session_cancel_action_releases_agent_controlled_command_before_interrupting() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
         let pty_writes = capture_pty_writes(&mut app, &terminal);
@@ -7727,7 +7730,7 @@ fn shared_session_cancel_action_releases_agent_controlled_command_before_interru
 fn shared_session_cancel_action_ignores_unknown_and_finished_conversations() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
         let pty_writes = capture_pty_writes(&mut app, &terminal);
@@ -7773,7 +7776,7 @@ fn shared_session_cancel_action_ignores_unknown_and_finished_conversations() {
 fn completed_user_controlled_lrc_resumes_when_not_suppressed() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
         terminal.update(&mut app, |view, ctx| {
@@ -7832,7 +7835,7 @@ fn completed_user_controlled_lrc_resumes_when_not_suppressed() {
 fn completed_user_controlled_lrc_skips_resume_when_suppressed() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
         terminal.update(&mut app, |view, ctx| {
@@ -7880,7 +7883,7 @@ fn completed_user_controlled_lrc_skips_resume_when_suppressed() {
 fn inline_agent_view_persists_across_transfer_takeover_for_monitored_long_running_command() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
 
@@ -7962,7 +7965,7 @@ fn inline_agent_view_persists_across_transfer_takeover_for_monitored_long_runnin
 fn use_agent_footer_renders_for_transfer_handoff_even_when_user_command_footer_setting_disabled() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
         AISettings::handle(&app).update(&mut app, |settings, ctx| {
             let _ = settings
                 .should_render_use_agent_footer_for_user_commands
@@ -8091,7 +8094,7 @@ fn exiting_agent_view_removes_empty_conversations() {
 fn ctrl_c_exit_agent_view_requires_confirmation() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
 
@@ -8139,7 +8142,7 @@ fn ctrl_c_exit_agent_view_requires_confirmation() {
 fn ctrl_c_buffer_clear_then_exit_requires_three_presses_in_agent_view() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
 
@@ -8197,7 +8200,7 @@ fn ctrl_c_buffer_clear_then_exit_requires_three_presses_in_agent_view() {
 fn terminal_action_ctrl_c_exit_agent_view_requires_confirmation() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
 
@@ -8468,10 +8471,10 @@ fn cli_agent_rich_input_hint_text_mentions_active_cli_agent() {
         let _cli_rich = FeatureFlag::CLIAgentRichInput.override_enabled(true);
 
         for (agent, expected_hint_text) in [
-            (CLIAgent::Claude, "Enter prompt for Claude Code..."),
-            (CLIAgent::Gemini, "Enter prompt for Gemini..."),
-            (CLIAgent::Codex, "Enter prompt for Codex..."),
-            (CLIAgent::Unknown, "Tell the agent what to build..."),
+            (CLIAgent::Claude, "Digite o prompt para o Claude Code..."),
+            (CLIAgent::Gemini, "Digite o prompt para o Gemini..."),
+            (CLIAgent::Codex, "Digite o prompt para o Codex..."),
+            (CLIAgent::Unknown, "Diga ao agente o que construir..."),
         ] {
             let terminal = open_cli_agent_rich_input_for_agent(&mut app, agent);
             terminal.read(&app, |view, ctx| {
@@ -8518,7 +8521,7 @@ fn cli_agent_rich_input_shell_mode_uses_run_commands_hint_text() {
                 .editor()
                 .as_ref(ctx)
                 .placeholder_text("");
-            assert_eq!(placeholder_text, Some("Run commands"));
+            assert_eq!(placeholder_text, Some("Executar comandos"));
         });
     })
 }
@@ -9817,7 +9820,7 @@ fn linear_deeplink_populates_input_as_draft_when_not_in_agent_view() {
 
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
 
@@ -9863,7 +9866,7 @@ fn linear_deeplink_does_not_auto_submit_when_already_in_agent_view() {
 
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
 
@@ -9944,7 +9947,7 @@ fn linear_deeplink_via_default_entrypoint_does_not_auto_submit_in_fullscreen() {
 
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
 
@@ -10261,7 +10264,7 @@ fn cmd_k_does_not_clear_buffer_when_agent_is_driving_command() {
 fn cmd_k_in_agent_view_clears_active_block_not_full_buffer_when_agent_driving_command() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
 
@@ -10330,7 +10333,7 @@ fn cmd_k_in_agent_view_clears_active_block_not_full_buffer_when_agent_driving_co
 fn cmd_k_in_agent_view_cancels_in_progress_conversation_and_starts_new_one() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
-        FeatureFlag::AgentView.set_enabled(true);
+        let _agent_view_flag = FeatureFlag::AgentView.override_enabled(true);
 
         let terminal = add_window_with_terminal(&mut app, None);
 

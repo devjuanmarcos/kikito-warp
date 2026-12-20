@@ -4439,6 +4439,10 @@ impl PaneGroup {
                     .expect("IPaneType::Code must correspond to a CodePane"),
             ),
             IPaneType::CodeDiff => TypedPane::CodeDiff,
+            #[cfg(not(target_family = "wasm"))]
+            IPaneType::GitDiff => TypedPane::CodeDiff,
+            IPaneType::Browser => TypedPane::Other,
+            IPaneType::ApiClient => TypedPane::Other,
             IPaneType::File => TypedPane::File,
             IPaneType::Notebook => {
                 let is_plan = self

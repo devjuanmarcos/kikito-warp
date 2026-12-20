@@ -133,3 +133,86 @@ fn test_node_version() {
         Some("v18.0.0")
     );
 }
+
+#[test]
+fn cmd_exe_chip_commands_only_invoke_executables() {
+    use super::{kubernetes_current_context, shell_git_branch, shell_git_line_changes};
+
+    for generator in [
+        shell_git_branch(),
+        shell_git_line_changes(),
+        kubernetes_current_context(),
+    ] {
+        let command = generator
+            .cmd_exe_command()
+            .expect("chip should have a cmd.exe command");
+        let program = command.split_whitespace().next().unwrap();
+        assert!(
+            generator.dependencies().iter().any(|dep| dep == program),
+            "{command} should start with one of its dependencies"
+        );
+        // PowerShell-only syntax would be passed to cmd.exe verbatim.
+        for powershell_syntax in ["$", "{", "Split-Path", "Measure-Object"] {
+            assert!(
+                !command.contains(powershell_syntax),
+                "{command} contains {powershell_syntax}"
+            );
+        }
+    }
+}
+
+#[test]
+fn direct_git_branch_status_matches_shell_format() {
+    use warp_completer::completer::{CommandExitStatus, CommandOutput};
+
+    fn output(succeeded: bool, stdout: &str) -> CommandOutput {
+        CommandOutput {
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+            status: if succeeded {
+                CommandExitStatus::Success
+            } else {
+                CommandExitStatus::Failure
+            },
+            exit_code: None,
+        }
+    }
+    let format = |outputs: [CommandOutput; 3]| super::format_git_branch_status(&outputs);
+
+    assert_eq!(
+        format([
+            output(true, "main\n"),
+            output(true, "abc123\n"),
+            output(true, "2\t1500\t0\n"),
+        ]),
+        Some("main • ↑2 ↓999+\n".to_owned())
+    );
+    assert_eq!(
+        format([
+            output(true, "main\n"),
+            output(true, "abc123\n"),
+            output(true, "0\t0\t3\n"),
+        ]),
+        Some("main • ⇅\n".to_owned())
+    );
+    assert_eq!(
+        format([
+            output(false, ""),
+            output(true, "abc123\n"),
+            output(false, "fatal: no upstream"),
+        ]),
+        Some("abc123\n".to_owned())
+    );
+    assert_eq!(
+        format([
+            output(true, "main\n"),
+            output(true, "abc123\n"),
+            output(true, "0\t0\t0\n"),
+        ]),
+        Some("main\n".to_owned())
+    );
+    assert_eq!(
+        format([output(false, ""), output(false, ""), output(false, "")]),
+        None
+    );
+}

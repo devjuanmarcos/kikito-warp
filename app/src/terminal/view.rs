@@ -383,6 +383,7 @@ use crate::settings_view::{SettingsSection, flags};
 use crate::shell_indicator::ShellIndicatorType;
 use crate::terminal::alias::{AliasedCommand, check_for_alias_async};
 use crate::terminal::alt_screen::alt_screen_element::AltScreenElement;
+use crate::terminal::alt_screen::mouse_report_filter::{MouseReportFilter, MouseTrackingModes};
 use crate::terminal::alt_screen::should_intercept_scroll;
 use crate::terminal::alt_screen_reporting::{AltScreenReporting, AltScreenReportingChangedEvent};
 use crate::terminal::block_filter::{
@@ -429,7 +430,7 @@ use crate::terminal::input::{
 };
 use crate::terminal::keys::TerminalKeybindings;
 use crate::terminal::ligature_settings::{LigatureSettings, should_use_ligature_rendering};
-use crate::terminal::links::should_directly_open_link;
+use crate::terminal::links::{LinkOpenTarget, link_open_target, should_directly_open_link};
 #[cfg(feature = "local_tty")]
 use crate::terminal::local_tty::get_shell_starter;
 #[cfg(feature = "local_tty")]
@@ -2556,6 +2557,8 @@ pub struct TerminalView {
     /// Whether there is an active text selection.
     is_selecting: bool,
 
+    alt_mouse_report_filter: MouseReportFilter,
+
     context_menu: ViewHandle<Menu<TerminalAction>>,
 
     /// None iff there is no context menu open currently.
@@ -2715,6 +2718,10 @@ pub struct TerminalView {
 
     /// Whether or not this terminal session was ever active.
     was_ever_visible: bool,
+
+    /// Whether the workspace currently shows this terminal (its tab is the active one). Periodic
+    /// background work such as chip and PR-info refreshes pauses while it's `false`.
+    on_screen: bool,
 
     /// The [`EntityId`] for this terminal view.
     view_id: EntityId,
@@ -4391,6 +4398,7 @@ impl TerminalView {
             alt_screen_scroll_top: Lines::zero(),
             horizontal_clipped_scroll_state: Default::default(),
             is_selecting: false,
+            alt_mouse_report_filter: Default::default(),
             context_menu_state: None,
             context_menu,
             hovered_secret: None,
@@ -4447,6 +4455,7 @@ impl TerminalView {
             tips_completed: resources.tips_completed.clone(),
             privacy_settings_snapshot: privacy_settings_handle.as_ref(ctx).get_snapshot(ctx),
             was_ever_visible: false,
+            on_screen: true,
             view_id: ctx.view_id(),
             current_state: TerminalViewStateChange::default(),
             did_notify_long_running: false,
@@ -5156,6 +5165,8 @@ impl TerminalView {
     fn clear_git_repo_status_subscription(&mut self, ctx: &mut ViewContext<Self>) {
         let git_repo_status = self.git_repo_status.take();
         if let Some(handle) = &git_repo_status {
+            let view_id = self.view_id;
+            handle.update(ctx, |model, ctx| model.remove_consumer(view_id, ctx));
             ctx.unsubscribe_to_model(handle);
         }
         self.clear_github_repo_model(ctx);
@@ -5190,6 +5201,10 @@ impl TerminalView {
         // directly, but keep cleanup paired with the owned handle in case that
         // changes. The prompt's own subscription is removed above while the
         // strong handle is still alive.
+        let view_id = self.view_id;
+        handle.update(ctx, |model, ctx| {
+            model.set_consumer_on_screen(view_id, false, ctx);
+        });
         ctx.unsubscribe_to_model(&handle);
     }
 
@@ -5322,6 +5337,12 @@ impl TerminalView {
                 Ok(handle) => {
                     let weak_for_prompt = handle.downgrade();
                     let weak_for_context = handle.downgrade();
+                    if self.on_screen {
+                        let view_id = self.view_id;
+                        handle.update(ctx, |model, ctx| {
+                            model.set_consumer_on_screen(view_id, true, ctx);
+                        });
+                    }
                     self.github_repo_model = Some(handle);
                     self.current_prompt.update(ctx, |prompt_type, ctx| {
                         if let PromptType::Dynamic { prompt } = prompt_type {
@@ -5399,6 +5420,10 @@ impl TerminalView {
                     me.handle_git_repo_status_event(ctx);
                 });
                 let weak_for_prompt = handle.downgrade();
+                let (view_id, on_screen) = (self.view_id, self.on_screen);
+                handle.update(ctx, |model, ctx| {
+                    model.set_consumer_on_screen(view_id, on_screen, ctx);
+                });
                 self.git_repo_status = Some(handle);
                 self.current_prompt.update(ctx, |prompt_type, ctx| {
                     if let PromptType::Dynamic { prompt } = prompt_type {
@@ -9742,6 +9767,33 @@ impl TerminalView {
         self.was_ever_visible
     }
 
+    /// Records whether the workspace shows this terminal, pausing periodic chip, git status and
+    /// PR-info refreshes while it doesn't and refreshing them as soon as it does again.
+    pub fn set_on_screen(&mut self, on_screen: bool, ctx: &mut ViewContext<Self>) {
+        if self.on_screen == on_screen {
+            return;
+        }
+        self.on_screen = on_screen;
+        self.current_prompt.update(ctx, |prompt_type, ctx| {
+            if let PromptType::Dynamic { prompt } = prompt_type {
+                prompt.update(ctx, |current_prompt, ctx| {
+                    current_prompt.set_on_screen(on_screen, ctx);
+                });
+            }
+        });
+        let view_id = self.view_id;
+        if let Some(handle) = self.github_repo_model.clone() {
+            handle.update(ctx, |model, ctx| {
+                model.set_consumer_on_screen(view_id, on_screen, ctx);
+            });
+        }
+        if let Some(handle) = self.git_repo_status.clone() {
+            handle.update(ctx, |model, ctx| {
+                model.set_consumer_on_screen(view_id, on_screen, ctx);
+            });
+        }
+    }
+
     pub fn content_element_height_lines(&self, app: &AppContext) -> Lines {
         element_size_at_last_frame(&self.content_element_position_id, self.window_id, app)
             .map(|size| Pixels::new(size.y()))
@@ -10265,12 +10317,30 @@ impl TerminalView {
             model.block_list_mut().update_active_block_height();
         }
         self.maybe_emit_terminal_view_state_changed_for_long_running_block(ctx);
+
+        // Output from terminals in hidden tabs/projects (agent spinners, dev servers) would
+        // otherwise redraw the whole window on every wakeup. The model has already consumed the
+        // output above; rendering is deferred until the view is painted again.
+        if !self.is_on_screen(ctx) {
+            self.use_agent_footer.update(ctx, |footer, ctx| {
+                footer.notify_and_notify_children_when_painted(ctx);
+            });
+            ctx.notify_when_painted();
+            return;
+        }
+
         self.use_agent_footer.update(ctx, |footer, ctx| {
             footer.notify_and_notify_children(ctx);
         });
 
         // Need to re-render both the alt screen and the blocklist on keypresses.
         ctx.notify();
+    }
+
+    /// Whether this terminal was painted in its window's most recent frame. Terminals in
+    /// inactive tabs, unselected projects, or hidden panes are not on screen.
+    fn is_on_screen(&self, ctx: &ViewContext<Self>) -> bool {
+        ctx.was_painted_in_last_frame()
     }
 
     /// This function is invoked whenever we detect an SSH ControlMaster error,
@@ -11499,7 +11569,11 @@ impl TerminalView {
 
             if let Some(termination_reason) = termination_reason {
                 let (shell_path, shell_type) = self.get_shell_starter_local(ctx).unzip();
-                let antivirus_name = AntivirusInfo::as_ref(ctx).get();
+                // Telemetry-only singletons may be absent in harnesses that don't register them.
+                let antivirus_name = ctx
+                    .has_singleton_model::<AntivirusInfo>()
+                    .then(|| AntivirusInfo::as_ref(ctx).get().map(ToOwned::to_owned))
+                    .flatten();
 
                 let long_os_version = crate::system::long_os_version(ctx);
 
@@ -11509,7 +11583,7 @@ impl TerminalView {
                         shell_path,
                         reason: termination_reason,
                         reason_details: termination_details,
-                        antivirus_name: antivirus_name.map(ToOwned::to_owned),
+                        antivirus_name,
                         long_os_version,
                         exit_reason: exit_reason.map(|exit_reason| format!("{exit_reason:?}")),
                     },
@@ -12543,7 +12617,10 @@ impl TerminalView {
                     );
                     self.input.update(ctx, |input, ctx| {
                         input.editor().update(ctx, |editor, ctx| {
-                            editor.set_interaction_state(crate::editor::InteractionState::Disabled, ctx);
+                            editor.set_interaction_state(
+                                crate::editor::InteractionState::Disabled,
+                                ctx,
+                            );
                         });
                     });
                     return;
@@ -14458,7 +14535,6 @@ impl TerminalView {
         // underlines to valid commands.
         let input = self.input().clone();
         let session_clone = session.clone();
-        let session_clone2 = session.clone();
         ctx.spawn(
             async move { session.load_external_commands().await },
             move |me, _, ctx| {
@@ -14473,11 +14549,7 @@ impl TerminalView {
         );
 
         ctx.background_executor()
-            .spawn(async move { session_clone.load_all_function_names().await })
-            .detach();
-
-        ctx.background_executor()
-            .spawn(async move { session_clone2.load_all_builtins().await })
+            .spawn(async move { session_clone.load_all_functions_and_builtins().await })
             .detach();
 
         // If we were waiting for a successful warpification, it's come. Stop the timeout.
@@ -18865,9 +18937,16 @@ impl TerminalView {
     }
 
     fn alt_mouse_action(&mut self, mouse_state: &MouseState, ctx: &mut ViewContext<Self>) {
-        let escape_sequences = mouse_state
-            .to_escape_sequence(self.model.lock().deref())
-            .unwrap();
+        let escape_sequences = {
+            let model = self.model.lock();
+            if !self
+                .alt_mouse_report_filter
+                .should_report(mouse_state, MouseTrackingModes::from_model(&model))
+            {
+                return;
+            }
+            mouse_state.to_escape_sequence(model.deref()).unwrap()
+        };
         self.write_user_bytes_to_pty(escape_sequences, ctx);
     }
 
@@ -19393,30 +19472,34 @@ impl TerminalView {
     }
 
     fn maybe_open_link(&mut self, position: &WithinModel<Point>, ctx: &mut ViewContext<Self>) {
-        let Some(link) = self.highlighted_link.as_ref() else {
-            return;
-        };
+        // The hover state can be missing or stale at click time (e.g. the click that activates
+        // the window, or a TUI redraw since the last hover), so fall back to the link under the
+        // click itself.
+        let link = self
+            .highlighted_link
+            .clone_inner()
+            .filter(|link| link.contains(position))
+            .or_else(|| self.link_at_point(position));
 
         match link {
             #[cfg(feature = "local_fs")]
-            GridHighlightedLink::File(link) if link.contains(position) => {
+            Some(GridHighlightedLink::File(link)) => {
                 let link = link.get_inner();
                 if let Some(path) = link.absolute_path() {
                     self.open_file_path(path, link.line_and_column_num, ctx);
                 }
             }
-            GridHighlightedLink::Url(url) if url.contains(position) => {
+            Some(GridHighlightedLink::Url(url)) => {
                 let uri = self
                     .model
                     .lock()
-                    .link_at_range(url, RespectObfuscatedSecrets::No);
-                ctx.notify();
-                ctx.open_url(&uri);
+                    .link_at_range(&url, RespectObfuscatedSecrets::No);
+                self.open_terminal_link_target(&uri, ctx);
             }
-            GridHighlightedLink::Hyperlink { link, uri } if link.contains(position) => {
-                self.open_hyperlink_uri(uri, ctx);
+            Some(GridHighlightedLink::Hyperlink { uri, .. }) => {
+                self.open_terminal_link_target(&uri, ctx);
             }
-            _ => (),
+            None => (),
         }
 
         if self.highlighted_link.take(&mut self.model.lock()).is_some() {
@@ -19425,8 +19508,38 @@ impl TerminalView {
         }
     }
 
-    /// Open an OSC 8 hyperlink URI. The URI comes from untrusted terminal
-    /// output, so it is only opened if it parses as a URL.
+    /// The OSC 8 hyperlink or auto-detected URL at `position`, ignoring hover state.
+    fn link_at_point(&self, position: &WithinModel<Point>) -> Option<GridHighlightedLink> {
+        let model = self.model.lock();
+        if let Some((link, uri)) = model.hyperlink_at_point(position) {
+            return Some(GridHighlightedLink::Hyperlink { link, uri });
+        }
+        model.url_at_point(position).map(GridHighlightedLink::Url)
+    }
+
+    /// Opens a link target taken from terminal output (an OSC 8 URI or detected URL text): web
+    /// and mail URLs go to the system browser, `file:` URLs to the file opener, and anything else
+    /// is dropped. See [`link_open_target`].
+    fn open_terminal_link_target(&mut self, uri: &str, ctx: &mut ViewContext<Self>) {
+        match link_open_target(uri) {
+            Some(LinkOpenTarget::Url(url)) => {
+                ctx.notify();
+                ctx.open_url(&url);
+            }
+            #[cfg(feature = "local_fs")]
+            Some(LinkOpenTarget::LocalPath(path)) if path.exists() => {
+                self.open_file_path(path, None, ctx);
+            }
+            Some(LinkOpenTarget::LocalPath(_)) => {
+                log::warn!("Not opening terminal file link: the path is not available locally");
+            }
+            None => {
+                log::warn!("Not opening terminal link: unsupported or relative link target");
+            }
+        }
+    }
+
+    /// Opens the URL of a hyperlink in Warp's own formatted text, if it parses as a URL.
     fn open_hyperlink_uri(&self, uri: &str, ctx: &mut ViewContext<Self>) {
         if url::Url::parse(uri).is_err() {
             return;
@@ -24913,6 +25026,7 @@ impl TerminalView {
         .finish()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_label_element(
         index: BlockIndex,
         model: &TerminalModel,
@@ -24920,6 +25034,7 @@ impl TerminalView {
         sessions: &Sessions,
         padding_x: Pixels,
         tool_tip_below_button: bool,
+        animate_duration: bool,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
         let terminal_theme_prompt: ColorU = appearance
@@ -24938,7 +25053,7 @@ impl TerminalView {
 
         let mut label_row = Flex::row().with_child(prompt);
 
-        let is_live = Self::is_block_duration_live(model, index);
+        let is_live = animate_duration && Self::is_block_duration_live(model, index);
         if let Some(duration_string) = Self::block_duration_text(model, index) {
             let duration = Text::new_inline(
                 duration_string,
@@ -24995,7 +25110,7 @@ impl TerminalView {
             } else {
                 duration
             });
-        } else if Self::is_block_executing(model, index) {
+        } else if animate_duration && Self::is_block_executing(model, index) {
             // Block is executing but less than 1 second has elapsed — no duration
             // text to show yet. Add an invisible LiveElement to kick off the
             // repaint timer so the counter appears as soon as 1s elapses.
@@ -25415,6 +25530,7 @@ impl TerminalView {
             TerminalSettings::as_ref(app).terminal_spacing(appearance.line_height_ratio(), app);
 
         let enforce_minimum_contrast = *FontSettings::as_ref(app).enforce_minimum_contrast;
+        let window_id = self.window_id;
 
         let mut element = BlockListElement::new(
             self.model.clone(),
@@ -25427,6 +25543,9 @@ impl TerminalView {
             enforce_minimum_contrast,
             appearance,
             Box::new(move |range, label_mouse_states, model, app| {
+                // Each live counter tick repaints the whole window, so only tick while the
+                // window is active; it catches up on the redraw that activation triggers.
+                let animate_duration = app.windows().state().active_window == Some(window_id);
                 range
                     .iter()
                     .enumerate()
@@ -25438,6 +25557,7 @@ impl TerminalView {
                             sessions.as_ref(app),
                             padding_x,
                             i == 0,
+                            animate_duration,
                             Appearance::as_ref(app),
                         );
                         // Special-case the last block so there is a reliable way to target it
@@ -29548,6 +29668,8 @@ impl View for TerminalView {
     }
 
     fn on_focus(&mut self, focus_ctx: &FocusContext, ctx: &mut ViewContext<Self>) {
+        // A focused terminal is shown, whichever path brought it on screen.
+        self.set_on_screen(true, ctx);
         if focus_ctx.is_self_focused() {
             self.maybe_report_focus_in(ctx);
             ctx.dispatch_typed_action(&PaneGroupAction::HandleFocusChange);

@@ -1,5 +1,6 @@
 pub mod active_session;
 pub mod command_executor;
+mod command_name_cache;
 
 use std::collections::{HashMap, HashSet};
 #[cfg(windows)]
@@ -42,9 +43,12 @@ use crate::features::FeatureFlag;
 use crate::remote_server::manager::{RemoteServerManager, RemoteServerManagerEvent};
 use crate::server::telemetry::{BootstrappingInfo, TelemetryEvent};
 use crate::terminal::event::{ExecutedExecutorCommandEvent, RemoteServerSetupState};
-use crate::terminal::shell::{Shell, ShellType};
+use crate::terminal::shell::{
+    Shell, ShellType, split_functions_and_builtins_output, windows_executables_on_path,
+};
 use crate::terminal::warpify::SubshellSource;
 use crate::terminal::{History, ShellHost, ShellLaunchData};
+use command_name_cache::{ExecutablesKey, FunctionsAndBuiltins, ShellProcessKey};
 
 #[derive(thiserror::Error, Debug)]
 #[allow(
@@ -75,6 +79,38 @@ impl ErrorExt for ReadHistoryContentsError {
     }
 }
 register_error!(ReadHistoryContentsError);
+
+fn names_not_in(names: &HashSet<SmolStr>, existing: &HashSet<SmolStr>) -> HashSet<SmolStr> {
+    names.difference(existing).cloned().collect()
+}
+
+fn parse_functions_and_builtins_output(
+    output: Result<CommandOutput>,
+) -> Option<FunctionsAndBuiltins> {
+    let output = match output {
+        Ok(output) if output.status == CommandExitStatus::Success => output,
+        Ok(_) => {
+            log::warn!("Command for function and builtin names returned non-success status");
+            return None;
+        }
+        Err(e) => {
+            log::warn!("Failed to load function and builtin names: {e:#}");
+            return None;
+        }
+    };
+    let output = match output.to_string() {
+        Ok(output) => output,
+        Err(e) => {
+            log::warn!("Failed to decode function and builtin names output: {e:#}");
+            return None;
+        }
+    };
+    let (function_names, builtin_names) = split_functions_and_builtins_output(&output);
+    Some(FunctionsAndBuiltins {
+        function_names: function_names.into_iter().map(Into::into).collect(),
+        builtin_names: builtin_names.into_iter().map(Into::into).collect(),
+    })
+}
 
 #[cfg(windows)]
 fn powershell_read_all_text_command(path: &OsStr) -> OsString {
@@ -946,8 +982,7 @@ pub struct Session {
     /// swapped after a remote server reconnect (via `set_command_executor`).
     command_executor: RwLock<Arc<dyn CommandExecutor>>,
     load_external_commands_future: OnceCell<Shared<BoxFuture<'static, ()>>>,
-    load_all_function_names_future: OnceCell<Shared<BoxFuture<'static, ()>>>,
-    load_all_builtins_future: OnceCell<Shared<BoxFuture<'static, ()>>>,
+    load_functions_and_builtins_future: OnceCell<Shared<BoxFuture<'static, ()>>>,
     command_case_sensitivity: TopLevelCommandCaseSensitivity,
     /// The authoritative session type, initially derived from the
     /// [`BootstrapSessionType`] in `SessionInfo` and updated by [`Sessions`]
@@ -976,8 +1011,7 @@ impl Session {
             additional_builtin_names: OnceCell::new(),
             command_executor: RwLock::new(command_executor),
             load_external_commands_future: Default::default(),
-            load_all_function_names_future: Default::default(),
-            load_all_builtins_future: Default::default(),
+            load_functions_and_builtins_future: Default::default(),
             command_case_sensitivity,
             session_type: Mutex::new(session_type),
         }
@@ -1164,6 +1198,31 @@ impl Session {
             .is_some()
     }
 
+    /// Whether commands executed with `run_command_in_same_shell_as_session: false` run through
+    /// `cmd.exe` rather than in the session's shell, so `cmd.exe` syntax is valid for them.
+    pub fn can_run_commands_through_cmd_exe(&self) -> bool {
+        cfg!(windows)
+            && self.info.shell.shell_type() == ShellType::PowerShell
+            && self.local_executor_shell_path().is_some()
+    }
+
+    /// Returns `Some` with the shell path of the session's [`LocalCommandExecutor`] (itself
+    /// optional), or `None` when the session's commands don't run as local processes.
+    fn local_executor_shell_path(&self) -> Option<Option<PathBuf>> {
+        #[cfg(feature = "local_tty")]
+        {
+            self.command_executor
+                .read()
+                .as_any()
+                .downcast_ref::<LocalCommandExecutor>()
+                .map(|executor| executor.local_shell_path().map(Path::to_path_buf))
+        }
+        #[cfg(not(feature = "local_tty"))]
+        {
+            None
+        }
+    }
+
     /// Returns `true` if already attempted to load external commands for the `Session`.
     pub fn has_attempted_to_load_external_commands(&self) -> bool {
         self.load_external_commands_future.get().is_some()
@@ -1174,94 +1233,86 @@ impl Session {
         self.external_commands.get().is_some()
     }
 
-    /// Asynchronously collects all function names via an in-band shell command.
-    pub async fn load_all_function_names(&self) {
+    /// Asynchronously collects the function and builtin (cmdlet) names that bootstrap did not
+    /// report, using a single shell command.
+    ///
+    /// Concurrent and repeated calls share one load, like [`Self::load_external_commands`].
+    pub async fn load_all_functions_and_builtins(&self) {
         let Some(command) = self
             .info
             .shell
             .shell_type()
-            .shell_command_to_get_all_functions()
+            .shell_command_to_get_all_functions_and_builtins()
         else {
             return;
         };
-        self.load_deferred_name_set(
-            command,
-            &self.info.function_names,
-            &self.additional_function_names,
-            &self.load_all_function_names_future,
-            "function",
-        )
-        .await;
-    }
 
-    /// Asynchronously collects all builtin (cmdlet) names via an in-band shell command.
-    pub async fn load_all_builtins(&self) {
-        let Some(command) = self
-            .info
-            .shell
-            .shell_type()
-            .shell_command_to_get_all_builtins()
-        else {
-            return;
-        };
-        self.load_deferred_name_set(
-            command,
-            &self.info.builtins,
-            &self.additional_builtin_names,
-            &self.load_all_builtins_future,
-            "builtin",
-        )
-        .await;
-    }
-
-    /// Shared helper for [`Self::load_all_function_names`] and [`Self::load_all_builtins`].
-    async fn load_deferred_name_set(
-        &self,
-        command: &'static str,
-        existing: &HashSet<SmolStr>,
-        storage: &OnceCell<HashSet<SmolStr>>,
-        future_cell: &OnceCell<Shared<BoxFuture<'static, ()>>>,
-        label: &'static str,
-    ) {
         let (load_future, receiver) = (async {
-            let result = self
-                .execute_command(command, None, None, ExecuteCommandOptions::default())
-                .await;
-
-            let new_names: HashSet<SmolStr> = match result {
-                Ok(output) if output.status == CommandExitStatus::Success => {
-                    match output.to_string() {
-                        Ok(output_string) => output_string
-                            .lines()
-                            .filter(|name| !name.is_empty() && !existing.contains(*name))
-                            .map(Into::into)
-                            .collect(),
-                        Err(e) => {
-                            log::warn!("Failed to decode {label} names output: {e:#}");
-                            HashSet::new()
-                        }
-                    }
-                }
-                Ok(_) => {
-                    log::warn!("In-band command for {label} names returned non-success status");
-                    HashSet::new()
-                }
-                Err(e) => {
-                    log::warn!("Failed to load {label} names: {e:#}");
-                    HashSet::new()
-                }
+            let names = self.functions_and_builtins_lookup(command).await;
+            let (function_names, builtin_names) = match names.as_deref() {
+                Some(names) => (
+                    names_not_in(&names.function_names, &self.info.function_names),
+                    names_not_in(&names.builtin_names, &self.info.builtins),
+                ),
+                None => Default::default(),
             };
 
-            if storage.set(new_names).is_err() {
-                log::warn!("Additional {label} names were already set for this session.");
+            if self.additional_function_names.set(function_names).is_err()
+                || self.additional_builtin_names.set(builtin_names).is_err()
+            {
+                log::warn!(
+                    "Additional function and builtin names were already set for this session."
+                );
             }
         })
         .remote_handle();
 
-        match future_cell.try_insert(receiver.boxed().shared()) {
+        match self
+            .load_functions_and_builtins_future
+            .try_insert(receiver.boxed().shared())
+        {
             Ok(_) => load_future.await,
             Err((existing_receiver, _)) => existing_receiver.clone().await,
         };
+    }
+
+    /// Runs `command` to list function and builtin names. For local sessions the result is shared
+    /// with every other local session using the same shell, since the command runs in a fresh
+    /// profile-less process whose output does not depend on session state.
+    fn functions_and_builtins_lookup(
+        &self,
+        command: &'static str,
+    ) -> BoxFuture<'static, Option<Arc<FunctionsAndBuiltins>>> {
+        let cache_key = self
+            .local_executor_shell_path()
+            .map(|shell_path| ShellProcessKey {
+                shell_path: shell_path.map(|path| path.to_string_lossy().into_owned()),
+                path: self.info.path.clone(),
+            });
+        let executor = self.command_executor.read().clone();
+        let shell = self.info.shell.clone();
+        let load = move || {
+            async move {
+                let output = executor
+                    .execute_command(
+                        command,
+                        &shell,
+                        None,
+                        None,
+                        ExecuteCommandOptions::default(),
+                    )
+                    .await;
+                parse_functions_and_builtins_output(output)
+            }
+            .boxed()
+        };
+
+        match cache_key {
+            Some(cache_key) => command_name_cache::FUNCTIONS_AND_BUILTINS
+                .get_or_load(cache_key, load)
+                .boxed(),
+            None => load().map(|names| names.map(Arc::new)).boxed(),
+        }
     }
 
     /// Asynchronously loads the external commands.
@@ -1277,64 +1328,13 @@ impl Session {
     /// which we have access to at this point.
     pub async fn load_external_commands(&self) {
         let (load_future, receiver) = (async {
-            let shell = self.info.shell.clone();
-            let shell_command_to_get_executables =
-                shell.shell_type().shell_command_to_get_executables();
-            let env_vars = self
-                .info
-                .path
-                .as_deref()
-                .map(|path| HashMap::from_iter([("PATH".to_string(), path.to_string())]));
-
-            let result = self
-                .execute_command(
-                    shell_command_to_get_executables,
-                    None,
-                    env_vars,
-                    ExecuteCommandOptions::default(),
-                )
-                .await;
-
-            let is_msys2 =
-                self.info.launch_data.as_ref().is_some_and(|launch_data| {
-                    matches!(launch_data, ShellLaunchData::MSYS2 { .. })
-                });
-            // We gather the external Windows-specific commands by using PowerShell because
-            // Git Bash's `compgen` is slow at gathering these. The Git Bash-specific commands
-            // like ls.exe are retrieved above.
-            let mut new_commands = if is_msys2 {
-                let env_vars = self
-                    .info
-                    .path
-                    .as_deref()
-                    .map(|path| HashMap::from_iter([("PATH".to_string(), path.to_string())]));
-                let executor = self.command_executor.read().clone();
-                let windows_results = executor
-                    .execute_command(
-                        ShellType::PowerShell.shell_command_to_get_executables(),
-                        &Shell::new(ShellType::PowerShell, None, None, Default::default(), None),
-                        None,
-                        env_vars,
-                        ExecuteCommandOptions::default(),
-                    )
-                    .await;
-                HashSet::from_iter(
-                    ShellType::PowerShell
-                        .executables_from_shell_command_output(
-                            windows_results,
-                            false, /* is_msys2 */
-                        )
-                        .into_iter(),
-                )
-            } else {
-                HashSet::new()
+            let new_commands = match self.native_windows_executables_lookup() {
+                Some(lookup) => lookup
+                    .await
+                    .map(|commands| commands.as_ref().clone())
+                    .unwrap_or_default(),
+                None => self.load_external_commands_via_shell().await,
             };
-            new_commands.extend(
-                shell
-                    .shell_type()
-                    .executables_from_shell_command_output(result, is_msys2)
-                    .into_iter(),
-            );
             if self.external_commands.set(new_commands).is_err() {
                 log::warn!("External commands should only be loaded once per session.");
             }
@@ -1348,6 +1348,106 @@ impl Session {
             Ok(_) => load_future.await,
             Err((existing_receiver, _)) => existing_receiver.clone().await,
         };
+    }
+
+    /// For local PowerShell sessions on Windows, returns a lookup that enumerates PATH × PATHEXT
+    /// directly (shared across sessions with the same PATH), because spawning Windows PowerShell
+    /// just to run `Get-Command` costs seconds of CPU per session.
+    fn native_windows_executables_lookup(
+        &self,
+    ) -> Option<command_name_cache::SharedLookup<HashSet<SmolStr>>> {
+        if !cfg!(windows) || self.info.shell.shell_type() != ShellType::PowerShell {
+            return None;
+        }
+        self.local_executor_shell_path()?;
+
+        let path = self
+            .info
+            .path
+            .clone()
+            .or_else(|| std::env::var("PATH").ok())?;
+        let pathext = std::env::var("PATHEXT").ok();
+        let cache_key = ExecutablesKey {
+            path: path.clone(),
+            pathext: pathext.clone(),
+        };
+        Some(
+            command_name_cache::EXECUTABLES.get_or_load(cache_key, move || {
+                async move {
+                    Some(
+                        blocking::unblock(move || {
+                            windows_executables_on_path(&path, pathext.as_deref())
+                        })
+                        .await,
+                    )
+                }
+                .boxed()
+            }),
+        )
+    }
+
+    /// Lists the executables on PATH by running a shell command in the session's context.
+    async fn load_external_commands_via_shell(&self) -> HashSet<SmolStr> {
+        let shell = self.info.shell.clone();
+        let shell_command_to_get_executables =
+            shell.shell_type().shell_command_to_get_executables();
+        let env_vars = self
+            .info
+            .path
+            .as_deref()
+            .map(|path| HashMap::from_iter([("PATH".to_string(), path.to_string())]));
+
+        let result = self
+            .execute_command(
+                shell_command_to_get_executables,
+                None,
+                env_vars,
+                ExecuteCommandOptions::default(),
+            )
+            .await;
+
+        let is_msys2 = self
+            .info
+            .launch_data
+            .as_ref()
+            .is_some_and(|launch_data| matches!(launch_data, ShellLaunchData::MSYS2 { .. }));
+        // We gather the external Windows-specific commands by using PowerShell because
+        // Git Bash's `compgen` is slow at gathering these. The Git Bash-specific commands
+        // like ls.exe are retrieved above.
+        let mut new_commands = if is_msys2 {
+            let env_vars = self
+                .info
+                .path
+                .as_deref()
+                .map(|path| HashMap::from_iter([("PATH".to_string(), path.to_string())]));
+            let executor = self.command_executor.read().clone();
+            let windows_results = executor
+                .execute_command(
+                    ShellType::PowerShell.shell_command_to_get_executables(),
+                    &Shell::new(ShellType::PowerShell, None, None, Default::default(), None),
+                    None,
+                    env_vars,
+                    ExecuteCommandOptions::default(),
+                )
+                .await;
+            HashSet::from_iter(
+                ShellType::PowerShell
+                    .executables_from_shell_command_output(
+                        windows_results,
+                        false, /* is_msys2 */
+                    )
+                    .into_iter(),
+            )
+        } else {
+            HashSet::new()
+        };
+        new_commands.extend(
+            shell
+                .shell_type()
+                .executables_from_shell_command_output(result, is_msys2)
+                .into_iter(),
+        );
+        new_commands
     }
 
     /// All of the top-level commands within this session. This includes executables on the
@@ -1612,6 +1712,37 @@ impl Session {
                 execute_command_options,
             )
             .await
+    }
+
+    /// Runs `program` with `args` directly as a local process, without any shell. Returns `None`
+    /// when the session's commands don't run as local processes.
+    pub async fn execute_program(
+        &self,
+        program: &str,
+        args: &[String],
+        current_dir_path: Option<&str>,
+        environment_variables: Option<HashMap<String, String>>,
+    ) -> Option<Result<CommandOutput>> {
+        #[cfg(feature = "local_tty")]
+        {
+            let executor = self.command_executor.read().clone();
+            let local = executor.as_any().downcast_ref::<LocalCommandExecutor>()?;
+            Some(
+                local
+                    .execute_local_program(program, args, current_dir_path, environment_variables)
+                    .await,
+            )
+        }
+        #[cfg(not(feature = "local_tty"))]
+        {
+            let _ = (program, args, current_dir_path, environment_variables);
+            None
+        }
+    }
+
+    /// Whether commands of this session run as local processes, so programs can be run directly.
+    pub fn runs_commands_as_local_processes(&self) -> bool {
+        self.local_executor_shell_path().is_some()
     }
 
     /// Whether the backing executor for the session supports execution of commands in parallel.
@@ -1884,9 +2015,8 @@ pub mod testing {
                 command_case_sensitivity: TopLevelCommandCaseSensitivity::CaseSensitive,
                 session_type: Mutex::new(session_type),
                 additional_function_names: Default::default(),
-                load_all_function_names_future: Default::default(),
                 additional_builtin_names: Default::default(),
-                load_all_builtins_future: Default::default(),
+                load_functions_and_builtins_future: Default::default(),
             }
         }
 
@@ -1903,9 +2033,8 @@ pub mod testing {
                 command_case_sensitivity: TopLevelCommandCaseSensitivity::CaseSensitive,
                 session_type: Mutex::new(session_type),
                 additional_function_names: Default::default(),
-                load_all_function_names_future: Default::default(),
                 additional_builtin_names: Default::default(),
-                load_all_builtins_future: Default::default(),
+                load_functions_and_builtins_future: Default::default(),
             }
         }
 

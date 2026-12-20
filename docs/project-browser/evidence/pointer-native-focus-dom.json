@@ -1,0 +1,40 @@
+[
+  {
+    "url": "http://127.0.0.1:55162/",
+    "state": {
+      "scrollX": 0,
+      "scrollY": 100,
+      "hovering": false,
+      "cssHover": false,
+      "focused": false,
+      "wheels": [
+        {
+          "x": 400,
+          "y": 236,
+          "dx": 0,
+          "dy": 100
+        }
+      ],
+      "clicks": []
+    }
+  },
+  {
+    "url": "http://127.0.0.1:55162/?page=2",
+    "state": {
+      "scrollX": 0,
+      "scrollY": 100,
+      "hovering": false,
+      "cssHover": false,
+      "focused": false,
+      "wheels": [
+        {
+          "x": 260,
+          "y": 236,
+          "dx": 0,
+          "dy": 100
+        }
+      ],
+      "clicks": []
+    }
+  }
+]

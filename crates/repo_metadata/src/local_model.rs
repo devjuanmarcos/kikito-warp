@@ -42,6 +42,7 @@ pub struct RepoContents<'a> {
 
 use warp_util::standardized_path::StandardizedPath;
 
+use crate::auto_index::AutoIndexScheduler;
 #[cfg(feature = "local_fs")]
 use crate::entry::LAZY_LOAD_FILE_LIMIT;
 use crate::entry::{
@@ -58,7 +59,10 @@ cfg_if::cfg_if! {
     if #[cfg(feature = "local_fs")] {
         use notify_debouncer_full::notify::RecursiveMode;
         use crate::entry::repo_watch_filter;
-        use crate::repositories::{DetectedRepositories, DetectedRepositoriesEvent};
+        use crate::auto_index::{AutoIndexDecision, AutoIndexRequest, is_non_code_folder};
+        use crate::repositories::{
+            DetectedRepositories, DetectedRepositoriesEvent, RepoDetectionSource,
+        };
         use crate::watcher::DirectoryWatcher;
         use watcher::{BulkFilesystemWatcher, BulkFilesystemWatcherEvent};
         use warpui_core::SingletonEntity as _;
@@ -286,6 +290,8 @@ pub struct LocalRepoMetadataModel {
     /// [`RepoWatch`].
     #[cfg(feature = "local_fs")]
     repo_watches: HashMap<StandardizedPath, RepoWatch>,
+    /// Ordering, focus deferral, and concurrency for detection-triggered indexing.
+    auto_index: AutoIndexScheduler<ModelHandle<Repository>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -388,6 +394,7 @@ impl LocalRepoMetadataModel {
             symlink_targets: HashMap::new(),
             #[cfg(feature = "local_fs")]
             repo_watches: HashMap::new(),
+            auto_index: AutoIndexScheduler::default(),
         };
         cfg_if::cfg_if! {
             if #[cfg(feature = "local_fs")] {
@@ -401,13 +408,8 @@ impl LocalRepoMetadataModel {
                 model.watcher = Some(watcher);
 
                 ctx.subscribe_to_model(&DetectedRepositories::handle(ctx), |me, _, event, ctx| {
-                    let DetectedRepositoriesEvent::DetectedGitRepo { repository, .. } = event;
-                    let repo_path = repository.as_ref(ctx).root_dir().clone();
-                    if let Err(e) = me.index_directory(repository.clone(), ctx) {
-                        log::warn!(
-                            "Failed to index directory {repo_path}: {e}"
-                        );
-                    }
+                    let DetectedRepositoriesEvent::DetectedGitRepo { repository, source } = event;
+                    me.handle_detected_repository(repository.clone(), *source, ctx);
                 });
             }
         }
@@ -1000,6 +1002,8 @@ impl LocalRepoMetadataModel {
         if self.repositories.contains_key(repo_path) {
             self.abort_builds_for_repo(repo_path);
         }
+        self.auto_index.forget(repo_path);
+        self.pump_auto_index_queue(ctx);
         if self.remove_repository_state(repo_path).is_some() {
             self.standing_results.remove(repo_path);
             #[cfg(feature = "local_fs")]
@@ -1819,6 +1823,107 @@ impl LocalRepoMetadataModel {
         matches_gitignores(path, is_dir, gitignores, true)
     }
 
+    /// Routes a detected git repository through the auto-index scheduler.
+    #[cfg(feature = "local_fs")]
+    fn handle_detected_repository(
+        &mut self,
+        repository: ModelHandle<Repository>,
+        source: RepoDetectionSource,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let repo_path = repository.as_ref(ctx).root_dir().clone();
+        let is_lazy_placeholder = self.lazy_loaded_paths.contains_key(&repo_path);
+        if !is_lazy_placeholder
+            && matches!(
+                self.repositories.get(&repo_path),
+                Some(IndexedRepoState::Indexed(_) | IndexedRepoState::Pending(_))
+            )
+        {
+            return;
+        }
+
+        let request = match source {
+            RepoDetectionSource::CodeReviewInitialization
+            | RepoDetectionSource::CloudEnvironmentPrep => AutoIndexRequest::Required,
+            RepoDetectionSource::TerminalNavigation | RepoDetectionSource::ProjectRulesIndexing => {
+                AutoIndexRequest::Opportunistic {
+                    non_code: self.auto_index.defers_unfocused()
+                        && repo_path
+                            .to_local_path()
+                            .is_some_and(|path| is_non_code_folder(&path)),
+                }
+            }
+        };
+        match self
+            .auto_index
+            .request(repo_path.clone(), repository.clone(), request)
+        {
+            AutoIndexDecision::StartNow => self.start_auto_index(repo_path, repository, ctx),
+            AutoIndexDecision::Queued => self.pump_auto_index_queue(ctx),
+            AutoIndexDecision::Deferred => {
+                log::debug!("Deferring indexing of unfocused repository {repo_path}");
+            }
+            AutoIndexDecision::AlreadyScheduled => {}
+        }
+    }
+
+    /// Defers detection-triggered indexing of repositories that no focused session uses until
+    /// [`Self::set_active_local_paths`] reports them as focused or
+    /// [`Self::ensure_local_path_indexed`] requests them.
+    pub fn defer_unfocused_auto_indexing(&mut self) {
+        self.auto_index.enable_focus_tracking();
+    }
+
+    /// Updates the working directories of focused sessions, starting deferred repositories that
+    /// contain any of them.
+    pub fn set_active_local_paths(
+        &mut self,
+        paths: Vec<StandardizedPath>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.auto_index.set_active_paths(paths);
+        self.pump_auto_index_queue(ctx);
+    }
+
+    /// Immediately starts indexing a deferred or queued repository containing `path`.
+    ///
+    /// Returns `true` if indexing was started.
+    pub fn ensure_local_path_indexed(
+        &mut self,
+        path: &StandardizedPath,
+        ctx: &mut ModelContext<Self>,
+    ) -> bool {
+        let Some((repo_path, repository)) = self.auto_index.take_pending_for_path(path) else {
+            return false;
+        };
+        self.start_auto_index(repo_path, repository, ctx);
+        true
+    }
+
+    fn start_auto_index(
+        &mut self,
+        repo_path: StandardizedPath,
+        repository: ModelHandle<Repository>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        if let Err(e) = self.index_directory(repository, ctx) {
+            log::warn!("Failed to index directory {repo_path}: {e}");
+            self.auto_index.finish(&repo_path);
+        }
+    }
+
+    fn pump_auto_index_queue(&mut self, ctx: &mut ModelContext<Self>) {
+        loop {
+            let build_tasks = &self.build_tasks;
+            let Some((repo_path, repository)) = self.auto_index.pop_ready(|root| {
+                build_tasks.contains_key(&BuildTaskKey::new(root.clone(), root.clone()))
+            }) else {
+                break;
+            };
+            self.start_auto_index(repo_path, repository, ctx);
+        }
+    }
+
     /// Fully indexes a local directory after registering it with the directory watcher.
     #[cfg(feature = "local_fs")]
     pub fn index_directory_path(
@@ -2042,6 +2147,7 @@ impl LocalRepoMetadataModel {
                         );
                     }
                 }
+                model.pump_auto_index_queue(ctx);
             },
         );
         task_future_id.set(Some(build_handle.future_id()));

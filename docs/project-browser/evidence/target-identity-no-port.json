@@ -1,0 +1,21 @@
+﻿{
+    "scope":  "Native target identity without a debug port; two equal about:blank URLs",
+    "debugPortProvided":  false,
+    "browserTcpListeners":  0,
+    "targets":  [
+                    {
+                        "project_index":  1,
+                        "session_id":  "34149d7d-b91f-460b-a13f-1349def9f1f4",
+                        "tab_id":  "52657ff7-f9c6-483f-9fe5-4af42cee6d8a",
+                        "target_id":  "D3E9F7EA62C6FF4998F3EA4774A17928"
+                    },
+                    {
+                        "project_index":  2,
+                        "session_id":  "a6068039-6f55-48e5-8cbb-8e0c493c5cd8",
+                        "tab_id":  "74163f54-851a-4379-9ed4-4d9fbc6da8c2",
+                        "target_id":  "40B100D05F963AEA8ED94122080D0730"
+                    }
+                ],
+    "artifacts":  "D:\\DEVJUANMARCOS\\PROJETOS\\KIKITO WARP\\target\\project-browser-identity-no-port\\5834ac5d5b914617b96a65338649d285",
+    "status":  "passed"
+}

@@ -47,3 +47,24 @@ fn parse_branch_tracking_counts_accepts_git_rev_list_output() {
         None
     );
 }
+
+#[test]
+fn consumer_visibility_pauses_only_when_every_registered_consumer_is_hidden() {
+    let first = EntityId::from_usize(1);
+    let second = EntityId::from_usize(2);
+    let mut consumers = ConsumerVisibility::default();
+    assert!(!consumers.is_paused());
+
+    consumers.set(first, false);
+    assert!(consumers.is_paused());
+
+    consumers.set(second, true);
+    assert!(!consumers.is_paused());
+
+    consumers.set(second, false);
+    assert!(consumers.is_paused());
+
+    consumers.remove(first);
+    consumers.remove(second);
+    assert!(!consumers.is_paused());
+}

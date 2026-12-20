@@ -37,7 +37,11 @@ fn organization_marker_height(active: bool, hovered: bool) -> f32 {
     }
 }
 
-pub(super) fn render(model: &WorkspaceModel, appearance: &Appearance) -> Box<dyn Element> {
+pub(super) fn render(
+    model: &WorkspaceModel,
+    settings_open: bool,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
     let mut top_items = Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_main_axis_alignment(MainAxisAlignment::Start)
@@ -151,13 +155,18 @@ pub(super) fn render(model: &WorkspaceModel, appearance: &Appearance) -> Box<dyn
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_main_axis_alignment(MainAxisAlignment::End)
         .with_spacing(8.);
-    footer.add_child(rail_action(
+    let settings = rail_action(
         Icon::Gear,
-        WorkspaceAction::ShowSettingsPage(crate::settings_view::SettingsSection::Appearance),
+        WorkspaceAction::ShowSettingsPage(crate::settings_view::SettingsSection::Features),
         appearance,
         ("rail-settings", 0),
         "Configurações",
-    ));
+    );
+    footer.add_child(if settings_open {
+        settings_with_marker(settings, appearance)
+    } else {
+        settings
+    });
     let rail = Flex::column()
         .with_main_axis_size(warpui::elements::MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -175,6 +184,41 @@ pub(super) fn render(model: &WorkspaceModel, appearance: &Appearance) -> Box<dyn
     )
     .with_width(RAIL_WIDTH + 1.)
     .finish()
+}
+
+/// The settings button gets the same left marker as the selected organization while settings are
+/// open, so the rail always shows where the main area comes from.
+fn settings_with_marker(button: Box<dyn Element>, appearance: &Appearance) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let content = ConstrainedBox::new(
+        Flex::row()
+            .with_main_axis_size(warpui::elements::MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::Center)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(button)
+            .finish(),
+    )
+    .with_width(RAIL_WIDTH)
+    .finish();
+    let marker = ConstrainedBox::new(
+        Rect::new()
+            .with_background(theme.font_color(theme.surface_1()))
+            .finish(),
+    )
+    .with_width(3.)
+    .with_height(24.)
+    .finish();
+    let mut stack = Stack::new().with_child(content);
+    stack.add_positioned_child(
+        marker,
+        OffsetPositioning::offset_from_parent(
+            vec2f(0., 0.),
+            ParentOffsetBounds::Unbounded,
+            ParentAnchor::MiddleLeft,
+            ChildAnchor::MiddleLeft,
+        ),
+    );
+    stack.finish()
 }
 
 fn rail_action(

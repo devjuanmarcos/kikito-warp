@@ -15,13 +15,13 @@ use warp_core::semantic_selection::{
 use warp_errors::{report_error, report_if_error};
 use warpui::elements::{
     Align, Border, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Dismiss,
-    DispatchEventResult, Element, Empty, EventHandler, Fill, Flex, Hoverable, MainAxisAlignment,
+    DispatchEventResult, Element, Empty, EventHandler, Expanded, Fill, Flex, Hoverable,
     MainAxisSize, MouseState, MouseStateHandle, ParentElement, Radius, Shrinkable, Text,
 };
 use warpui::keymap::{ContextPredicate, FixedBinding, Keystroke};
 use warpui::platform::{Cursor, GraphicsBackend};
 use warpui::rendering::GPUPowerPreference;
-use warpui::ui_components::button::ButtonVariant;
+use warpui::ui_components::button::{Button, ButtonVariant};
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::ui_components::switch::SwitchStateHandle;
 use warpui::{
@@ -35,14 +35,15 @@ use {
 };
 
 use super::keybindings::KeyBindingModifyingState;
-#[cfg(feature = "local_tty")]
-use super::settings_page::render_sub_sub_header;
+use super::kt_style::{
+    ButtonKind, SELECT_HEIGHT, apply_kikito_select_style, fg_overlay, outline, small_button,
+    t_main, t_sub,
+};
 use super::settings_page::{
-    AdditionalInfo, CONTENT_FONT_SIZE, Category, HEADER_PADDING, LocalOnlyIconState, MatchData,
-    PageType, SettingsPageMeta, SettingsPageViewHandle, SettingsWidget,
-    TOGGLE_BUTTON_RIGHT_PADDING, ToggleState, add_setting, build_reset_button,
+    AdditionalInfo, Category, LocalOnlyIconState, MatchData, PageTitle, PageType, SettingsPageMeta,
+    SettingsPageViewHandle, SettingsWidget, ToggleState, add_setting, build_reset_button,
     build_toggle_element, render_body_item, render_body_item_label, render_dropdown_item,
-    render_dropdown_item_label, render_local_only_icon,
+    render_dropdown_item_label,
 };
 use super::{
     DisplayCount, SettingsAction, SettingsSection, ToggleSettingActionPair, features, flags,
@@ -108,7 +109,7 @@ use crate::user_config::{WarpConfig, WarpConfigUpdateEvent};
 use crate::util::bindings::{
     keybinding_name_to_display_string, reset_keybinding_to_default, set_custom_keybinding,
 };
-use crate::view_components::{Dropdown, DropdownItem, FilterableDropdown};
+use crate::view_components::{Dropdown, DropdownItem, DropdownItemAction, FilterableDropdown};
 use crate::workspace::WorkspaceAction;
 use crate::workspace::tab_settings::{NewTabPlacement, TabSettings, TabSettingsChangedEvent};
 use crate::{GlobalResourceHandles, send_telemetry_from_ctx, themes};
@@ -848,21 +849,32 @@ lazy_static! {
 }
 
 /// Used for styling notification settings
-const NOTIFICATION_CHECKBOX_MARGIN_RIGHT: f32 = 5.;
-const NOTIFICATION_EDITOR_MARGIN: f32 = 5.;
+const NOTIFICATION_CHECKBOX_MARGIN_LEFT: f32 = 8.;
+const NOTIFICATION_EDITOR_MARGIN: f32 = 6.;
+const NOTIFICATION_EDITOR_WIDTH: f32 = 48.;
 
 const NOTIFICATIONS_DOCS_URL: &str = "https://docs.warp.dev/terminal/more-features/notifications";
 
 /// WARNING: this constant was computed manually by determining the pixel width
 /// of the quake mode dropdowns based on the number of expanded items in the flex row.
 /// This should be adjusted if the flex row is changed in any way!
-const QUAKE_DROPDOWN_WIDTH: f32 = 130.;
+const QUAKE_DROPDOWN_WIDTH: f32 = 180.;
+const QUAKE_SIZE_EDITOR_WIDTH: f32 = 48.;
+const WORD_CHAR_EDITOR_WIDTH: f32 = 200.;
+const NEW_WINDOWS_NOTICE: &str = "As alterações serão aplicadas a novas janelas.";
+
+/// Width of a `.select` in a settings row; wider than the design's 148px minimum so the longest
+/// option labels are not clipped.
+pub(super) const SETTINGS_SELECT_WIDTH: f32 = 200.;
+
+const GROUP_ROW_MIN_HEIGHT: f32 = 36.;
+const GROUP_MARGIN_BOTTOM: f32 = 10.;
 
 const MAX_BLOCK_SIZE_INPUT_BOX_WIDTH: f32 = 80.;
 
 const MIN_MAX_GRID_SIZE: usize = 100;
 
-const MOUSE_SCROLL_EDITOR_WIDTH: f32 = 40.;
+const MOUSE_SCROLL_EDITOR_WIDTH: f32 = 56.;
 
 const MIN_MOUSE_SCROLL_MULTIPLIER: f32 = 1.0;
 const MAX_MOUSE_SCROLL_MULTIPLIER: f32 = 20.0;
@@ -2413,6 +2425,7 @@ impl FeaturesPageView {
 
         let pin_position_dropdown = ctx.add_typed_action_view(|ctx| {
             let mut dropdown = Dropdown::new(ctx);
+            apply_kikito_select_style(&mut dropdown, QUAKE_DROPDOWN_WIDTH, ctx);
 
             let top = DropdownItem::new(
                 "Fixar no topo",
@@ -2452,6 +2465,7 @@ impl FeaturesPageView {
 
         let pin_screen_dropdown = ctx.add_typed_action_view(|ctx| {
             let mut dropdown = Dropdown::new(ctx);
+            apply_kikito_select_style(&mut dropdown, QUAKE_DROPDOWN_WIDTH, ctx);
             init_display_count_dropdown(
                 &KeysSettings::as_ref(ctx)
                     .quake_mode_settings
@@ -2464,10 +2478,10 @@ impl FeaturesPageView {
             dropdown
         });
 
-        let new_tab_placement_dropdown = ctx.add_typed_action_view(Dropdown::new);
+        let new_tab_placement_dropdown = ctx.add_typed_action_view(new_settings_select);
         Self::update_new_tab_placement_dropdown(new_tab_placement_dropdown.clone(), ctx);
 
-        let osc52_clipboard_access_dropdown = ctx.add_typed_action_view(Dropdown::new);
+        let osc52_clipboard_access_dropdown = ctx.add_typed_action_view(new_settings_select);
         Self::update_osc52_clipboard_access_dropdown(osc52_clipboard_access_dropdown.clone(), ctx);
 
         ctx.subscribe_to_model(&TabSettings::handle(ctx), |me, _, event, ctx| {
@@ -2477,7 +2491,13 @@ impl FeaturesPageView {
             ctx.notify();
         });
 
-        let default_session_mode_dropdown = ctx.add_typed_action_view(FilterableDropdown::new);
+        let default_session_mode_dropdown = ctx.add_typed_action_view(|ctx| {
+            let mut dropdown = FilterableDropdown::new(ctx);
+            dropdown.set_top_bar_height(SELECT_HEIGHT, ctx);
+            dropdown.set_top_bar_max_width(SETTINGS_SELECT_WIDTH);
+            dropdown.set_menu_width(SETTINGS_SELECT_WIDTH, ctx);
+            dropdown
+        });
         Self::update_default_session_mode_dropdown(default_session_mode_dropdown.clone(), ctx);
 
         ctx.subscribe_to_model(&WarpConfig::handle(ctx), |me, _, event, ctx| {
@@ -2493,18 +2513,18 @@ impl FeaturesPageView {
         let global_hotkey_mode =
             KeysSettings::handle(ctx).read(ctx, |settings, ctx| settings.global_hotkey_mode(ctx));
         let global_hotkey_dropdown = ctx.add_typed_action_view(|ctx| {
-            let mut dropdown = Dropdown::new(ctx);
+            let mut dropdown = new_settings_select(ctx);
             init_global_hotkey_dropdown(global_hotkey_mode, &mut dropdown, ctx);
             dropdown
         });
 
         // The state for this dropdown is initialized by `refresh_tab_behavior_state`.
-        let tab_behavior_dropdown = ctx.add_typed_action_view(Dropdown::new);
+        let tab_behavior_dropdown = ctx.add_typed_action_view(new_settings_select);
 
-        let ctrl_tab_behavior_dropdown = ctx.add_typed_action_view(Dropdown::new);
+        let ctrl_tab_behavior_dropdown = ctx.add_typed_action_view(new_settings_select);
         Self::update_ctrl_tab_behavior_dropdown(ctrl_tab_behavior_dropdown.clone(), ctx);
 
-        let right_click_behavior_dropdown = ctx.add_typed_action_view(Dropdown::new);
+        let right_click_behavior_dropdown = ctx.add_typed_action_view(new_settings_select);
         Self::update_right_click_behavior_dropdown(right_click_behavior_dropdown.clone(), ctx);
 
         ctx.subscribe_to_model(&KeysSettings::handle(ctx), |me, _, event, ctx| {
@@ -2527,7 +2547,7 @@ impl FeaturesPageView {
             ctx.notify();
         });
 
-        let graphics_backend_dropdown = ctx.add_typed_action_view(Dropdown::new);
+        let graphics_backend_dropdown = ctx.add_typed_action_view(new_settings_select);
 
         #[cfg(feature = "local_tty")]
         let working_directory_view = ctx.add_typed_action_view(features::WorkingDirectoryView::new);
@@ -3104,7 +3124,12 @@ impl FeaturesPageView {
             Category::new("Sistema", system_widgets),
         ];
 
-        PageType::new_categorized(categories, None)
+        PageType::new_categorized(
+            categories,
+            Some(PageTitle::new("Geral").with_description(
+                "Como o Kikito Terminal abre, fecha e cria abas. Tudo aqui vale para todas as organizações e projetos.",
+            )),
+        )
     }
 
     fn update_ctrl_tab_behavior_dropdown(
@@ -3863,122 +3888,53 @@ impl FeaturesPageView {
         .finish()
     }
 
-    fn render_dropdown(
-        &self,
-        drop_down: &ViewHandle<Dropdown<FeaturesPageAction>>,
-        width: f32,
-    ) -> Box<dyn Element> {
-        ConstrainedBox::new(ChildView::new(drop_down).finish())
-            .with_width(width)
-            .finish()
-    }
-
     fn render_quake_width_height_editor(
         &self,
         quake_mode_settings: &QuakeModeSettings,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        let theme = appearance.theme();
-        let editor_style = UiComponentStyles {
-            width: Some(40.),
-            padding: Some(Coords::uniform(5.)),
-            background: Some(theme.surface_2().into()),
-            ..Default::default()
-        };
-        Flex::column()
-            .with_child(
-                Container::new(
-                    Flex::row()
-                        .with_child(
-                            Container::new(
-                                Text::new_inline(
-                                    "Width %",
-                                    appearance.ui_font_family(),
-                                    appearance.ui_font_size(),
-                                )
-                                .with_color(theme.active_ui_text_color().into())
-                                .finish(),
-                            )
-                            .with_padding_right(8.5)
-                            .finish(),
-                        )
-                        .with_child(
-                            Dismiss::new(
-                                appearance
-                                    .ui_builder()
-                                    .text_input(self.quake_mode_width_editor.clone())
-                                    .with_style(editor_style)
-                                    .build()
-                                    .finish(),
-                            )
-                            .on_dismiss(|ctx, _app| {
-                                ctx.dispatch_typed_action(
-                                    FeaturesPageAction::QuakeEditorSetWidthPercentage,
-                                )
-                            })
-                            .finish(),
-                        )
-                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .finish(),
-                )
-                .with_padding_top(5.)
-                .finish(),
-            )
-            .with_child(
-                Container::new(
-                    Flex::row()
-                        .with_child(
-                            Container::new(
-                                Text::new_inline(
-                                    "Height %",
-                                    appearance.ui_font_family(),
-                                    appearance.ui_font_size(),
-                                )
-                                .with_color(theme.active_ui_text_color().into())
-                                .finish(),
-                            )
-                            .with_padding_right(5.)
-                            .finish(),
-                        )
-                        .with_child(
-                            Dismiss::new(
-                                appearance
-                                    .ui_builder()
-                                    .text_input(self.quake_mode_height_editor.clone())
-                                    .with_style(editor_style)
-                                    .build()
-                                    .finish(),
-                            )
-                            .on_dismiss(|ctx, _app| {
-                                ctx.dispatch_typed_action(
-                                    FeaturesPageAction::QuakeEditorSetHeightPercentage,
-                                )
-                            })
-                            .finish(),
-                        )
-                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .finish(),
-                )
-                .with_padding_top(5.)
-                .finish(),
-            )
-            .with_child({
-                let button = build_reset_button(
-                    appearance,
-                    self.button_mouse_states
-                        .quake_mode_width_height_reset
-                        .clone(),
-                    quake_mode_settings.size_changed_from_default(),
-                );
-
-                button
+        let size_editor = |editor: &ViewHandle<EditorView>, action: FeaturesPageAction| {
+            Dismiss::new(
+                appearance
+                    .ui_builder()
+                    .text_input(editor.clone())
+                    .with_style(settings_input_style(
+                        QUAKE_SIZE_EDITOR_WIDTH,
+                        true,
+                        appearance,
+                    ))
                     .build()
-                    .on_click(move |ctx, _, _| {
-                        ctx.dispatch_typed_action(FeaturesPageAction::QuakeEditorResetWidthHeight);
-                    })
-                    .finish()
-            })
-            .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                    .finish(),
+            )
+            .on_dismiss(move |ctx, _app| ctx.dispatch_typed_action(action.clone()))
+            .finish()
+        };
+        let reset_button = inline_reset_button(
+            appearance,
+            self.button_mouse_states
+                .quake_mode_width_height_reset
+                .clone(),
+            quake_mode_settings.size_changed_from_default(),
+        )
+        .build()
+        .on_click(move |ctx, _, _| {
+            ctx.dispatch_typed_action(FeaturesPageAction::QuakeEditorResetWidthHeight);
+        })
+        .finish();
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(8.)
+            .with_child(size_editor(
+                &self.quake_mode_width_editor,
+                FeaturesPageAction::QuakeEditorSetWidthPercentage,
+            ))
+            .with_child(render_group_label("×", true, appearance))
+            .with_child(size_editor(
+                &self.quake_mode_height_editor,
+                FeaturesPageAction::QuakeEditorSetHeightPercentage,
+            ))
+            .with_child(reset_button)
             .finish()
     }
 
@@ -3987,37 +3943,25 @@ impl FeaturesPageView {
         quake_mode_settings: &QuakeModeSettings,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        Container::new(
-            Flex::row()
-                .with_child(
-                    appearance
-                        .ui_builder()
-                        .checkbox(
-                            self.button_mouse_states.quake_mode_pin_window_check.clone(),
-                            None,
-                        )
-                        .check(quake_mode_settings.hide_window_when_unfocused)
-                        .build()
-                        .on_click(move |ctx, _, _| {
-                            ctx.dispatch_typed_action(
-                                FeaturesPageAction::QuakeEditorTogglePinWindow,
-                            )
-                        })
-                        .finish(),
+        render_group_row(
+            render_group_label(
+                "Ocultar automaticamente ao perder o foco do teclado",
+                true,
+                appearance,
+            ),
+            appearance
+                .ui_builder()
+                .checkbox(
+                    self.button_mouse_states.quake_mode_pin_window_check.clone(),
+                    None,
                 )
-                .with_child(
-                    appearance
-                        .ui_builder()
-                        .span("Ocultar automaticamente ao perder o foco do teclado")
-                        .build()
-                        .with_margin_left(5.)
-                        .finish(),
-                )
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .check(quake_mode_settings.hide_window_when_unfocused)
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(FeaturesPageAction::QuakeEditorTogglePinWindow)
+                })
                 .finish(),
         )
-        .with_margin_bottom(2.)
-        .finish()
     }
 
     fn render_quake_mode_position_row(
@@ -4025,29 +3969,20 @@ impl FeaturesPageView {
         quake_mode_settings: &QuakeModeSettings,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        Flex::row()
-            .with_child(
-                Container::new(
-                    self.render_dropdown(
-                        &self.quake_mode_pin_position_dropdown,
-                        QUAKE_DROPDOWN_WIDTH,
-                    ),
-                )
-                .with_padding_right(30.)
-                .finish(),
-            )
-            .with_child(
-                Container::new(
-                    self.render_dropdown(
-                        &self.quake_mode_pin_screen_dropdown,
-                        QUAKE_DROPDOWN_WIDTH,
-                    ),
-                )
-                .with_padding_right(30.)
-                .finish(),
-            )
-            .with_child(self.render_quake_width_height_editor(quake_mode_settings, appearance))
-            .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(render_group_row(
+                render_group_label("Posição da janela", true, appearance),
+                ChildView::new(&self.quake_mode_pin_position_dropdown).finish(),
+            ))
+            .with_child(render_group_row(
+                render_group_label("Tela", true, appearance),
+                ChildView::new(&self.quake_mode_pin_screen_dropdown).finish(),
+            ))
+            .with_child(render_group_row(
+                render_group_label("Largura × altura (%)", true, appearance),
+                self.render_quake_width_height_editor(quake_mode_settings, appearance),
+            ))
             .finish()
     }
 
@@ -4056,102 +3991,57 @@ impl FeaturesPageView {
         notification_settings: &Notifications,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        let theme = appearance.theme();
-        let font_size = appearance.ui_font_size() - 2.;
-        let font_color = if notification_settings.is_long_running_enabled {
-            theme.active_ui_text_color()
-        } else {
-            theme.nonactive_ui_text_color()
-        };
+        let enabled = notification_settings.is_long_running_enabled;
+        let checkbox = appearance
+            .ui_builder()
+            .checkbox(
+                self.button_mouse_states
+                    .long_running_notifications_checkbox
+                    .clone(),
+                None,
+            )
+            .check(enabled)
+            .build()
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(FeaturesPageAction::ToggleLongRunningNotifications);
+            })
+            .finish();
+        let threshold_editor = Dismiss::new(
+            appearance
+                .ui_builder()
+                .text_input(self.notifications_long_running_threshold_editor.clone())
+                .with_style(settings_input_style(
+                    NOTIFICATION_EDITOR_WIDTH,
+                    true,
+                    appearance,
+                ))
+                .build()
+                .finish(),
+        )
+        .on_dismiss(|ctx, _app| {
+            ctx.dispatch_typed_action(FeaturesPageAction::SetLongRunningNotificationThreshold)
+        })
+        .finish();
 
-        let editor_style = UiComponentStyles {
-            width: Some(appearance.ui_font_size() * 3.),
-            height: Some(appearance.ui_font_size() * 2.),
-            padding: Some(Coords::uniform(5.)),
-            background: Some(theme.surface_2().into()),
-            ..Default::default()
-        };
-
-        Flex::row()
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(
-                Container::new(
-                    Align::new(
-                        appearance
-                            .ui_builder()
-                            .checkbox(
-                                self.button_mouse_states
-                                    .long_running_notifications_checkbox
-                                    .clone(),
-                                None,
-                            )
-                            .check(notification_settings.is_long_running_enabled)
-                            .build()
-                            .on_click(move |ctx, _, _| {
-                                ctx.dispatch_typed_action(
-                                    FeaturesPageAction::ToggleLongRunningNotifications,
-                                );
-                            })
-                            .finish(),
-                    )
-                    .top_left()
-                    .finish(),
-                )
-                .with_margin_right(NOTIFICATION_CHECKBOX_MARGIN_RIGHT)
-                .finish(),
-            )
-            .with_child(
-                Container::new(
-                    Align::new(
-                        Text::new_inline(
-                            "Quando um comando levar mais de",
-                            appearance.ui_font_family(),
-                            font_size,
-                        )
-                        .with_color(font_color.into())
+        render_group_row(
+            render_group_label("Quando um comando levar mais de", enabled, appearance),
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Min)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(NOTIFICATION_EDITOR_MARGIN)
+                .with_child(threshold_editor)
+                .with_child(render_group_label(
+                    "segundos para ser concluído",
+                    enabled,
+                    appearance,
+                ))
+                .with_child(
+                    Container::new(checkbox)
+                        .with_margin_left(NOTIFICATION_CHECKBOX_MARGIN_LEFT)
                         .finish(),
-                    )
-                    .finish(),
                 )
                 .finish(),
-            )
-            .with_child(
-                Container::new(
-                    Dismiss::new(
-                        appearance
-                            .ui_builder()
-                            .text_input(self.notifications_long_running_threshold_editor.clone())
-                            .with_style(editor_style)
-                            .build()
-                            .finish(),
-                    )
-                    .on_dismiss(|ctx, _app| {
-                        ctx.dispatch_typed_action(
-                            FeaturesPageAction::SetLongRunningNotificationThreshold,
-                        )
-                    })
-                    .finish(),
-                )
-                .with_margin_right(NOTIFICATION_EDITOR_MARGIN)
-                .with_margin_left(NOTIFICATION_EDITOR_MARGIN)
-                .finish(),
-            )
-            .with_child(
-                Container::new(
-                    Align::new(
-                        Text::new_inline(
-                            "segundos para ser concluído",
-                            appearance.ui_font_family(),
-                            font_size,
-                        )
-                        .with_color(font_color.into())
-                        .finish(),
-                    )
-                    .finish(),
-                )
-                .finish(),
-            )
-            .finish()
+        )
     }
 
     fn render_notification_toggle(
@@ -4162,50 +4052,18 @@ impl FeaturesPageView {
         mouse_state: Arc<Mutex<MouseState>>,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        let text = text.to_string();
-        let font_size = appearance.ui_font_size() - 2.;
-        let font_color = if is_enabled {
-            appearance.theme().active_ui_text_color()
-        } else {
-            appearance.theme().nonactive_ui_text_color()
-        };
-        Container::new(
-            Flex::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(
-                    Container::new(
-                        Align::new(
-                            appearance
-                                .ui_builder()
-                                .checkbox(mouse_state.clone(), None)
-                                .check(is_enabled)
-                                .build()
-                                .on_click(move |ctx, _, _| {
-                                    let toggle_action = toggle_action.clone();
-                                    ctx.dispatch_typed_action(toggle_action);
-                                })
-                                .finish(),
-                        )
-                        .top_left()
-                        .finish(),
-                    )
-                    .with_margin_right(NOTIFICATION_CHECKBOX_MARGIN_RIGHT)
-                    .finish(),
-                )
-                .with_child(
-                    Container::new(
-                        Align::new(
-                            Text::new_inline(text, appearance.ui_font_family(), font_size)
-                                .with_color(font_color.into())
-                                .finish(),
-                        )
-                        .finish(),
-                    )
-                    .finish(),
-                )
+        render_group_row(
+            render_group_label(text, is_enabled, appearance),
+            appearance
+                .ui_builder()
+                .checkbox(mouse_state, None)
+                .check(is_enabled)
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(toggle_action.clone());
+                })
                 .finish(),
         )
-        .finish()
     }
 
     fn render_summary<T: Fn(&mut EventContext, Keystroke) + 'static>(
@@ -4409,38 +4267,19 @@ impl FeaturesPageView {
         switch: Box<dyn Element>,
         label_text: String,
     ) -> Box<dyn Element> {
-        Container::new(
-            Flex::row()
-                .with_child(
-                    Shrinkable::new(
-                        1.0,
-                        Container::new(
-                            Align::new(render_body_item_label::<FeaturesPageAction>(
-                                label_text,
-                                None,
-                                None,
-                                local_only_icon_state,
-                                ToggleState::Enabled,
-                                appearance,
-                            ))
-                            .left()
-                            .finish(),
-                        )
-                        .with_padding_top(5.)
-                        .finish(),
-                    )
-                    .finish(),
-                )
-                .with_child(
-                    Container::new(switch)
-                        .with_padding_right(TOGGLE_BUTTON_RIGHT_PADDING)
-                        .finish(),
-                )
-                .finish(),
+        render_group_row(
+            Align::new(render_body_item_label::<FeaturesPageAction>(
+                label_text,
+                None,
+                None,
+                local_only_icon_state,
+                ToggleState::Enabled,
+                appearance,
+            ))
+            .left()
+            .finish(),
+            switch,
         )
-        .with_padding_top(4.)
-        .with_padding_bottom(4.)
-        .finish()
     }
 }
 
@@ -4490,34 +4329,126 @@ impl From<ViewHandle<FeaturesPageView>> for SettingsPageViewHandle {
     }
 }
 
+/// Options that only apply while their parent setting is on, indented under the parent row with
+/// a 1px outline guide.
 pub(super) fn render_group(
     children: impl IntoIterator<Item = Box<dyn Element>>,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
-    let bar = Container::new(
-        ConstrainedBox::new(Empty::new().finish())
-            .with_width(4.)
-            .finish(),
-    )
-    .with_background(appearance.theme().outline())
-    .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
-    .with_margin_right(8.)
-    .with_margin_left(8.)
-    .finish();
-
     Container::new(
-        Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(bar)
-            .with_child(
-                Shrinkable::new(1., Flex::column().with_children(children).finish()).finish(),
-            )
-            .finish(),
+        Container::new(
+            Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_children(children)
+                .finish(),
+        )
+        .with_border(Border::left(1.).with_border_fill(outline(appearance.theme())))
+        .with_padding_left(12.)
+        .finish(),
     )
-    .with_margin_top(-4.)
-    .with_margin_bottom(HEADER_PADDING)
+    .with_margin_left(4.)
+    .with_margin_bottom(GROUP_MARGIN_BOTTOM)
     .finish()
+}
+
+/// Indented option row inside a [`render_group`]: 12/16 label on the left, control on the right.
+pub(super) fn render_group_row(
+    label: Box<dyn Element>,
+    trailing: Box<dyn Element>,
+) -> Box<dyn Element> {
+    ConstrainedBox::new(
+        Container::new(
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(16.)
+                .with_child(Expanded::new(1., label).finish())
+                .with_child(trailing)
+                .finish(),
+        )
+        .with_vertical_padding(6.)
+        .finish(),
+    )
+    .with_min_height(GROUP_ROW_MIN_HEIGHT)
+    .finish()
+}
+
+/// 12/16 label used by [`render_group_row`]; `enabled` dims it when the option is off.
+pub(super) fn render_group_label(
+    text: impl Into<String>,
+    enabled: bool,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let color = if enabled { t_main(theme) } else { t_sub(theme) };
+    Text::new(text.into(), appearance.ui_font_family(), 12.)
+        .with_color(color.into_solid())
+        .with_line_height_ratio(16. / 12.)
+        .finish()
+}
+
+/// 11/16 help line in the settings sub-text color.
+pub(super) fn render_help_text(
+    text: impl Into<String>,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    Text::new(text.into(), appearance.ui_font_family(), 11.)
+        .with_color(t_sub(appearance.theme()).into_solid())
+        .with_line_height_ratio(16. / 11.)
+        .finish()
+}
+
+/// Text input matching the settings `.select`: 12px text, 4px radius, 1px border that turns red
+/// when `valid` is false.
+pub(super) fn settings_input_style(
+    width: f32,
+    valid: bool,
+    appearance: &Appearance,
+) -> UiComponentStyles {
+    let theme = appearance.theme();
+    let border_color = if valid {
+        fg_overlay(theme, 20)
+    } else {
+        themes::theme::Fill::error()
+    };
+    UiComponentStyles {
+        width: Some(width),
+        padding: Some(Coords {
+            top: 5.,
+            bottom: 5.,
+            left: 8.,
+            right: 8.,
+        }),
+        font_size: Some(12.),
+        background: Some(theme.background().into()),
+        border_color: Some(border_color.into()),
+        border_width: Some(1.),
+        border_radius: Some(CornerRadius::with_all(Radius::Pixels(4.))),
+        ..Default::default()
+    }
+}
+
+/// [`build_reset_button`] without its vertical padding, so it centers inside a settings row.
+pub(super) fn inline_reset_button(
+    appearance: &Appearance,
+    mouse_state: MouseStateHandle,
+    changed_from_default: bool,
+) -> Button {
+    build_reset_button(appearance, mouse_state, changed_from_default).with_style(
+        UiComponentStyles {
+            padding: Some(Coords::uniform(0.)),
+            ..Default::default()
+        },
+    )
+}
+
+/// A [`Dropdown`] styled as the settings `.select`.
+pub(super) fn new_settings_select<A: DropdownItemAction>(
+    ctx: &mut ViewContext<Dropdown<A>>,
+) -> Dropdown<A> {
+    let mut dropdown = Dropdown::new(ctx);
+    apply_kikito_select_style(&mut dropdown, SETTINGS_SELECT_WIDTH, ctx);
+    dropdown
 }
 
 fn init_global_hotkey_dropdown(
@@ -4631,7 +4562,7 @@ impl SettingsWidget for NativeRedirectWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(matches!(
                     NativePreferenceSettings::as_ref(app)
                         .user_native_redirect_preference
@@ -4652,7 +4583,6 @@ impl SettingsWidget for NativeRedirectWidget {
 struct SessionRestorationWidget {
     switch_state: SwitchStateHandle,
     additional_info_link: MouseStateHandle,
-    docs_link: MouseStateHandle,
 }
 
 impl SettingsWidget for SessionRestorationWidget {
@@ -4671,7 +4601,7 @@ impl SettingsWidget for SessionRestorationWidget {
         let ui_builder = appearance.ui_builder();
 
         let switch = ui_builder
-            .switch(self.switch_state.clone())
+            .kikito_switch(self.switch_state.clone())
             .check(*GeneralSettings::as_ref(app).restore_session)
             .build()
             .on_click(move |ctx, _, _| {
@@ -4679,7 +4609,7 @@ impl SettingsWidget for SessionRestorationWidget {
             })
             .finish();
 
-        let labeled_switch = render_body_item::<FeaturesPageAction>(
+        render_body_item::<FeaturesPageAction>(
             "Restaurar janelas, abas e painéis ao iniciar".into(),
             Some(AdditionalInfo {
                 mouse_state: self.additional_info_link.clone(),
@@ -4701,46 +4631,9 @@ impl SettingsWidget for SessionRestorationWidget {
             ToggleState::Enabled,
             appearance,
             switch,
-            None,
-        );
-
-        if app.is_wayland() {
-            let message = Text::new_inline(
-                "As posições das janelas não serão restauradas no Wayland. ",
-                appearance.ui_font_family(),
-                CONTENT_FONT_SIZE,
-            )
-            .with_color(appearance.theme().disabled_ui_text_color().into())
-            .finish();
-
-            let link = ui_builder
-                .link(
-                    "Ver documentação.".to_owned(),
-                    Some("https://docs.warp.dev/terminal/sessions/session-restoration".to_owned()),
-                    None,
-                    self.docs_link.clone(),
-                )
-                .soft_wrap(false)
-                .build()
-                .finish();
-
-            Flex::column()
-                .with_children([
-                    labeled_switch,
-                    Container::new(
-                        Flex::row()
-                            .with_children([message, link])
-                            .with_main_axis_alignment(MainAxisAlignment::End)
-                            .finish(),
-                    )
-                    .with_padding_bottom(HEADER_PADDING)
-                    .finish(),
-                ])
-                .with_main_axis_size(MainAxisSize::Min)
-                .finish()
-        } else {
-            labeled_switch
-        }
+            app.is_wayland()
+                .then(|| "As posições das janelas não serão restauradas no Wayland.".to_string()),
+        )
     }
 }
 
@@ -4786,7 +4679,7 @@ impl SettingsWidget for SnackbarHeaderWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*BlockListSettings::as_ref(app).snackbar_enabled)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -4832,7 +4725,7 @@ impl SettingsWidget for LinkTooltipWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*GeneralSettings::as_ref(app).link_tooltip)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -4879,7 +4772,7 @@ impl SettingsWidget for QuitWarningModalWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*general_settings.show_warning_before_quitting)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -4930,7 +4823,7 @@ impl SettingsWidget for LoginItemWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*general_settings.add_app_as_login_item)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -4977,7 +4870,7 @@ impl SettingsWidget for QuitWhenAllWindowsClosedWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*general_settings.quit_on_last_window_closed)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -5024,7 +4917,7 @@ impl SettingsWidget for ShowChangelogWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*changelog_settings.show_changelog_after_update)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -5054,45 +4947,15 @@ impl SettingsWidget for MouseScrollMultiplierWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        let border_color = match view.valid_mouse_scroll_multiplier {
-            false => Some(themes::theme::Fill::error().into()),
-            true => None,
-        };
         let input_field = appearance
             .ui_builder()
             .text_input(view.mouse_scroll_input_editor.clone())
-            .with_style(UiComponentStyles {
-                width: Some(MOUSE_SCROLL_EDITOR_WIDTH),
-                padding: Some(Coords {
-                    top: 4.,
-                    bottom: 4.,
-                    left: 6.,
-                    right: 6.,
-                }),
-                background: Some(appearance.theme().surface_2().into()),
-                border_color,
-                ..Default::default()
-            })
+            .with_style(settings_input_style(
+                MOUSE_SCROLL_EDITOR_WIDTH,
+                view.valid_mouse_scroll_multiplier,
+                appearance,
+            ))
             .build()
-            .finish();
-        let input_column = Flex::column()
-            .with_children([
-                input_field,
-                if view.valid_mouse_scroll_multiplier {
-                    Empty::new().finish()
-                } else {
-                    appearance
-                        .ui_builder()
-                        .wrappable_text("Valores permitidos: 1 a 20", true)
-                        .with_style(UiComponentStyles {
-                            font_color: Some(themes::theme::Fill::error().into_solid()),
-                            ..Default::default()
-                        })
-                        .build()
-                        .finish()
-                },
-            ])
-            .with_cross_axis_alignment(CrossAxisAlignment::End)
             .finish();
 
         render_body_item::<FeaturesPageAction>(
@@ -5114,8 +4977,8 @@ impl SettingsWidget for MouseScrollMultiplierWidget {
             ),
             ToggleState::Enabled,
             appearance,
-            input_column,
-            None,
+            input_field,
+            (!view.valid_mouse_scroll_multiplier).then(|| "Valores permitidos: 1 a 20".to_string()),
         )
     }
 }
@@ -5138,32 +5001,37 @@ impl SettingsWidget for DefaultTerminalWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        let ui_builder = appearance.ui_builder();
-        let default_terminal = DefaultTerminal::as_ref(app);
-        if default_terminal.is_warp_default() {
-            ui_builder
-                .wrappable_text("Kikito Terminal é o terminal padrão", true)
-                .with_style(UiComponentStyles {
-                    font_color: Some(appearance.theme().disabled_ui_text_color().into()),
-                    margin: Some(Coords::default().bottom(16.)),
-                    ..Default::default()
-                })
-                .build()
-                .finish()
+        let is_default = DefaultTerminal::as_ref(app).is_warp_default();
+        let (help, trailing) = if is_default {
+            (
+                "O Kikito Terminal já é o terminal padrão.",
+                Empty::new().finish(),
+            )
         } else {
-            ui_builder
-                .link(
-                    "Definir o Kikito Terminal como terminal padrão".to_string(),
+            (
+                "Abre o Kikito Terminal quando outros aplicativos pedirem um terminal.",
+                small_button(
+                    "Definir como padrão",
                     None,
-                    Some(Box::new(|ctx| {
-                        ctx.dispatch_typed_action(FeaturesPageAction::MakeWarpDefaultTerminal);
-                    })),
+                    ButtonKind::Outline,
                     self.link_state.clone(),
-                )
-                .build()
-                .with_margin_bottom(16.)
-                .finish()
-        }
+                    |ctx| ctx.dispatch_typed_action(FeaturesPageAction::MakeWarpDefaultTerminal),
+                    appearance,
+                ),
+            )
+        };
+        build_toggle_element(
+            render_dropdown_item_label(
+                "Terminal padrão".to_string(),
+                Some(help.to_string()),
+                LocalOnlyIconState::Hidden,
+                None,
+                appearance,
+            ),
+            trailing,
+            appearance,
+            None,
+        )
     }
 }
 
@@ -5183,25 +5051,14 @@ impl SettingsWidget for BlockLimitWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        let border_color: Option<Fill> = match view.valid_max_block_size {
-            false => Some(themes::theme::Fill::error().into()),
-            true => Default::default(),
-        };
         let input_field = appearance
             .ui_builder()
             .text_input(view.max_block_size_input_editor.clone())
-            .with_style(UiComponentStyles {
-                width: Some(MAX_BLOCK_SIZE_INPUT_BOX_WIDTH),
-                padding: Some(Coords {
-                    top: 4.,
-                    bottom: 4.,
-                    left: 6.,
-                    right: 6.,
-                }),
-                background: Some(appearance.theme().surface_2().into()),
-                border_color,
-                ..Default::default()
-            })
+            .with_style(settings_input_style(
+                MAX_BLOCK_SIZE_INPUT_BOX_WIDTH,
+                view.valid_max_block_size,
+                appearance,
+            ))
             .build()
             .finish();
 
@@ -5267,7 +5124,7 @@ impl SettingsWidget for DesktopNotificationsWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(matches!(
                     session_settings.notifications.mode,
                     NotificationsMode::Enabled
@@ -5335,7 +5192,7 @@ impl SettingsWidget for DesktopNotificationsWidget {
                 ToggleState::Enabled,
                 appearance,
                 ui_builder
-                    .switch(
+                    .kikito_switch(
                         view.button_mouse_states
                             .agent_in_app_notifications_switch
                             .clone(),
@@ -5352,56 +5209,36 @@ impl SettingsWidget for DesktopNotificationsWidget {
             ));
 
             if show_agent_notifications {
-                let theme = appearance.theme();
-                let font_size = appearance.ui_font_size() - 2.;
-                let font_color = theme.active_ui_text_color();
-
-                let editor_style = UiComponentStyles {
-                    width: Some(appearance.ui_font_size() * 3.),
-                    height: Some(appearance.ui_font_size() * 2.),
-                    padding: Some(Coords::uniform(5.)),
-                    background: Some(theme.surface_2().into()),
-                    ..Default::default()
-                };
-
-                let toast_duration_row = Flex::row()
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(
-                        Text::new_inline(
-                            "As notificações temporárias ficam visíveis por",
-                            appearance.ui_font_family(),
-                            font_size,
-                        )
-                        .with_color(font_color.into())
+                let toast_duration_editor = Dismiss::new(
+                    appearance
+                        .ui_builder()
+                        .text_input(view.notification_toast_duration_editor.clone())
+                        .with_style(settings_input_style(
+                            NOTIFICATION_EDITOR_WIDTH,
+                            true,
+                            appearance,
+                        ))
+                        .build()
                         .finish(),
-                    )
-                    .with_child(
-                        Container::new(
-                            Dismiss::new(
-                                appearance
-                                    .ui_builder()
-                                    .text_input(view.notification_toast_duration_editor.clone())
-                                    .with_style(editor_style)
-                                    .build()
-                                    .finish(),
-                            )
-                            .on_dismiss(|ctx, _app| {
-                                ctx.dispatch_typed_action(
-                                    FeaturesPageAction::SetNotificationToastDuration,
-                                )
-                            })
-                            .finish(),
-                        )
-                        .with_margin_right(NOTIFICATION_EDITOR_MARGIN)
-                        .with_margin_left(NOTIFICATION_EDITOR_MARGIN)
+                )
+                .on_dismiss(|ctx, _app| {
+                    ctx.dispatch_typed_action(FeaturesPageAction::SetNotificationToastDuration)
+                })
+                .finish();
+                let toast_duration_row = render_group_row(
+                    render_group_label(
+                        "As notificações temporárias ficam visíveis por",
+                        true,
+                        appearance,
+                    ),
+                    Flex::row()
+                        .with_main_axis_size(MainAxisSize::Min)
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_spacing(NOTIFICATION_EDITOR_MARGIN)
+                        .with_child(toast_duration_editor)
+                        .with_child(render_group_label("segundos", true, appearance))
                         .finish(),
-                    )
-                    .with_child(
-                        Text::new_inline("segundos", appearance.ui_font_family(), font_size)
-                            .with_color(font_color.into())
-                            .finish(),
-                    )
-                    .finish();
+                );
 
                 column.add_child(render_group(vec![toast_duration_row], appearance));
             }
@@ -5429,24 +5266,27 @@ impl SettingsWidget for StartupShellWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        Flex::column()
-            .with_children([
-                render_sub_sub_header(
-                    appearance,
-                    "Shell padrão para novas sessões".to_string(),
-                    Some(LocalOnlyIconState::for_setting(
-                        StartupShellOverride::storage_key(),
-                        StartupShellOverride::sync_to_cloud(),
-                        &mut view
-                            .button_mouse_states
-                            .local_only_icon_tooltip_states
-                            .borrow_mut(),
-                        app,
-                    )),
-                ),
-                ChildView::new(&view.startup_shell_view).finish(),
-            ])
-            .finish()
+        let label = render_dropdown_item_label(
+            "Shell padrão para novas sessões".to_string(),
+            Some("Usado ao abrir novas abas, janelas e painéis.".to_string()),
+            LocalOnlyIconState::for_setting(
+                StartupShellOverride::storage_key(),
+                StartupShellOverride::sync_to_cloud(),
+                &mut view
+                    .button_mouse_states
+                    .local_only_icon_tooltip_states
+                    .borrow_mut(),
+                app,
+            ),
+            None,
+            appearance,
+        );
+        build_toggle_element(
+            label,
+            ChildView::new(&view.startup_shell_view).finish(),
+            appearance,
+            None,
+        )
     }
 }
 
@@ -5468,24 +5308,27 @@ impl SettingsWidget for WorkingDirectoryWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        Flex::column()
-            .with_children([
-                render_sub_sub_header(
-                    appearance,
-                    "Diretório de trabalho para novas sessões".to_string(),
-                    Some(LocalOnlyIconState::for_setting(
-                        WorkingDirectoryConfig::storage_key(),
-                        WorkingDirectoryConfig::sync_to_cloud(),
-                        &mut view
-                            .button_mouse_states
-                            .local_only_icon_tooltip_states
-                            .borrow_mut(),
-                        app,
-                    )),
-                ),
-                ChildView::new(&view.working_directory_view).finish(),
-            ])
-            .finish()
+        let label = render_dropdown_item_label(
+            "Diretório de trabalho para novas sessões".to_string(),
+            Some("Pasta em que a nova sessão começa.".to_string()),
+            LocalOnlyIconState::for_setting(
+                WorkingDirectoryConfig::storage_key(),
+                WorkingDirectoryConfig::sync_to_cloud(),
+                &mut view
+                    .button_mouse_states
+                    .local_only_icon_tooltip_states
+                    .borrow_mut(),
+                app,
+            ),
+            None,
+            appearance,
+        );
+        build_toggle_element(
+            label,
+            ChildView::new(&view.working_directory_view).finish(),
+            appearance,
+            None,
+        )
     }
 }
 
@@ -5544,7 +5387,7 @@ impl SettingsWidget for ConfirmCloseSharedSessionWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*session_settings.should_confirm_close_session)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -5594,7 +5437,7 @@ impl SettingsWidget for ExtraMetaKeysWidget {
                 ToggleState::Enabled,
                 appearance,
                 ui_builder
-                    .switch(self.left_switch_state.clone())
+                    .kikito_switch(self.left_switch_state.clone())
                     .check(key_settings.extra_meta_keys.left_alt)
                     .build()
                     .on_click(move |ctx, _, _| {
@@ -5615,7 +5458,7 @@ impl SettingsWidget for ExtraMetaKeysWidget {
                 ToggleState::Enabled,
                 appearance,
                 ui_builder
-                    .switch(self.right_switch_state.clone())
+                    .kikito_switch(self.right_switch_state.clone())
                     .check(key_settings.extra_meta_keys.right_alt)
                     .build()
                     .on_click(move |ctx, _, _| {
@@ -5655,7 +5498,7 @@ impl SettingsWidget for GlobalHotkeyWidget {
         let ui_builder = appearance.ui_builder();
         if app.is_wayland() {
             column.add_child(render_body_item::<FeaturesPageAction>(
-                "Atalho global:".to_owned(),
+                "Atalho global".to_owned(),
                 None,
                 // Fine not to show local only icon state for this, as it's not a supported setting.
                 LocalOnlyIconState::Hidden,
@@ -5691,7 +5534,7 @@ impl SettingsWidget for GlobalHotkeyWidget {
                 || {
                     render_dropdown_item(
                         appearance,
-                        "Global hotkey:",
+                        "Atalho global",
                         None,
                         None,
                         LocalOnlyIconState::for_setting(
@@ -5812,7 +5655,7 @@ impl SettingsWidget for AutocompleteSymbolsWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*AppEditorSettings::as_ref(app).autocomplete_symbols)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -5858,7 +5701,7 @@ impl SettingsWidget for ErrorUnderliningWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*InputSettings::as_ref(app).error_underlining.value())
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -5904,7 +5747,7 @@ impl SettingsWidget for SyntaxHighlightingWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*InputSettings::as_ref(app).syntax_highlighting.value())
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -5950,7 +5793,7 @@ impl SettingsWidget for CompletionsMenuWhileTypingWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(
                     *InputSettings::as_ref(app)
                         .completions_open_while_typing
@@ -6004,7 +5847,7 @@ impl SettingsWidget for WarpCompletionsWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(warp_completions_enabled)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -6016,7 +5859,7 @@ impl SettingsWidget for WarpCompletionsWidget {
 
         if warp_completions_enabled {
             let as_you_type_switch = ui_builder
-                .switch(self.as_you_type_switch_state.clone())
+                .kikito_switch(self.as_you_type_switch_state.clone())
                 .check(
                     *InputSettings::as_ref(app)
                         .completions_open_while_typing
@@ -6096,7 +5939,7 @@ impl SettingsWidget for NativeShellCompletionsWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(native_on)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -6142,7 +5985,7 @@ impl SettingsWidget for CommandCorrectionsWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*InputSettings::as_ref(app).command_corrections.value())
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -6189,7 +6032,7 @@ impl SettingsWidget for AliasExpansionWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*alias_expansion_settings.alias_expansion_enabled)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -6236,7 +6079,7 @@ impl SettingsWidget for MiddleClickPasteWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*selection_settings.middle_click_paste_enabled)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -6272,7 +6115,7 @@ impl SettingsWidget for RightClickBehaviorWidget {
             || {
                 render_dropdown_item(
                     appearance,
-                    "Clique com o botão direito:",
+                    "Clique com o botão direito",
                     selection_settings.right_click_pastes().then_some(
                         "Shift + clique com o botão direito para abrir o menu de contexto.",
                     ),
@@ -6335,7 +6178,7 @@ impl SettingsWidget for VimModeWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.enabled_switch_state.clone())
+                .kikito_switch(self.enabled_switch_state.clone())
                 .check(vim_mode_enabled)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -6350,7 +6193,7 @@ impl SettingsWidget for VimModeWidget {
                 *app_editor_settings.vim_unnamed_system_clipboard.value();
 
             let clipboard_switch = ui_builder
-                .switch(self.clipboard_switch_state.clone())
+                .kikito_switch(self.clipboard_switch_state.clone())
                 .check(unnamed_system_clipboard)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -6374,7 +6217,7 @@ impl SettingsWidget for VimModeWidget {
 
             let vim_status_bar = *app_editor_settings.vim_status_bar.value();
             let status_bar_switch = ui_builder
-                .switch(self.status_bar_switch_state.clone())
+                .kikito_switch(self.status_bar_switch_state.clone())
                 .check(vim_status_bar)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -6440,7 +6283,7 @@ impl SettingsWidget for AtContextMenuInTerminalModeWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(
                     *InputSettings::as_ref(app)
                         .at_context_menu_in_terminal_mode
@@ -6496,7 +6339,7 @@ impl SettingsWidget for SlashCommandsInTerminalModeWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(
                     *InputSettings::as_ref(app)
                         .enable_slash_commands_in_terminal
@@ -6548,7 +6391,7 @@ impl SettingsWidget for OutlineCodebaseSymbolsForAtContextMenuWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(
                     *InputSettings::as_ref(app)
                         .outline_codebase_symbols_for_at_context_menu
@@ -6600,7 +6443,7 @@ impl SettingsWidget for ShowTerminalInputMessageLineWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(InputSettings::as_ref(app).is_terminal_input_message_bar_enabled())
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -6648,7 +6491,7 @@ impl SettingsWidget for PreserveInputFocusOnBlockSelectionWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*BlockListSettings::as_ref(app).preserve_input_focus_on_block_selection)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -6701,7 +6544,7 @@ impl SettingsWidget for AutosuggestionKeybindingHintWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.enabled_switch_state.clone())
+                .kikito_switch(self.enabled_switch_state.clone())
                 .check(autosuggestion_keybinding_hint)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -6757,7 +6600,7 @@ impl SettingsWidget for AutosuggestionIgnoreButtonWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.enabled_switch_state.clone())
+                .kikito_switch(self.enabled_switch_state.clone())
                 .check(show_autosuggestion_ignore_button)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -6824,28 +6667,21 @@ impl TabKeyBehaviorWidget {
         if let (Some(other_keybinding_info), Some(other_keybinding_name)) =
             (other_keybinding_info, other_keybinding_name)
         {
-            Flex::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(Shrinkable::new(1.0, Empty::new().finish()).finish())
-                .with_child(
-                    appearance
-                        .ui_builder()
-                        .span(other_keybinding_info)
-                        .with_style(UiComponentStyles {
-                            font_color: Some(appearance.theme().nonactive_ui_text_color().into()),
-                            ..Default::default()
-                        })
-                        .build()
-                        .finish(),
-                )
-                .with_child(
-                    Container::new(
+            Container::new(
+                Flex::row()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(6.)
+                    .with_child(
+                        Shrinkable::new(1., render_help_text(other_keybinding_info, appearance))
+                            .finish(),
+                    )
+                    .with_child(
                         view.render_change_keybinding_button(other_keybinding_name, appearance),
                     )
-                    .with_margin_left(4.)
                     .finish(),
-                )
-                .finish()
+            )
+            .with_padding_top(2.)
+            .finish()
         } else {
             Empty::new().finish()
         }
@@ -6865,45 +6701,37 @@ impl SettingsWidget for TabKeyBehaviorWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        let mut tab_key_span = Flex::row()
-            .with_cross_axis_alignment(CrossAxisAlignment::Start)
-            .with_child(
-                appearance
-                    .ui_builder()
-                    .span("Comportamento da tecla Tab")
-                    .with_style(UiComponentStyles {
-                        font_size: Some(CONTENT_FONT_SIZE + 1.),
-                        ..Default::default()
-                    })
-                    .build()
-                    .finish(),
-            );
-        if *CloudPreferencesSettings::as_ref(app).settings_sync_enabled {
-            tab_key_span.add_child(render_local_only_icon(
-                appearance,
-                view.button_mouse_states
+        let local_only_icon_state = if *CloudPreferencesSettings::as_ref(app).settings_sync_enabled
+        {
+            LocalOnlyIconState::Visible {
+                mouse_state: view
+                    .button_mouse_states
                     .tab_behavior_local_only_icon
                     .clone(),
+                custom_tooltip: None,
+            }
+        } else {
+            LocalOnlyIconState::Hidden
+        };
+        let label = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Start)
+            .with_child(render_body_item_label::<FeaturesPageAction>(
+                "Comportamento da tecla Tab".to_string(),
                 None,
-            ));
-        }
-
-        let main_row = Flex::row()
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(
-                Shrinkable::new(1.0, Align::new(tab_key_span.finish()).left().finish()).finish(),
-            )
-            .with_child(ChildView::new(&view.tab_behavior_dropdown).finish())
+                None,
+                local_only_icon_state,
+                ToggleState::Enabled,
+                appearance,
+            ))
+            .with_child(self.render_tab_behavior_setting_secondary_row(view, appearance, app))
             .finish();
 
-        Container::new(
-            Flex::column()
-                .with_child(main_row)
-                .with_child(self.render_tab_behavior_setting_secondary_row(view, appearance, app))
-                .finish(),
+        build_toggle_element(
+            label,
+            ChildView::new(&view.tab_behavior_dropdown).finish(),
+            appearance,
+            None,
         )
-        .with_margin_bottom(10.)
-        .finish()
     }
 }
 
@@ -6930,7 +6758,7 @@ impl SettingsWidget for CtrlTabBehaviorWidget {
             || {
                 render_dropdown_item(
                     appearance,
-                    "Comportamento de Ctrl+Tab:",
+                    "Comportamento de Ctrl+Tab",
                     None,
                     None,
                     LocalOnlyIconState::for_setting(
@@ -6995,7 +6823,7 @@ impl SettingsWidget for MouseReportingWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*reporting_settings.mouse_reporting_enabled.value())
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -7047,7 +6875,7 @@ impl SettingsWidget for ScrollReportingWidget {
             appearance,
             {
                 let switch = ui_builder
-                    .switch(self.switch_state.clone())
+                    .kikito_switch(self.switch_state.clone())
                     .check(*reporting_settings.scroll_reporting_enabled.value());
                 if *reporting_settings.mouse_reporting_enabled.value() {
                     switch
@@ -7100,7 +6928,7 @@ impl SettingsWidget for FocusReportingWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*reporting_settings.focus_reporting_enabled.value())
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -7147,7 +6975,7 @@ impl SettingsWidget for AudibleBellWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*terminal_settings.use_audible_bell)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -7173,51 +7001,47 @@ impl SmartSelectWidget {
         appearance: &Appearance,
         non_default: bool,
     ) -> Box<dyn Element> {
-        let ui_builder = appearance.ui_builder();
-        Flex::column()
-            .with_child(
-                ui_builder
-                    .label("Caracteres considerados parte de uma palavra".to_string())
-                    .with_style(UiComponentStyles {
-                        margin: Some(Coords {
-                            top: 10.0,
-                            bottom: 5.0,
-                            ..Default::default()
-                        }),
-                        ..Default::default()
+        let reset_button = inline_reset_button(
+            appearance,
+            self.word_char_allowlist_reset_state.clone(),
+            non_default,
+        )
+        .build()
+        .on_click(move |ctx, _, _| {
+            ctx.dispatch_typed_action(FeaturesPageAction::ResetWordCharAllowlist);
+        })
+        .finish();
+        render_group_row(
+            render_group_label(
+                "Caracteres considerados parte de uma palavra",
+                true,
+                appearance,
+            ),
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Min)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(8.)
+                .with_child(
+                    Dismiss::new(
+                        appearance
+                            .ui_builder()
+                            .text_input(view.word_boundary_editor.clone())
+                            .with_style(settings_input_style(
+                                WORD_CHAR_EDITOR_WIDTH,
+                                true,
+                                appearance,
+                            ))
+                            .build()
+                            .finish(),
+                    )
+                    .on_dismiss(|ctx, _app| {
+                        ctx.dispatch_typed_action(FeaturesPageAction::SetWordCharAllowlist)
                     })
-                    .build()
                     .finish(),
-            )
-            .with_child(
-                Dismiss::new(
-                    ui_builder
-                        .text_input(view.word_boundary_editor.clone())
-                        .with_style(UiComponentStyles {
-                            width: Some(240.0),
-                            ..Default::default()
-                        })
-                        .build()
-                        .finish(),
                 )
-                .on_dismiss(|ctx, _app| {
-                    ctx.dispatch_typed_action(FeaturesPageAction::SetWordCharAllowlist)
-                })
+                .with_child(reset_button)
                 .finish(),
-            )
-            .with_child(
-                build_reset_button(
-                    appearance,
-                    self.word_char_allowlist_reset_state.clone(),
-                    non_default,
-                )
-                .build()
-                .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(FeaturesPageAction::ResetWordCharAllowlist);
-                })
-                .finish(),
-            )
-            .finish()
+        )
     }
 }
 
@@ -7259,7 +7083,7 @@ impl SettingsWidget for SmartSelectWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(selection.smart_select_enabled())
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -7328,7 +7152,7 @@ impl SettingsWidget for ShowTerminalZeroStateBlockWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*terminal_settings.show_terminal_zero_state_block)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -7370,7 +7194,7 @@ impl SettingsWidget for CopyOnSelectWidget {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(copy_on_select_enabled)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -7488,20 +7312,12 @@ impl SettingsWidget for DefaultSessionModeWidget {
             appearance,
         );
 
-        Flex::row()
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(
-                Shrinkable::new(
-                    1.0,
-                    Container::new(Align::new(label).left().finish())
-                        .with_margin_bottom(4.)
-                        .with_padding_right(16.)
-                        .finish(),
-                )
-                .finish(),
-            )
-            .with_child(ChildView::new(&view.default_session_mode_dropdown).finish())
-            .finish()
+        build_toggle_element(
+            label,
+            ChildView::new(&view.default_session_mode_dropdown).finish(),
+            appearance,
+            None,
+        )
     }
 }
 
@@ -7540,7 +7356,7 @@ impl SettingsWidget for WorkflowsInCommandSearch {
             ToggleState::Enabled,
             appearance,
             ui_builder
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*workflow_settings.show_global_workflows_in_universal_search)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -7597,7 +7413,7 @@ impl SettingsWidget for LinuxSelectionClipboardWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(SelectionSettings::as_ref(app).linux_selection_clipboard_enabled())
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -7628,7 +7444,7 @@ impl SettingsWidget for GPUWidget {
         app: &AppContext,
     ) -> Box<dyn Element> {
         let gpu_settings = GPUSettings::as_ref(app);
-        let mut col = Flex::column().with_child(render_body_item::<FeaturesPageAction>(
+        render_body_item::<FeaturesPageAction>(
             "Preferir renderizar novas janelas com a GPU integrada (baixo consumo)".into(),
             None,
             LocalOnlyIconState::for_setting(
@@ -7644,34 +7460,16 @@ impl SettingsWidget for GPUWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*gpu_settings.prefer_low_power_gpu)
                 .build()
                 .on_click(move |ctx, _, _| {
                     ctx.dispatch_typed_action(FeaturesPageAction::TogglePreferLowPowerGPU)
                 })
                 .finish(),
-            None,
-        ));
-        if view.gpu_power_preference_changed {
-            let theme = appearance.theme();
-            col.add_child(
-                Container::new(
-                    appearance
-                        .ui_builder()
-                        .wrappable_text("As alterações serão aplicadas a novas janelas.", true)
-                        .with_style(UiComponentStyles {
-                            font_color: Some(theme.sub_text_color(theme.background()).into_solid()),
-                            ..Default::default()
-                        })
-                        .build()
-                        .finish(),
-                )
-                .with_margin_bottom(10.)
-                .finish(),
-            );
-        }
-        col.finish()
+            view.gpu_power_preference_changed
+                .then(|| NEW_WINDOWS_NOTICE.to_string()),
+        )
     }
 }
 
@@ -7696,9 +7494,15 @@ impl SettingsWidget for WindowSystemWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        let mut children = Flex::column();
         let force_x11 = *LinuxAppConfiguration::as_ref(app).force_x11.value();
-        children.add_child(render_body_item::<FeaturesPageAction>(
+        let mut secondary_text =
+            "Ativar esta opção desativa o suporte a atalhos globais. Quando desativada, o texto \
+                    pode ficar desfocado se o compositor Wayland usar escala fracionária (por exemplo, 125%)."
+                .to_string();
+        if view.force_x11_changed {
+            secondary_text.push_str("\n\nReinicie o Kikito Terminal para aplicar as alterações.");
+        }
+        render_body_item::<FeaturesPageAction>(
             "Usar Wayland para gerenciar janelas".into(),
             Some(AdditionalInfo {
                 mouse_state: self.additional_info_link.clone(),
@@ -7719,40 +7523,15 @@ impl SettingsWidget for WindowSystemWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(!force_x11)
                 .build()
                 .on_click(move |ctx, _, _| {
                     ctx.dispatch_typed_action(FeaturesPageAction::ToggleForceX11)
                 })
                 .finish(),
-            None,
-        ));
-
-        let mut secondary_text =
-            "Ativar esta opção desativa o suporte a atalhos globais. Quando desativada, o texto \
-                    pode ficar desfocado se o compositor Wayland usar escala fracionária (por exemplo, 125%)."
-                .to_string();
-        if view.force_x11_changed {
-            secondary_text.push_str("\n\nReinicie o Kikito Terminal para aplicar as alterações.");
-        }
-        let warp_theme = appearance.theme();
-        children.add_child(
-            appearance
-                .ui_builder()
-                .wrappable_text(secondary_text, true)
-                .with_style(UiComponentStyles {
-                    font_color: Some(
-                        warp_theme
-                            .sub_text_color(warp_theme.background())
-                            .into_solid(),
-                    ),
-                    ..Default::default()
-                })
-                .build()
-                .finish(),
-        );
-        children.finish()
+            Some(secondary_text),
+        )
     }
 }
 
@@ -7772,11 +7551,21 @@ impl SettingsWidget for GraphicsBackendWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        let theme = appearance.theme();
-        let dropdown = render_dropdown_item(
+        let mut notes = Vec::new();
+        if let Some(window) = app.windows().platform_window(view.window_id) {
+            notes.push(format!(
+                "Backend atual: {}",
+                window.graphics_backend().to_label()
+            ));
+        }
+        if view.graphics_backend_preference_changed {
+            notes.push(NEW_WINDOWS_NOTICE.to_string());
+        }
+        let secondary_text = (!notes.is_empty()).then(|| notes.join(" "));
+        render_dropdown_item(
             appearance,
             "Backend gráfico preferido",
-            None,
+            secondary_text.as_deref(),
             None,
             LocalOnlyIconState::for_setting(
                 PreferredGraphicsBackend::storage_key(),
@@ -7789,40 +7578,7 @@ impl SettingsWidget for GraphicsBackendWidget {
             ),
             None,
             &view.graphics_backend_dropdown,
-        );
-        let mut col = Flex::column().with_child(dropdown);
-        if let Some(window) = app.windows().platform_window(view.window_id) {
-            let backend = window.graphics_backend();
-            col.add_child(
-                appearance
-                    .ui_builder()
-                    .wrappable_text(format!("Backend atual: {}", backend.to_label()), true)
-                    .with_style(UiComponentStyles {
-                        font_color: Some(theme.sub_text_color(theme.background()).into_solid()),
-                        ..Default::default()
-                    })
-                    .build()
-                    .finish(),
-            );
-        }
-        if view.graphics_backend_preference_changed {
-            col.add_child(
-                Container::new(
-                    appearance
-                        .ui_builder()
-                        .wrappable_text("As alterações serão aplicadas a novas janelas.", true)
-                        .with_style(UiComponentStyles {
-                            font_color: Some(theme.sub_text_color(theme.background()).into_solid()),
-                            ..Default::default()
-                        })
-                        .build()
-                        .finish(),
-                )
-                .with_margin_bottom(10.)
-                .finish(),
-            );
-        }
-        col.finish()
+        )
     }
 }
 
@@ -7876,7 +7632,7 @@ impl SettingsWidget for AsyncFindWidget {
             .finish();
 
         let switch = ui_builder
-            .switch(self.switch_state.clone())
+            .kikito_switch(self.switch_state.clone())
             .check(*TerminalSettings::as_ref(app).async_find_enabled)
             .build()
             .on_click(move |ctx, _, _| {

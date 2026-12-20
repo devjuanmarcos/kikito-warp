@@ -38,6 +38,7 @@ pub enum ActionParameterSpec {
     ActionName,
     BindingName,
     BooleanValue,
+    BrowserOpen,
     ColorValue,
     Direction,
     FileOpen,
@@ -288,6 +289,7 @@ define_action_catalog! {
         SurfaceVerticalTabsOpen => { name: "surface.vertical_tabs.open", status: Implemented, target: Surface, params: None, result: Acknowledgement },
         SurfaceVerticalTabsToggle => { name: "surface.vertical_tabs.toggle", status: Implemented, target: Surface, params: None, result: Acknowledgement },
         SurfaceAgentManagementOpen => { name: "surface.agent_management.open", status: Implemented, target: Surface, params: None, result: Acknowledgement },
+        SurfaceBrowserOpen => { name: "surface.browser.open", status: Implemented, target: Surface, params: BrowserOpen, result: Acknowledgement },
     }
 
     file {

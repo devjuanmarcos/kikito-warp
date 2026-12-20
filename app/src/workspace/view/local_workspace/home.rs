@@ -124,7 +124,7 @@ pub(crate) fn ask_placeholder(model: &WorkspaceModel) -> String {
 }
 
 /// Shows `path` relative to the user's home folder when it lives inside it, as the kit does.
-fn display_path(path: &str) -> String {
+pub(super) fn display_path(path: &str) -> String {
     let Some(home) = dirs::home_dir() else {
         return path.to_owned();
     };

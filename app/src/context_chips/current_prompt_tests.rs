@@ -113,7 +113,7 @@ fn test_context_menu_items() {
                 })
                 .collect_vec();
 
-            assert_eq!(menu_items, vec!["Copy Working Directory"]);
+            assert_eq!(menu_items, vec!["Copiar Diretório de trabalho"]);
         })
     });
 }
@@ -808,6 +808,57 @@ fn test_externally_driven_chip_skips_periodic_timer() {
     });
 }
 
+#[test]
+fn test_periodic_chips_pause_while_off_screen() {
+    App::test((), |mut app| async move {
+        app.add_singleton_model(|_| {
+            Prompt::mock_with([ContextChipKind::Time24], false, WarpPromptSeparator::None)
+        });
+        app.add_singleton_model(SessionSettings::new_with_defaults);
+        app.add_singleton_model(|_ctx| {
+            settings::PublicPreferences::new(
+                Box::<user_preferences::in_memory::InMemoryPreferences>::default(),
+            )
+        });
+        app.add_singleton_model(|_| {
+            settings::PrivatePreferences::new(
+                Box::<user_preferences::in_memory::InMemoryPreferences>::default(),
+            )
+        });
+
+        let sessions = app.add_model(|_| Sessions::new_for_test());
+        let current_prompt = app.add_model(move |ctx| CurrentPrompt::new(sessions, ctx));
+        let has_refresh_handle = |app: &App| {
+            app.read(|ctx| {
+                current_prompt
+                    .as_ref(ctx)
+                    .states
+                    .get(&ContextChipKind::Time24)
+                    .is_some_and(|state| state.refresh_handle.is_some())
+            })
+        };
+
+        current_prompt.update(&mut app, |cp, ctx| cp.update_states_with_new_context(ctx));
+        assert!(has_refresh_handle(&app));
+
+        current_prompt.update(&mut app, |cp, ctx| cp.set_on_screen(false, ctx));
+        assert!(!has_refresh_handle(&app));
+
+        // Context changes while hidden run nothing; they're replayed once shown.
+        current_prompt.update(&mut app, |cp, ctx| cp.update_states_with_new_context(ctx));
+        assert!(!has_refresh_handle(&app));
+        current_prompt.read(&app, |cp, _| assert!(cp.stale_while_hidden));
+
+        current_prompt.update(&mut app, |cp, ctx| cp.set_on_screen(true, ctx));
+        current_prompt.read(&app, |cp, _| assert!(cp.shown_refresh_handle.is_some()));
+        assert!(!has_refresh_handle(&app));
+
+        current_prompt.update(&mut app, |cp, ctx| cp.refresh_after_shown(ctx));
+        current_prompt.read(&app, |cp, _| assert!(!cp.stale_while_hidden));
+        assert!(has_refresh_handle(&app));
+    });
+}
+
 #[cfg(feature = "local_fs")]
 #[test]
 fn test_git_status_change_updates_chip_value() {
@@ -1103,6 +1154,127 @@ fn test_git_status_pr_info_updates_github_pr_chip_value() {
             assert!(state.generator_handle.is_none());
         });
     });
+}
+
+#[test]
+fn test_failed_git_chip_is_not_retried_until_its_environment_changes() {
+    App::test((), |mut app| async move {
+        let session_id = SessionId::from(321);
+        app.add_singleton_model(|_| {
+            Prompt::mock_with(
+                [ContextChipKind::GitDiffStats],
+                false,
+                WarpPromptSeparator::None,
+            )
+        });
+        app.add_singleton_model(SessionSettings::new_with_defaults);
+        app.add_singleton_model(|_| History::new(vec![]));
+        app.add_singleton_model(|_ctx| {
+            settings::PublicPreferences::new(
+                Box::<user_preferences::in_memory::InMemoryPreferences>::default(),
+            )
+        });
+        app.add_singleton_model(|_| {
+            settings::PrivatePreferences::new(
+                Box::<user_preferences::in_memory::InMemoryPreferences>::default(),
+            )
+        });
+        app.add_singleton_model(|_| ServerApiProvider::new_for_test());
+        app.add_singleton_model(|_| AuthStateProvider::new_for_test());
+        app.add_singleton_model(AppTelemetryContextProvider::new_context_provider);
+        app.add_singleton_model(AuthManager::new_for_test);
+        app.add_singleton_model(|_| crate::settings::manager::SettingsManager::default());
+        crate::settings::InputSettings::register(&mut app);
+        app.update(crate::settings::AISettings::register_and_subscribe_to_events);
+        app.add_singleton_model(crate::workspaces::user_workspaces::UserWorkspaces::default_mock);
+        #[cfg(windows)]
+        app.add_singleton_model(SystemInfo::new);
+
+        let executor = Arc::new(RecordingCommandExecutor::with_outputs(
+            std::iter::repeat_with(|| {
+                RecordingCommandExecutor::failure_output(
+                    "fatal: not a git repository",
+                    ExitCode::from(128),
+                )
+            })
+            .take(3)
+            .collect::<Vec<_>>(),
+        ));
+        let diff_stat_runs = |executor: &RecordingCommandExecutor| {
+            executor
+                .commands
+                .lock()
+                .iter()
+                .filter(|command| command.contains("--shortstat"))
+                .count()
+        };
+        let sessions = app.add_model(|ctx| {
+            let mut sessions = Sessions::new_for_test().with_command_executor(executor.clone());
+            sessions.initialize_bootstrapped_session(
+                SessionInfo::new_for_test().with_id(session_id),
+                "test command".to_string(),
+                vec![],
+                None,
+                ctx,
+            );
+            sessions
+        });
+        let current_prompt = app.add_model(move |ctx| CurrentPrompt::new(sessions, ctx));
+        executor.clear();
+
+        let set_working_directory = |current_prompt: &mut CurrentPrompt, cwd: &str| {
+            current_prompt.latest_context = Some(PromptContext {
+                active_block_metadata: BlockMetadata::new(Some(session_id), Some(cwd.to_string())),
+                environment: Environment::default(),
+            });
+        };
+
+        current_prompt
+            .update(&mut app, |current_prompt, ctx| {
+                set_working_directory(current_prompt, "/tmp/not-a-repo");
+                current_prompt.update_states_with_new_context(ctx);
+                current_prompt.await_generators(ctx)
+            })
+            .await;
+        assert_eq!(diff_stat_runs(&executor), 1);
+
+        // Same environment: the failure is cached instead of spawning the command again.
+        current_prompt.update(&mut app, |current_prompt, ctx| {
+            current_prompt.update_states_with_new_context(ctx);
+            let state = current_prompt
+                .states
+                .get(&ContextChipKind::GitDiffStats)
+                .expect("expected git diff stats state");
+            assert_eq!(state.update_status, ChipUpdateStatus::Cached);
+            assert!(state.generator_handle.is_none());
+        });
+        assert_eq!(diff_stat_runs(&executor), 1);
+
+        // A new working directory may be a repository, so the command runs again.
+        current_prompt
+            .update(&mut app, |current_prompt, ctx| {
+                set_working_directory(current_prompt, "/tmp/repo");
+                current_prompt.update_states_with_new_context(ctx);
+                current_prompt.await_generators(ctx)
+            })
+            .await;
+        assert_eq!(diff_stat_runs(&executor), 2);
+    });
+}
+
+#[test]
+fn test_successful_git_chip_still_refreshes_with_unchanged_environment() {
+    let chip = ContextChipKind::GitDiffStats
+        .to_chip()
+        .expect("git diff stats chip should exist");
+    let policy = chip.runtime_policy();
+
+    // Fingerprint inputs would make a successful value skip periodic refreshes; failure
+    // suppression must not rely on them.
+    assert!(policy.fingerprint_inputs().is_empty());
+    assert!(!policy.suppress_on_failure());
+    assert!(!policy.failure_retry_inputs().is_empty());
+    assert_eq!(policy.invalidate_on_commands(), ["git".to_string()]);
 }
 
 /// A [`CommandExecutor`] implementation that records which commands were run, but does not

@@ -209,6 +209,11 @@ lazy_static! {
     /// so we allowlist the terminal paste action for the purposes of binding validation.
     pub static ref WINDOWS_PTY_NON_COMPLIANT_KEYSTROKES: HashSet<Keystroke> = HashSet::from_iter([Keystroke::parse("ctrl-v").expect("should be able to construct ctrl-v keystroke")]);
 
+    /// Set of actions that should be considered valid bindings on all platforms even though they
+    /// aren't PTY compliant. Kikito's project switcher deliberately takes `ctrl-p` from the running
+    /// program, matching editors' Quick Open.
+    pub static ref PTY_NON_COMPLIANT_ACTIONS: HashSet<&'static str> = HashSet::from_iter(["workspace:go_to_project"]);
+
     /// Set of keystrokes that should be considered valid bindings on all platforms even though
     /// they aren't PTY compliant.
     pub static ref PTY_NON_COMPLIANT_KEYSTROKES: HashSet<Keystroke> = HashSet::from_iter([
@@ -380,6 +385,7 @@ pub fn custom_tag_to_keystroke(custom: CustomTag) -> Option<Keystroke> {
         CustomAction::ToggleSyncTerminalInputsInCurrentTab => {
             Keystroke::parse("alt-cmdorctrl-i").ok()
         }
+        CustomAction::DisableSyncTerminalInputs => Keystroke::parse("alt-cmdorctrl-shift-I").ok(),
         CustomAction::ReopenClosedSession => {
             if OperatingSystem::get().is_mac() {
                 Keystroke::parse("cmd-shift-T").ok()
@@ -451,7 +457,6 @@ pub fn custom_tag_to_keystroke(custom: CustomTag) -> Option<Keystroke> {
         | CustomAction::SaveCurrentConfig
         | CustomAction::TriggerWelcomeBlock
         | CustomAction::HistorySearch
-        | CustomAction::DisableSyncTerminalInputs
         | CustomAction::ToggleSyncAllTerminalInputsInAllTabs
         | CustomAction::NewPersonalWorkflow
         | CustomAction::NewPersonalNotebook
@@ -912,6 +917,7 @@ fn is_pty_non_compliant_binding_allowed(binding_name: &str, keystroke: &Keystrok
         || (OperatingSystem::get().is_windows()
             && WINDOWS_PTY_NON_COMPLIANT_KEYSTROKES.contains(keystroke))
         || PTY_NON_COMPLIANT_KEYSTROKES.contains(keystroke)
+        || PTY_NON_COMPLIANT_ACTIONS.contains(binding_name)
 }
 
 /// Validates all that bindings are cross-platform by returning [`IsBindingValid::No`] if a `cmd-*`

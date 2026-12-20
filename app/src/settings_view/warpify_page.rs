@@ -645,7 +645,7 @@ impl SettingsWidget for SSHWidget {
                     ToggleState::Enabled,
                     appearance,
                     ui_builder
-                        .switch(self.enable_ssh_warpification_switch_state.clone())
+                        .kikito_switch(self.enable_ssh_warpification_switch_state.clone())
                         .check(enable_ssh_warpification)
                         .build()
                         .on_click(move |ctx, _, _| {
@@ -707,7 +707,7 @@ impl SettingsWidget for SSHWidget {
                     enable_ssh_warpification.into(),
                     appearance,
                     ui_builder
-                        .switch(self.reuse_control_master_switch_state.clone())
+                        .kikito_switch(self.reuse_control_master_switch_state.clone())
                         .check(reuse_existing_control_master)
                         .with_disabled(!enable_ssh_warpification)
                         .build()

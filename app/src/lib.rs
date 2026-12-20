@@ -3,6 +3,8 @@
 mod ai;
 mod alloc;
 mod antivirus;
+#[cfg(not(target_family = "wasm"))]
+mod api_client;
 #[cfg(target_os = "macos")]
 mod app_menus;
 mod app_services;
@@ -11,6 +13,12 @@ mod auth;
 mod autoupdate;
 mod banner;
 mod billing;
+#[cfg(all(feature = "local_fs", feature = "project-browser"))]
+pub mod browser;
+// Declared outside `browser` because settings registration and the settings page are compiled
+// even when the browser feature is off.
+#[path = "browser/settings.rs"]
+pub mod browser_settings;
 mod changelog_model;
 mod chip_configurator;
 mod cloud_object;
@@ -599,10 +607,11 @@ impl LaunchMode {
     /// Whether this launch mode should start the local loopback HTTP server
     /// (`crates/http_server`), which serves app-installation detection and profiling on a
     /// fixed port. Only GUI instances start it, since co-located windowless processes (daemon,
-    /// CLI, proxy, TUI) would otherwise contend for the fixed port.
+    /// CLI, proxy, TUI) would otherwise contend for the fixed port. The OSS channel skips it:
+    /// nothing there consumes installation detection or profiling.
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     fn should_start_local_http_server(&self) -> bool {
-        self.is_gui()
+        self.is_gui() && ChannelState::channel() != Channel::Oss
     }
 
     /// Returns `true` if this process can build and sync codebase indices.
@@ -1661,6 +1670,17 @@ pub(crate) fn initialize_app(
     let model_event_sender = persistence_writer.sender();
     let snapshot_sender = persistence_writer.snapshot_sender();
 
+    #[cfg(all(feature = "local_fs", feature = "project-browser"))]
+    if matches!(persisted_data_scope, persistence::PersistedDataScope::Full) {
+        let snapshot = sqlite_data
+            .as_ref()
+            .and_then(|data| data.project_browser.clone());
+        let browser_writer = model_event_sender.clone();
+        ctx.add_singleton_model(move |_| {
+            browser::BrowserCoordinator::restore(snapshot, browser_writer)
+        });
+    }
+
     let referral_theme_status = ctx.add_model(ReferralThemeStatus::new);
     let tips_handle = ctx.add_model(|_| user_defaults_on_startup.tips_data);
     let local_workspace_data = sqlite_data
@@ -1678,6 +1698,12 @@ pub(crate) fn initialize_app(
                 model
             })
     });
+    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    if matches!(persisted_data_scope, persistence::PersistedDataScope::Full) {
+        browser::BrowserCoordinator::handle(ctx).update(ctx, |coordinator, ctx| {
+            coordinator.observe_workspace(local_workspace.clone(), ctx);
+        });
+    }
     let user_default_shell_unsupported_banner_model_handle =
         ctx.add_model(|_| user_defaults_on_startup.user_default_shell_unsupported_banner_state);
     // Extract the full-file parse error (if any) before the settings_file_error
@@ -1977,30 +2003,7 @@ pub(crate) fn initialize_app(
         apply_scroll_multiplier(event, ctx);
     });
 
-    // Rewrite supported web URLs into local intent URLs and keep the OSS profile offline.
-    ctx.set_before_open_url(|url_str, _ctx| {
-        if let Ok(url) = Url::parse(url_str) {
-            if ChannelState::channel() == Channel::Oss && matches!(url.scheme(), "http" | "https") {
-                let is_loopback_host = match url.host() {
-                    Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-                    Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-                    Some(url::Host::Domain(host)) => {
-                        host == "localhost" || host.ends_with(".localhost")
-                    }
-                    None => false,
-                };
-                if !is_loopback_host {
-                    log::debug!("Blocked opening an external website in Kikito Terminal");
-                    return String::new();
-                }
-            }
-
-            if let Some(intent) = maybe_rewrite_web_url_to_intent(&url) {
-                return intent.to_string();
-            }
-        }
-        url_str.to_owned()
-    });
+    ctx.set_before_open_url(|url_str, _ctx| rewrite_url_for_open(url_str));
 
     ctx.set_a11y_verbosity(*AccessibilitySettings::as_ref(ctx).a11y_verbosity);
 
@@ -2088,13 +2091,9 @@ pub(crate) fn initialize_app(
 
     #[cfg(feature = "local_fs")]
     {
-        let imported_config_model = ctx.add_singleton_model(ImportedConfigModel::new);
-
-        if ChannelState::channel() != warp_core::channel::Channel::Integration {
-            imported_config_model.update(ctx, |model, ctx| {
-                model.search_for_settings_to_import(ctx);
-            });
-        }
+        // Searching loads every system font and parses other terminals' configs, so it only
+        // starts once the settings import UI is opened.
+        ctx.add_singleton_model(ImportedConfigModel::new);
 
         let emit_incremental_updates = matches!(launch_mode, LaunchMode::RemoteServerDaemon { .. });
         ctx.add_singleton_model(|ctx| {
@@ -2218,6 +2217,11 @@ pub(crate) fn initialize_app(
     workspace::auto_handoff::init(ctx);
     ctx.add_singleton_model(|_| KeybindingChangedNotifier::new());
     ctx.add_singleton_model(|_| TabShortcutModifierState::new());
+    ctx.set_high_frequency_action_filter(is_high_frequency_action);
+    #[cfg(feature = "local_tty")]
+    ctx.add_singleton_model(|_| {
+        terminal::local_tty::shell_startup_queue::ShellStartupQueue::default()
+    });
     ctx.add_singleton_model(|_| search::command_palette::SelectedItems::new());
     ctx.add_singleton_model(search::files::model::FileSearchModel::new);
     ctx.add_singleton_model(|_| VimRegisters::new());
@@ -2455,6 +2459,14 @@ pub(crate) fn initialize_app(
     ctx.add_singleton_model(NotebookKeybindings::new);
     ctx.add_singleton_model(TerminalKeybindings::new);
     ctx.add_singleton_model(|_| ActiveSession::default());
+    // Restored sessions can detect many repositories at once; only index the focused ones
+    // eagerly so startup isn't spent parsing every repository a background tab touched.
+    #[cfg(feature = "local_fs")]
+    if let LaunchMode::App { .. } = launch_mode {
+        RepoOutlines::handle(ctx).update(ctx, |outlines, ctx| {
+            outlines.observe_active_sessions(ctx);
+        });
+    }
     ctx.add_singleton_model(|ctx| {
         Listener::new(
             server_api_provider.as_ref(ctx).get_cloud_objects_client(),
@@ -2787,6 +2799,7 @@ pub(crate) fn app_callbacks(
                 manager.close_notebooks(ctx);
             });
 
+            ctx.dispatch_global_action("workspace:flush_pending_save_app", &());
             PersistenceWriter::handle(ctx).update(ctx, |writer, _ctx| {
                 writer.terminate();
             });
@@ -3028,7 +3041,7 @@ pub(crate) fn app_callbacks(
                     stack.handle_window_closed(window_data, ctx);
                 });
             }
-            ctx.dispatch_global_action("workspace:save_app", &());
+            ctx.dispatch_global_action("workspace:save_app_now", &());
         })),
         on_window_moved: Some(Box::new(move |ctx| {
             ctx.dispatch_global_action("workspace:save_app", &());
@@ -3273,6 +3286,26 @@ fn launch(ctx: &mut warpui::AppContext, app_state: Option<AppState>, launch_mode
     }
 }
 
+/// Actions dispatched on every pointer move, drag step, keystroke, or modifier change; logging
+/// them at info level writes to the log file synchronously on the UI thread.
+fn is_high_frequency_action(action: &dyn warpui::Action) -> bool {
+    let action = action.as_any();
+    if let Some(action) = action.downcast_ref::<terminal::view::TerminalAction>() {
+        return matches!(
+            action,
+            terminal::view::TerminalAction::AltMouseAction(_)
+                | terminal::view::TerminalAction::TypedCharacters(_)
+        );
+    }
+    if let Some(action) = action.downcast_ref::<pane_group::PaneGroupAction>() {
+        return matches!(action, pane_group::PaneGroupAction::ResizeMove(_));
+    }
+    if let Some(action) = action.downcast_ref::<WorkspaceAction>() {
+        return matches!(action, WorkspaceAction::SetTabShortcutModifierKey { .. });
+    }
+    false
+}
+
 /// Initializes the logger before running tests.
 ///
 /// The `ctor` attribute here means that this runs BEFORE main(), whenever the
@@ -3290,10 +3323,20 @@ fn init_logging_for_unit_tests_glue() {
     warp_logging::init_logging_for_unit_tests();
 }
 
+fn rewrite_url_for_open(url_str: &str) -> String {
+    if let Ok(url) = Url::parse(url_str)
+        && let Some(intent) = maybe_rewrite_web_url_to_intent(&url)
+    {
+        return intent.to_string();
+    }
+    url_str.to_owned()
+}
+
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;
 
+mod containers;
 #[cfg(not(target_family = "wasm"))]
 #[allow(dead_code)]
 pub(crate) mod local_git;

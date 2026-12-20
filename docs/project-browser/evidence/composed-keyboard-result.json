@@ -1,0 +1,83 @@
+{
+  "status": "overlay-visible",
+  "hosting": "composition",
+  "pixels": {
+    "reference": [
+      255,
+      0,
+      255
+    ],
+    "width": 1280,
+    "pageReference": [
+      0,
+      200,
+      0
+    ],
+    "overPage": [
+      255,
+      0,
+      255
+    ],
+    "scale": 1,
+    "height": 800
+  },
+  "artifacts": "D:\\DEVJUANMARCOS\\PROJETOS\\KIKITO WARP\\target\\project-browser-composition/run-tGQrcZ",
+  "input": {
+    "status": "passed",
+    "method": "Win32 SendInput",
+    "pageClicks": [
+      {
+        "x": 400,
+        "y": 236
+      },
+      {
+        "x": 420,
+        "y": 256
+      },
+      {
+        "x": 400,
+        "y": 356
+      },
+      {
+        "x": 400,
+        "y": 356
+      },
+      {
+        "x": 0,
+        "y": 0
+      }
+    ],
+    "secondPageClicks": [
+      {
+        "x": 260,
+        "y": 236
+      },
+      {
+        "x": 280,
+        "y": 256
+      },
+      {
+        "x": 400,
+        "y": 356
+      }
+    ],
+    "overlayClicks": 2,
+    "keyboard": {
+      "status": "passed",
+      "firstPage": "alpha-açã",
+      "secondPage": "beta",
+      "hostFocusReturnedFrom": [
+        "header",
+        "overlay"
+      ],
+      "unicodeInput": true,
+      "nativeKeys": [
+        "Backspace",
+        "Tab",
+        "Enter"
+      ],
+      "buttonActivations": 1
+    }
+  },
+  "scope": "Physical overlay visibility, plain left-click routing, Unicode input across two pages, Backspace/Tab/Enter within a page and focus return from header/overlay; drag/capture, modifiers, other buttons, focus traversal out of page/accelerators, DPI variants, IME and accessibility remain unverified."
+}

@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use ai::skills::{
     ParsedSkill, SKILL_PROVIDER_DEFINITIONS, SkillProvider, SkillScope, get_provider_for_path,
@@ -8,6 +11,7 @@ use ai::skills::{
 };
 use async_channel::Sender;
 use futures::future::BoxFuture;
+use notify_debouncer_full::notify::{RecursiveMode, WatchFilter};
 use repo_metadata::repositories::DetectedRepositories;
 use repo_metadata::repository::{Repository, SubscriberId};
 use repo_metadata::{
@@ -16,7 +20,10 @@ use repo_metadata::{
 };
 use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warpui::{AppContext, Entity, ModelContext, ModelHandle, SingletonEntity};
-use watcher::{BulkFilesystemWatcherEvent, HomeDirectoryWatcher, HomeDirectoryWatcherEvent};
+use watcher::{
+    BulkFilesystemWatcher, BulkFilesystemWatcherEvent, HomeDirectoryWatcher,
+    HomeDirectoryWatcherEvent,
+};
 
 use super::subscribers::{
     HomeSkillSubscriber, ProjectSkillSubscriber, SkillRepositoryMessage, SymlinkSkillSubscriber,
@@ -33,6 +40,13 @@ use crate::warp_managed_paths_watcher::{
     WarpManagedPathsWatcher, WarpManagedPathsWatcherEvent, filter_repository_update_by_prefix,
     warp_managed_skill_dirs,
 };
+
+/// Debounce for the non-recursive provider root watcher, in milliseconds.
+const PROVIDER_ROOT_WATCHER_DEBOUNCE_MILLI_SECS: u64 = 500;
+
+/// Name of the directory inside each home provider root (e.g. `~/.claude/skills`) that holds
+/// skills.
+const PROVIDER_SKILLS_DIR_NAME: &str = "skills";
 
 #[derive(Debug, PartialEq)]
 pub enum SkillWatcherEvent {
@@ -61,9 +75,16 @@ pub struct SkillWatcher {
     /// and can also clean up the subscriber on repo removal.
     failed_local_project_watchers: HashMap<PathBuf, (ModelHandle<Repository>, SubscriberId)>,
     watcher_event_tx: Sender<SkillWatcherEvent>,
-    /// Tracks watchers on home provider directories (e.g. ~/.agents, ~/.claude) so they
-    /// can be cleaned up when the directory is deleted.
+    /// Recursive watchers on home provider skills directories (e.g. `~/.claude/skills`), keyed
+    /// by skills directory, so they can be cleaned up when the directory is deleted.
+    ///
+    /// Only the skills directory is watched recursively: provider roots such as `~/.claude` or
+    /// `~/.codex` receive constant transcript, todo and log writes from the agents themselves.
     home_provider_watchers: HashMap<PathBuf, (ModelHandle<Repository>, SubscriberId)>,
+    /// Non-recursive watcher on existing home provider roots (e.g. `~/.claude`) that only emits
+    /// events for their `skills` child, so skills directories created or deleted at runtime are
+    /// picked up. `None` when home directory watching is disabled.
+    provider_root_watcher: Option<ModelHandle<BulkFilesystemWatcher>>,
     /// Maps canonical (resolved) SKILL.md paths → set of original symlink-based paths.
     /// Multiple symlinks can resolve to the same canonical file, so we track all of them.
     /// Used to detect changes to the real files behind symlinked skill directories
@@ -151,32 +172,35 @@ impl SkillWatcher {
         // DirectoryWatcher/HomeDirectoryWatcher for now, but should eventually
         // follow the same model for consistency.
         //
-        // We watch each skills "parent directory" under the home directory (e.g., `~/.agents`,
-        // `~/.claude`) rather than the entire home directory, to reduce watch overhead.
+        // We recursively watch only each provider's skills directory (e.g. `~/.claude/skills`),
+        // plus a non-recursive watch on its parent to notice the skills directory appearing.
         //
         // Note: This will not create watchers for provider directories that haven't been created yet.
         // We use a separate HomeDirectoryWatcher to detect when those are created and start watching them after they are created.
         let mut home_provider_watchers = HashMap::new();
+        let mut provider_root_watcher = None;
         if let Some(home_path) = home_dir {
             Self::spawn_read_skills_from_directories(warp_managed_skill_dirs(), ctx);
-            let skills_parent_paths: HashSet<PathBuf> = SKILL_PROVIDER_DEFINITIONS
-                .iter()
-                .filter(|provider| provider.provider != SkillProvider::Warp)
-                .filter_map(|provider| {
-                    home_skills_path(provider.provider)
-                        .and_then(|skills_path| skills_path.parent().map(Path::to_path_buf))
-                })
-                .filter(|parent| parent.starts_with(&home_path))
-                .collect();
+            let root_watcher = ctx.add_model(|ctx| {
+                BulkFilesystemWatcher::new(
+                    Duration::from_millis(PROVIDER_ROOT_WATCHER_DEBOUNCE_MILLI_SECS),
+                    ctx,
+                )
+            });
+            ctx.subscribe_to_model(&root_watcher, |me, _, event, ctx| {
+                me.handle_provider_root_files_changed(event, ctx);
+            });
 
-            for parent_path in skills_parent_paths {
-                Self::watch_home_provider_path(
-                    &parent_path,
+            for provider_root in home_provider_roots(&home_path) {
+                Self::watch_provider_root(
+                    &provider_root,
+                    &root_watcher,
                     &repository_message_tx,
                     &mut home_provider_watchers,
                     ctx,
                 );
             }
+            provider_root_watcher = Some(root_watcher);
         }
 
         // RepositoryMetadataEvent::RepositoryUpdated fires after the file tree is
@@ -216,6 +240,7 @@ impl SkillWatcher {
             failed_local_project_watchers: HashMap::new(),
             watcher_event_tx,
             home_provider_watchers,
+            provider_root_watcher,
             symlink_canonical_to_originals: HashMap::new(),
             symlink_target_watchers: HashMap::new(),
         }
@@ -949,12 +974,11 @@ impl SkillWatcher {
 
         // Clean up directory watchers for deleted provider paths.
         for deleted_path in &deleted_paths {
-            if let Some((repo_handle, subscriber_id)) =
-                self.home_provider_watchers.remove(deleted_path)
-            {
-                repo_handle.update(ctx, |repo, ctx| {
-                    repo.stop_watching(subscriber_id, ctx);
-                });
+            self.stop_watching_home_skills_dir(&deleted_path.join(PROVIDER_SKILLS_DIR_NAME), ctx);
+            if let Some(root_watcher) = &self.provider_root_watcher {
+                std::mem::drop(
+                    root_watcher.update(ctx, |watcher, _| watcher.unregister_path(deleted_path)),
+                );
             }
         }
 
@@ -969,12 +993,99 @@ impl SkillWatcher {
                 });
         }
 
+        let Some(root_watcher) = self.provider_root_watcher.clone() else {
+            return;
+        };
         for added_path in added_paths {
-            // For each newly added provider root path, add a watcher for it
-            Self::watch_home_provider_path(
+            Self::watch_provider_root(
                 &added_path,
+                &root_watcher,
                 &self.repository_message_tx,
                 &mut self.home_provider_watchers,
+                ctx,
+            );
+        }
+    }
+
+    /// Handles creation and deletion of `skills` directories directly inside watched provider
+    /// roots.
+    fn handle_provider_root_files_changed(
+        &mut self,
+        event: &BulkFilesystemWatcherEvent,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let (added_dirs, deleted_dirs) = provider_skills_dir_changes(event);
+
+        if !deleted_dirs.is_empty() {
+            for deleted_dir in &deleted_dirs {
+                self.stop_watching_home_skills_dir(deleted_dir, ctx);
+            }
+            self.cleanup_symlink_watches(&deleted_dirs);
+            let _ = self
+                .watcher_event_tx
+                .try_send(SkillWatcherEvent::SkillsDeleted {
+                    paths: deleted_dirs
+                        .into_iter()
+                        .map(LocalOrRemotePath::Local)
+                        .collect(),
+                });
+        }
+
+        for added_dir in added_dirs {
+            Self::watch_home_provider_path(
+                &added_dir,
+                &self.repository_message_tx,
+                &mut self.home_provider_watchers,
+                ctx,
+            );
+        }
+    }
+
+    fn stop_watching_home_skills_dir(&mut self, skills_dir: &Path, ctx: &mut ModelContext<Self>) {
+        if let Some((repo_handle, subscriber_id)) = self.home_provider_watchers.remove(skills_dir) {
+            repo_handle.update(ctx, |repo, ctx| {
+                repo.stop_watching(subscriber_id, ctx);
+            });
+        }
+    }
+
+    /// Watches `provider_root` non-recursively for its `skills` child being created or deleted,
+    /// and recursively watches that `skills` directory if it already exists.
+    fn watch_provider_root(
+        provider_root: &Path,
+        root_watcher: &ModelHandle<BulkFilesystemWatcher>,
+        repository_message_tx: &Sender<SkillRepositoryMessage>,
+        home_provider_watchers: &mut HashMap<PathBuf, (ModelHandle<Repository>, SubscriberId)>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        if !provider_root.is_dir() {
+            return;
+        }
+
+        let emit =
+            Arc::new(|path: &Path| path.file_name() == Some(OsStr::new(PROVIDER_SKILLS_DIR_NAME)));
+        let registration = root_watcher.update(ctx, |watcher, _| {
+            watcher.register_path(
+                provider_root,
+                WatchFilter::with_filter(Arc::new(|_: &Path| true), emit),
+                RecursiveMode::NonRecursive,
+            )
+        });
+        let provider_root_display = provider_root.display().to_string();
+        ctx.spawn(registration, move |_, result, _| {
+            if let Err(err) = result {
+                log::warn!(
+                    "Failed to start watching home skills provider root {provider_root_display}: {err}"
+                );
+            }
+        });
+
+        let skills_dir = provider_root.join(PROVIDER_SKILLS_DIR_NAME);
+        if skills_dir.is_dir() {
+            Self::watch_home_provider_path(
+                &skills_dir,
+                repository_message_tx,
+                home_provider_watchers,
                 ctx,
             );
         }
@@ -993,8 +1104,8 @@ impl SkillWatcher {
         }
     }
 
-    /// Watch a provider path in the home directory (e.g. ~/.agents), storing the handle
-    /// and subscriber ID in `home_provider_watchers` so the watcher can be cleaned up
+    /// Recursively watch a home provider skills directory (e.g. `~/.agents/skills`), storing
+    /// the handle and subscriber ID in `home_provider_watchers` so the watcher can be cleaned up
     /// when the directory is deleted.
     fn watch_home_provider_path(
         path: &Path,
@@ -1002,6 +1113,10 @@ impl SkillWatcher {
         home_provider_watchers: &mut HashMap<PathBuf, (ModelHandle<Repository>, SubscriberId)>,
         ctx: &mut ModelContext<Self>,
     ) {
+        if home_provider_watchers.contains_key(path) {
+            return;
+        }
+
         let Ok(std_path) =
             warp_util::standardized_path::StandardizedPath::from_local_canonicalized(path)
         else {
@@ -1047,6 +1162,41 @@ impl SkillWatcher {
             }
         });
     }
+}
+
+/// Home provider roots (e.g. `~/.claude`) that contain a non-Warp provider's skills directory.
+fn home_provider_roots(home_path: &Path) -> HashSet<PathBuf> {
+    SKILL_PROVIDER_DEFINITIONS
+        .iter()
+        .filter(|provider| provider.provider != SkillProvider::Warp)
+        .filter_map(|provider| {
+            home_skills_path(provider.provider)
+                .and_then(|skills_path| skills_path.parent().map(Path::to_path_buf))
+        })
+        .filter(|parent| parent.starts_with(home_path))
+        .collect()
+}
+
+/// Splits a provider root watcher event into `(added, deleted)` skills directories.
+fn provider_skills_dir_changes(event: &BulkFilesystemWatcherEvent) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let is_skills_dir =
+        |path: &PathBuf| path.file_name() == Some(OsStr::new(PROVIDER_SKILLS_DIR_NAME));
+
+    let added = event
+        .added
+        .iter()
+        .chain(event.moved.keys())
+        .filter(|path| is_skills_dir(path))
+        .cloned()
+        .collect();
+    let deleted = event
+        .deleted
+        .iter()
+        .chain(event.moved.values())
+        .filter(|path| is_skills_dir(path))
+        .cloned()
+        .collect();
+    (added, deleted)
 }
 
 fn read_project_skill_contents(

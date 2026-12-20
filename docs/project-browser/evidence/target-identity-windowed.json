@@ -1,0 +1,11 @@
+{
+  "status": "passed",
+  "hosting": "windowed",
+  "results": [
+    "cookie and localStorage shared across native pages",
+    "page navigation does not navigate the other page",
+    "shared authentication state survives graceful host restart",
+    "Playwright and direct CDP Runtime commands work on the embedded content",
+    "native target IDs resolve distinct tabs with identical URLs and survive navigation"
+  ]
+}

@@ -47,6 +47,6 @@ fn current_team_disabling_indexing_uses_generic_tooltip_text() {
 fn other_team_disabling_indexing_names_that_team() {
     assert_eq!(
         codebase_indexing_disabled_admin_text(Some("Team A"), false),
-        "Codebase indexing is unavailable because Team A has disabled it."
+        "A indexação da base de código está indisponível porque Team A a desativou."
     );
 }

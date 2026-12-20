@@ -4,9 +4,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+#[cfg(not(target_family = "wasm"))]
+use std::time::Duration;
 
 #[cfg(not(target_family = "wasm"))]
 use warpui::App;
+#[cfg(not(target_family = "wasm"))]
+use warpui::r#async::FutureExt as _;
 
 use super::*;
 #[cfg(not(target_family = "wasm"))]
@@ -24,6 +28,23 @@ use crate::workspaces::workspace::{
     EmailInvite, MultiAdminPolicy, NativeWorkspacesPolicy, Tier, WorkspaceMember,
     WorkspaceMemberUsageInfo,
 };
+
+/// Upper bound for a model event that the test is waiting on. Panics inside spawned callbacks are
+/// swallowed by the detached foreground task, so an unbounded wait would hang instead of failing.
+#[cfg(not(target_family = "wasm"))]
+const MODEL_EVENT_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[cfg(not(target_family = "wasm"))]
+async fn recv_model_event<T>(receiver: &async_channel::Receiver<T>, waiting_for: &str) -> T {
+    match receiver.recv().with_timeout(MODEL_EVENT_TIMEOUT).await {
+        Ok(Ok(value)) => value,
+        Ok(Err(_)) => panic!("event channel closed while waiting for {waiting_for}"),
+        Err(_) => panic!(
+            "timed out after {MODEL_EVENT_TIMEOUT:?} waiting for {waiting_for}; check the captured \
+             output for a panic raised inside a spawned callback"
+        ),
+    }
+}
 
 fn member(email: &str, role: MembershipRole) -> TeamMember {
     TeamMember {
@@ -261,10 +282,7 @@ fn workspace_discovery_page_routes_each_option_through_the_expected_client_bound
         teams_page.update(&mut app, |teams_page, ctx| {
             teams_page.on_page_selected(false, ctx);
         });
-        fetch_receiver
-            .recv()
-            .await
-            .expect("expected discovery fetch");
+        recv_model_event(&fetch_receiver, "discovery fetch").await;
         teams_page.read(&app, |teams_page, _| {
             assert_eq!(teams_page.discoverable_workspaces_states.len(), 2);
             assert_eq!(teams_page.discoverable_teams_states.len(), 1);
@@ -330,10 +348,7 @@ fn workspace_discovery_page_routes_each_option_through_the_expected_client_bound
             );
         });
         assert_eq!(
-            join_receiver
-                .recv()
-                .await
-                .expect("expected workspace-only join result"),
+            recv_model_event(&join_receiver, "workspace-only join result").await,
             "workspace-only join rejected"
         );
         teams_page.read(&app, |teams_page, _| {
@@ -365,10 +380,7 @@ fn workspace_discovery_page_routes_each_option_through_the_expected_client_bound
             );
         });
         assert_eq!(
-            join_receiver
-                .recv()
-                .await
-                .expect("expected workspace team join result"),
+            recv_model_event(&join_receiver, "workspace team join result").await,
             "workspace team join rejected"
         );
         teams_page.read(&app, |teams_page, _| {
@@ -394,10 +406,7 @@ fn workspace_discovery_page_routes_each_option_through_the_expected_client_bound
             );
         });
         assert_eq!(
-            join_receiver
-                .recv()
-                .await
-                .expect("expected legacy team join result"),
+            recv_model_event(&join_receiver, "legacy team join result").await,
             "legacy team join rejected"
         );
         teams_page.read(&app, |teams_page, _| {
@@ -464,10 +473,7 @@ fn discovery_options_are_cleared_on_joining_and_refetched_on_losing_a_team() {
         teams_page.update(&mut app, |teams_page, ctx| {
             teams_page.on_page_selected(false, ctx);
         });
-        fetch_receiver
-            .recv()
-            .await
-            .expect("expected discovery fetch on page selection");
+        recv_model_event(&fetch_receiver, "discovery fetch on page selection").await;
         assert_eq!(workspace_names(&app), ["Before Leave"]);
 
         let team = team_with_members(vec![member(MEMBER_EMAIL, MembershipRole::User)], false);
@@ -489,10 +495,11 @@ fn discovery_options_are_cleared_on_joining_and_refetched_on_losing_a_team() {
             user_workspaces.update_workspaces(Vec::new(), ctx);
         });
         while workspace_names(&app) != ["After Leave"] {
-            fetch_receiver
-                .recv()
-                .await
-                .expect("expected discovery refetch after losing the last team");
+            recv_model_event(
+                &fetch_receiver,
+                "discovery refetch after losing the last team",
+            )
+            .await;
         }
     });
 }

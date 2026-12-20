@@ -16,7 +16,6 @@ pub fn init(app: &mut AppContext) {
             WorkspaceAction::DisableTerminalInputSync,
         )
         .with_context_predicate(id!("Workspace"))
-        .with_key_binding("alt-cmd-shift-I")
         .with_group(BindingGroup::Settings.as_str())
         .with_custom_action(CustomAction::DisableSyncTerminalInputs),
         EditableBinding::new(

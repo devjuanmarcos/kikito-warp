@@ -317,6 +317,35 @@ impl RepoMetadataModel {
             .update(ctx, |local, ctx| local.index_directory_path(&path, ctx))
     }
 
+    /// Defers detection-triggered indexing of local repositories until a focused session uses
+    /// them. See [`LocalRepoMetadataModel::defer_unfocused_auto_indexing`].
+    pub fn defer_unfocused_auto_indexing(&self, ctx: &mut ModelContext<Self>) {
+        self.local
+            .update(ctx, |local, _| local.defer_unfocused_auto_indexing());
+    }
+
+    /// Reports the working directories of focused local sessions.
+    pub fn set_active_local_paths(
+        &self,
+        paths: Vec<StandardizedPath>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.local
+            .update(ctx, |local, ctx| local.set_active_local_paths(paths, ctx));
+    }
+
+    /// Starts indexing a deferred local repository containing `path`, if any.
+    pub fn ensure_local_path_indexed(
+        &self,
+        path: &StandardizedPath,
+        ctx: &mut ModelContext<Self>,
+    ) -> bool {
+        let path = path.clone();
+        self.local.update(ctx, |local, ctx| {
+            local.ensure_local_path_indexed(&path, ctx)
+        })
+    }
+
     /// Indexes a local repository from the given repository handle.
     #[cfg(feature = "local_fs")]
     pub fn index_directory(

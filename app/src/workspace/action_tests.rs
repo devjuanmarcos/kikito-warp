@@ -1,4 +1,5 @@
 use warpui::EntityId;
+use warpui::platform::keyboard::KeyCode;
 
 use super::WorkspaceAction;
 use crate::pane_group::TerminalPaneId;
@@ -79,4 +80,17 @@ fn pane_name_actions_save_workspace_state() {
     // same conditions as the locator-based one, since both ultimately drive
     // `rename_pane` which mutates `pane_configuration`.
     assert!(WorkspaceAction::RenameActivePane.should_save_app_state_on_action());
+}
+
+#[test]
+fn tab_shortcut_modifier_key_does_not_save_workspace_state() {
+    for pressed in [true, false] {
+        assert!(
+            !WorkspaceAction::SetTabShortcutModifierKey {
+                key_code: KeyCode::ControlLeft,
+                pressed,
+            }
+            .should_save_app_state_on_action()
+        );
+    }
 }

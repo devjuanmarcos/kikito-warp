@@ -335,3 +335,11 @@ impl RegisteredInstance {
         })
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn running_processes_are_alive_and_unused_pids_are_not() {
+    assert!(is_pid_alive(std::process::id()));
+    // PIDs are multiples of four on Windows, so this one never names a process.
+    assert!(!is_pid_alive(u32::MAX - 2));
+}

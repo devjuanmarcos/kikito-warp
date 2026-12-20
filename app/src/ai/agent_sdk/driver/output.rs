@@ -1411,6 +1411,8 @@ fn format_agent_text<W: Write>(text: &AIAgentText, w: &mut W) -> io::Result<()> 
                 }
 
                 match source {
+                    #[cfg(not(target_family = "wasm"))]
+                    Some(CodeSource::GitDiff { .. }) => {}
                     Some(CodeSource::ProjectRules { location }) => {
                         writeln!(w, " rules_path={}", location.display_path())?;
                     }

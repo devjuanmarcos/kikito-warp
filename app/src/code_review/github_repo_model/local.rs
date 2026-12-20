@@ -1,10 +1,12 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use instant::Instant;
 use settings::Setting as _;
 use warp_errors::report_if_error;
 use warpui::r#async::SpawnedFutureHandle;
-use warpui::{Entity, ModelContext, ModelHandle, SingletonEntity as _};
+use warpui::{Entity, EntityId, ModelContext, ModelHandle, SingletonEntity as _};
 
 use super::GitHubRepoEvent;
 use crate::code_review::git_repo_model::{GitRepoStatusEvent, GitRepoStatusModel};
@@ -17,7 +19,7 @@ use crate::util::git::{
 };
 
 const PR_INFO_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
-const GITHUB_INFO_PERIODIC_REFRESH: Duration = Duration::from_secs(60);
+const GITHUB_INFO_PERIODIC_REFRESH: Duration = Duration::from_secs(5 * 60);
 const REPOSITORY_INFO_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Per-repository model that owns the GitHub-sourced metadata lifecycle for a
@@ -32,9 +34,10 @@ const REPOSITORY_INFO_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 ///   - tracks the current branch by subscribing to its sibling
 ///     [`GitRepoStatusModel`] for `MetadataChanged` events,
 ///   - fetches `gh pr view` for the current branch on creation, on branch
-///     change, and on a periodic timer,
-///   - fetches `gh repo view` on creation and re-checks it on the periodic
-///     timer (independent of the branch), and
+///     change, and on a periodic timer that only runs while a consumer is on
+///     screen (see [`Self::set_consumer_on_screen`]),
+///   - fetches `gh repo view` on creation, retrying on the periodic timer only
+///     until a fetch succeeds (the repo's name/owner doesn't change), and
 ///   - emits [`GitHubRepoEvent`] when the cached PR or repository info moves.
 ///
 /// `repository_info` is intentionally NOT refreshed on branch change: the
@@ -57,8 +60,15 @@ pub struct LocalGitHubRepoModel {
     /// branch has no PR, or fetching is suppressed (gh missing/auth error).
     pr_info: Option<PrInfo>,
     /// Repository info (name/owner) returned by `gh repo view`. Branch-
-    /// independent; fetched on creation and re-checked on the periodic tick.
+    /// independent; fetched on creation and retried on the periodic tick until
+    /// a fetch succeeds.
     repository_info: Option<RepositoryInfo>,
+    repository_info_loaded: bool,
+    /// Consumers currently shown to the user. The periodic refresh is paused
+    /// while there are none, so background terminals don't keep running `gh`.
+    on_screen_consumers: HashSet<EntityId>,
+    /// When the last `gh pr view` fetch started.
+    last_pr_refresh: Option<Instant>,
     /// Handle for the in-flight `gh pr view` fetch, if any. Aborted in `Drop`.
     /// Used to avoid overlapping PR-info fetches; branch changes abort the
     /// current handle before starting a new branch's fetch.
@@ -81,9 +91,8 @@ impl LocalGitHubRepoModel {
     /// Subscribes to `git_status` for `MetadataChanged` events to track the
     /// current branch. Seeds `branch` from the sibling's current metadata
     /// (if any) and kicks off an initial PR fetch when the branch is known.
-    /// Also schedules a periodic refresh so a previously-suppressed default
-    /// chip can recover after the user installs/authenticates `gh`, and kicks
-    /// off the one-shot `gh repo view` fetch.
+    /// Also kicks off the one-shot `gh repo view` fetch. The periodic refresh
+    /// starts once a consumer reports being on screen.
     pub(crate) fn new(
         repo_path: PathBuf,
         git_status: ModelHandle<GitRepoStatusModel>,
@@ -122,14 +131,13 @@ impl LocalGitHubRepoModel {
             branch,
             pr_info: None,
             repository_info: None,
+            repository_info_loaded: false,
+            on_screen_consumers: HashSet::new(),
+            last_pr_refresh: None,
             refreshing_pr_info_abort_handle: None,
             repository_info_abort_handle: None,
             periodic_refresh_handle: None,
         };
-
-        // Schedule periodic refresh of PR info and repository info.
-        // This is necessary to recover from transient `gh` command failures.
-        model.schedule_periodic_refresh(ctx);
 
         // Fetch repository info which is branch-independent.
         model.refresh_repository_info(ctx);
@@ -141,15 +149,61 @@ impl LocalGitHubRepoModel {
         model
     }
 
-    /// Schedules a periodic timer that refreshes PR info and repository info.
+    /// Records whether `consumer` is shown to the user. The periodic refresh
+    /// runs only while at least one consumer is on screen; the first one to
+    /// appear refreshes stale PR info right away.
+    pub fn set_consumer_on_screen(
+        &mut self,
+        consumer: EntityId,
+        on_screen: bool,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let was_paused = self.on_screen_consumers.is_empty();
+        if on_screen {
+            self.on_screen_consumers.insert(consumer);
+        } else {
+            self.on_screen_consumers.remove(&consumer);
+        }
+        match (was_paused, self.on_screen_consumers.is_empty()) {
+            (true, false) => {
+                let stale = self
+                    .last_pr_refresh
+                    .is_none_or(|started| started.elapsed() >= GITHUB_INFO_PERIODIC_REFRESH);
+                if stale {
+                    self.refresh_pr_info(ctx);
+                }
+                if !self.repository_info_loaded {
+                    self.refresh_repository_info(ctx);
+                }
+                self.schedule_periodic_refresh(ctx);
+            }
+            (false, true) => {
+                if let Some(handle) = self.periodic_refresh_handle.take() {
+                    handle.abort();
+                }
+            }
+            (true, true) | (false, false) => {}
+        }
+    }
+
+    /// Schedules a periodic timer that refreshes PR info and retries a failed
+    /// repository-info fetch. This recovers from transient `gh` failures and
+    /// lets a previously-suppressed default chip recover after the user
+    /// installs/authenticates `gh`.
     fn schedule_periodic_refresh(&mut self, ctx: &mut ModelContext<Self>) {
         let handle = ctx.spawn(
             async {
                 async_io::Timer::after(GITHUB_INFO_PERIODIC_REFRESH).await;
             },
             |me, _, ctx| {
+                me.periodic_refresh_handle = None;
+                if me.on_screen_consumers.is_empty() {
+                    return;
+                }
                 me.refresh_pr_info(ctx);
-                me.refresh_repository_info(ctx);
+                if !me.repository_info_loaded {
+                    me.refresh_repository_info(ctx);
+                }
                 me.schedule_periodic_refresh(ctx);
             },
         );
@@ -195,6 +249,7 @@ impl LocalGitHubRepoModel {
         #[cfg(not(feature = "local_tty"))]
         let path_future = futures::future::ready(None);
         let branch_for_callback = branch.clone();
+        self.last_pr_refresh = Some(Instant::now());
         let abort_handle = ctx.spawn(
             async move {
                 let path_env = path_future.await;
@@ -217,7 +272,7 @@ impl LocalGitHubRepoModel {
     }
 
     /// Fetch repository info (`gh repo view`). Branch-independent: kicked off
-    /// on creation and re-checked by the periodic timer on each tick. Never
+    /// on creation and retried by the periodic timer until it succeeds. Never
     /// called from the branch-change path, so switching branches does not
     /// trigger a `gh repo view`.
     pub fn refresh_repository_info(&mut self, ctx: &mut ModelContext<Self>) {
@@ -263,6 +318,7 @@ impl LocalGitHubRepoModel {
     ) {
         match result {
             Ok(repository_info) => {
+                self.repository_info_loaded = true;
                 if self.repository_info != repository_info {
                     self.repository_info = repository_info;
                     ctx.emit(GitHubRepoEvent::RepositoryInfoChanged);
@@ -349,6 +405,9 @@ impl LocalGitHubRepoModel {
             branch: None,
             pr_info: None,
             repository_info: None,
+            repository_info_loaded: true,
+            on_screen_consumers: HashSet::new(),
+            last_pr_refresh: Some(Instant::now()),
             refreshing_pr_info_abort_handle: None,
             repository_info_abort_handle: None,
             periodic_refresh_handle: None,

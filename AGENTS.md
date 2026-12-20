@@ -49,6 +49,12 @@ Optimize for fast delivery and let CI catch uncommon failures outside targeted l
 
 Run the full presubmit only when the user, task, or approved spec explicitly requires it. For agent-driven implementation, this section replaces the broader pre-push presubmit guidance in `CONTRIBUTING.md`; that document still describes the human contributor workflow. A later source, test, manifest, generated-code, or configuration change creates a new candidate: rerun the affected portion of the sequence and finish with the applicable formatter. Local commits are checkpoints rather than validation boundaries and do not each need to pass independently. PR text, comments, labels, and other metadata do not invalidate code validation.
 
+### Build Output Location
+- Every build artifact stays inside this checkout. `.cargo/config.toml` pins `target-dir` to `./target`, and `app/build.rs` fails when the output folder is outside the workspace.
+- Never set `CARGO_TARGET_DIR` (or `--target-dir`) to a folder outside the project. For an isolated build use a subfolder such as `target/<name>`.
+- Create git worktrees, temporary bundles, installers and scratch builds only under the project folder (for example `.claude/worktrees/` or `target/`), and delete them when done.
+- Test runs with `WARP_DATA_PROFILE` create `%LOCALAPPDATA%\warp\WarpOss-<profile>`; remove that folder when the run ends.
+
 ### Platform Setup
 - `./script/bootstrap` - Platform-specific setup plus common agent skill installation from `skills-lock.json`; prompts for project/global when an install or update is needed unless a target flag or environment override is provided.
 - `./script/bootstrap --skip-common-skills` - Platform setup without installing or updating common agent skills.

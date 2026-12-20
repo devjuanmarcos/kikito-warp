@@ -16,8 +16,8 @@ capturas nesta pasta comprovam os menus em execução. Esta matriz descreve o al
 | Commit | Git nativo + workbench | Open Changes, checkoutDetached, branch, createTag, cherryPick, compareWithRemote, compareWithMergeBase, compareRef, copyCommitId, copyCommitMessage | Sem operação; Remote exige remoto, MergeBase exige base; cópias ocultas em multisseleção |
 | Ref | Git nativo | checkout, deleteBranch, deleteTag | Branch só refs/heads ou refs/remotes; tag só refs/tags; sem operação |
 | Graph toolbar | Git nativo/workbench | Repository picker, multiref picker All/Auto, Go to Current, fetchAll, pullRef, pushRef/publish, Refresh, More | Push com remoto; Publish sem remoto; ref picker tem busca/checkbox/multisseleção |
-| Commit dropdown | Git nativo | Commit/Staged/All, Undo, Abort Rebase, Amend, Signed, No Verify | No Verify só config.allowNoVerifyCommit; Abort Rebase habilitado durante rebase |
-| More Actions | Git nativo | Pull, Push, Clone, Checkout, Fetch; submenus Commit, Changes, Pull/Push, Branch, Remotes, Stash, Tags, Worktrees; showOutput | Provider Git e condições individuais |
+| Commit dropdown | Git nativo | Commit, Commit (Amend), separador, Commit & Push, Commit & Sync | Quatro ações comprovadas em execução em vscode-commit-dropdown.png; não confundir com More → Commit |
+| More Actions | Git nativo + extensões | Pull, Push, Clone, Checkout, Fetch; submenus Commit, Changes, Pull, Push, Branch, Remote, Stash, Tags; histórico, grafo e showOutput | Captura vscode-repository-more-actions.png; Worktrees não estava visível no card principal desse estado |
 | Pull/Push | Git nativo | Sync, Sync Rebase, Pull, Pull Rebase, Pull From, Push, Force, Push To, Push To Force, Fetch, Prune, FetchAll | Sync Rebase idle; Force config.allowForcePush |
 | Branch | Git nativo | Merge, Rebase, Create, From, Rename, Delete local/remote, Publish | Operações/refs disponíveis |
 | Tags/remotes | Git nativo | Create/Delete/DeleteRemote/PushTags; Add/RemoveRemote | Operações/refs/remotos disponíveis |

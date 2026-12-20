@@ -3,18 +3,19 @@ use std::collections::HashMap;
 
 use pathfinder_geometry::vector::vec2f;
 use warp_core::ui::Icon;
-use warp_core::ui::color::blend::Blend;
 use warp_core::ui::theme::{Fill, WarpTheme};
 use warpui::elements::{
     Border, ChildAnchor, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, DragAxis,
     Draggable, DraggableState, Element, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
-    MouseState, MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement,
-    ParentOffsetBounds, Radius, Stack, Text,
+    MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
+    Stack, Text,
 };
 use warpui::platform::Cursor;
 
 use crate::appearance::Appearance;
 use crate::local_workspace::model::DragItem;
+use crate::ui_components::kikito_style::ghost_background;
+pub(super) use crate::ui_components::kikito_style::{fg_overlay, neutral};
 use crate::workspace::action::WorkspaceAction;
 
 thread_local! {
@@ -67,15 +68,6 @@ pub(super) fn reorder_draggable(
             .finish(),
         _ => draggable,
     }
-}
-
-pub(super) fn fg_overlay(theme: &WarpTheme, percent: u8) -> Fill {
-    theme.foreground().with_opacity(percent)
-}
-
-/// Opaque tone between the theme background and foreground (the design system's `neutral-N`).
-pub(super) fn neutral(theme: &WarpTheme, percent: u8) -> Fill {
-    Fill::Solid(theme.background().into_solid()).blend(&theme.foreground().with_opacity(percent))
 }
 
 pub(super) fn radius(pixels: f32) -> CornerRadius {
@@ -157,21 +149,6 @@ pub(super) fn with_tooltip(
     let mut stack = Stack::new().with_child(element);
     stack.add_positioned_overlay_child(tooltip, positioning);
     stack.finish()
-}
-
-fn pressed(mouse: &MouseState) -> bool {
-    mouse.is_mouse_over_element() && mouse.is_clicked()
-}
-
-/// Background of a naked/ghost button: transparent, `fg-overlay-2` on hover, `fg-overlay-3` on press.
-fn ghost_background(theme: &WarpTheme, mouse: &MouseState, active: Option<Fill>) -> Option<Fill> {
-    if pressed(mouse) {
-        Some(fg_overlay(theme, 15))
-    } else if mouse.is_mouse_over_element() {
-        Some(fg_overlay(theme, 10))
-    } else {
-        active
-    }
 }
 
 /// 24px "naked small" button: transparent square with a centered 14px icon.

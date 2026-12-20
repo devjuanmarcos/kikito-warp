@@ -192,6 +192,10 @@ mod tests;
 
 pub use pane::ai_document_pane::AIDocumentPane;
 pub use pane::ai_fact_pane::AIFactPane;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use pane::api_client_pane::ApiClientPane;
+#[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+pub(crate) use pane::browser_pane::BrowserPane;
 pub use pane::code_diff_pane::CodeDiffPane;
 pub use pane::code_pane::CodePane;
 pub use pane::custom_router_editor_pane::CustomRouterEditorPane;
@@ -199,6 +203,8 @@ pub use pane::env_var_collection_pane::EnvVarCollectionPane;
 pub use pane::environment_management_pane::EnvironmentManagementPane;
 pub use pane::execution_profile_editor_pane::ExecutionProfileEditorPane;
 pub use pane::file_pane::FilePane;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use pane::git_diff_pane::GitDiffPane;
 pub use pane::network_log_pane::NetworkLogPane;
 pub use pane::notebook_pane::NotebookPane;
 pub use pane::settings_pane::SettingsPane;
@@ -888,7 +894,9 @@ pub struct PaneGroup {
     // We are only holding one instance of share modal view in the pane group and
     // update it with the correct terminal model and size info when triggered by
     // the context menu event.
-    share_block_modal: ViewHandle<ShareBlockModal>,
+    /// Created on first share: most pane groups never share a block, and an idle modal still
+    /// subscribes to settings and owns an editor.
+    share_block_modal: Option<ViewHandle<ShareBlockModal>>,
     dragged_border: Option<DraggedBorder>,
     user_default_shell_changed_banner: ViewHandle<Banner<PaneGroupAction>>,
 
@@ -1646,6 +1654,8 @@ impl PaneGroup {
                         }
                     });
 
+                let restored_cwd = terminal_snapshot.cwd.clone();
+                let restored_shell_launch_data = terminal_snapshot.shell_launch_data.clone();
                 let startup_directory = terminal_snapshot
                     .cwd
                     .map(PathBuf::from)
@@ -1708,13 +1718,14 @@ impl PaneGroup {
 
                 let terminal_view_id = terminal_view.id();
 
-                let pane_data = TerminalPane::new(
+                let mut pane_data = TerminalPane::new(
                     uuid.0,
                     terminal_manager,
                     terminal_view,
                     model_event_sender,
                     ctx,
                 );
+                pane_data.set_restored_launch(restored_cwd, restored_shell_launch_data);
 
                 let terminal_pane_id = pane_data.terminal_pane_id();
                 let pane_id = terminal_pane_id.into();
@@ -1986,6 +1997,15 @@ impl PaneGroup {
                 // Editor panes are not restored from persistence.
                 Err(anyhow::anyhow!("Can't restore editor panes"))
             }
+            LeafContents::GitDiff => Err(anyhow::anyhow!(
+                "Git comparisons are opened from source control and are not restored"
+            )),
+            LeafContents::ApiClient => Err(anyhow::anyhow!(
+                "API client panes are reopened from the project; requests live in .kikito/api"
+            )),
+            LeafContents::Browser => Err(anyhow::anyhow!(
+                "Browser panes are reopened from the project; their tabs live in the browser metadata store"
+            )),
             LeafContents::NetworkLog => {
                 // Network log panes are intentionally not restored. Two
                 // reasons:
@@ -3086,13 +3106,6 @@ impl PaneGroup {
             me.handle_focus_state_event(event, ctx);
         });
 
-        let block_client = ServerApiProvider::as_ref(ctx).get_block_client();
-        let share_modal =
-            ctx.add_typed_action_view(|ctx| ShareBlockModal::new(None, block_client, ctx));
-        ctx.subscribe_to_view(&share_modal, move |me, _, event, ctx| {
-            me.handle_share_block_modal_event(event, ctx);
-        });
-
         ctx.subscribe_to_model(&PaneSettings::handle(ctx), |_, _, _, ctx| {
             ctx.notify();
         });
@@ -3176,7 +3189,7 @@ impl PaneGroup {
             pane_contents,
             server_api,
             terminal_with_open_share_block_modal: None,
-            share_block_modal: share_modal,
+            share_block_modal: None,
             dragged_border: None,
             user_default_shell_changed_banner,
             terminal_with_open_share_session_modal: None,
@@ -3896,6 +3909,23 @@ impl PaneGroup {
             PaneGroupFocusEvent::InSplitPaneChanged => ctx.notify(),
             PaneGroupFocusEvent::FocusedPaneMaximizedChanged => ctx.notify(),
         }
+    }
+
+    pub(crate) fn share_block_modal(
+        &mut self,
+        ctx: &mut ViewContext<Self>,
+    ) -> ViewHandle<ShareBlockModal> {
+        if let Some(share_block_modal) = &self.share_block_modal {
+            return share_block_modal.clone();
+        }
+        let block_client = ServerApiProvider::as_ref(ctx).get_block_client();
+        let share_block_modal =
+            ctx.add_typed_action_view(|ctx| ShareBlockModal::new(None, block_client, ctx));
+        ctx.subscribe_to_view(&share_block_modal, move |me, _, event, ctx| {
+            me.handle_share_block_modal_event(event, ctx);
+        });
+        self.share_block_modal = Some(share_block_modal.clone());
+        share_block_modal
     }
 
     fn handle_share_block_modal_event(
@@ -7941,6 +7971,18 @@ impl PaneGroup {
             .collect()
     }
 
+    /// Browser views of panes that aren't hidden for undo-close.
+    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    pub(crate) fn browser_views(
+        &self,
+        ctx: &AppContext,
+    ) -> Vec<ViewHandle<crate::browser::view::BrowserView>> {
+        self.panes_of::<BrowserPane>()
+            .filter(|pane| !self.is_pane_hidden_for_close(pane.id()))
+            .map(|pane| pane.browser(ctx))
+            .collect()
+    }
+
     pub fn code_views(&self, ctx: &AppContext) -> Vec<ViewHandle<CodeView>> {
         self.panes_of::<CodePane>()
             .map(|p| p.file_view(ctx))
@@ -8299,11 +8341,13 @@ impl View for PaneGroup {
         // terminal/editor views) are reached via the structural parent graph
         // and `PaneView::child_view_ids`.
         vec![
-            self.share_block_modal.id(),
             self.share_session_modal.id(),
             self.shared_session_role_change_modal.id(),
             self.user_default_shell_changed_banner.id(),
         ]
+        .into_iter()
+        .chain(self.share_block_modal.as_ref().map(ViewHandle::id))
+        .collect()
     }
 
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
@@ -8341,9 +8385,10 @@ impl View for PaneGroup {
 
         // Render the share modals on the pane group level so that their
         // size is not restricted to within the terminal view.
-        if self.terminal_with_open_share_block_modal.is_some() {
-            stack
-                .add_child(Clipped::new(ChildView::new(&self.share_block_modal).finish()).finish());
+        if self.terminal_with_open_share_block_modal.is_some()
+            && let Some(share_block_modal) = &self.share_block_modal
+        {
+            stack.add_child(Clipped::new(ChildView::new(share_block_modal).finish()).finish());
         } else if FeatureFlag::CreatingSharedSessions.is_enabled()
             && self.terminal_with_open_share_session_modal.is_some()
         {

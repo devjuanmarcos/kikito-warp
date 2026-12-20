@@ -24,6 +24,9 @@ mod ref_count_tests;
 #[path = "try_update_view_tests.rs"]
 mod try_update_view_tests;
 
+#[path = "paint_visibility_tests.rs"]
+mod paint_visibility_tests;
+
 #[test]
 fn test_subscribe_and_emit_from_model() {
     #[derive(Default)]
@@ -2855,6 +2858,18 @@ fn test_view_subscribe_then_unsubscribe_to_model_inside_callback_drops_new_subsc
                 vec!["old"],
                 "The new subscription should be removed when subscribe-then-unsubscribe happens in a callback."
             );
+        });
+    });
+}
+#[test]
+fn empty_url_launch_requests_are_rejected() {
+    App::test((), |mut app| async move {
+        app.update(|ctx| {
+            assert!(!ctx.try_open_url(""));
+            assert!(!ctx.try_open_url(" \t\n"));
+            assert!(ctx.try_open_url("https://example.com"));
+            ctx.set_before_open_url(|_, _| String::new());
+            assert!(!ctx.try_open_url("https://example.com"));
         });
     });
 }

@@ -397,3 +397,47 @@ fn command_injection_via_embedded_quotes_is_neutralized() {
     let ps = shell_escape_single_quotes(malicious, ShellType::PowerShell);
     assert_eq!(ps.matches("''").count(), 2);
 }
+
+#[test]
+fn test_split_functions_and_builtins_output() {
+    let output = "f:prompt\r\nc:Get-ChildItem\nf:\nunexpected\nc:Set-Location\n";
+    let (functions, builtins) = split_functions_and_builtins_output(output);
+    assert_eq!(functions, vec!["prompt"]);
+    assert_eq!(builtins, vec!["Get-ChildItem", "Set-Location"]);
+}
+
+#[test]
+fn test_windows_executables_on_path() {
+    let first_dir = tempfile::tempdir().unwrap();
+    let second_dir = tempfile::tempdir().unwrap();
+    std::fs::write(first_dir.path().join("git.exe"), "").unwrap();
+    std::fs::write(first_dir.path().join("Build.CMD"), "").unwrap();
+    std::fs::write(first_dir.path().join("readme.txt"), "").unwrap();
+    std::fs::write(first_dir.path().join("library.dll"), "").unwrap();
+    std::fs::create_dir(first_dir.path().join("folder.exe")).unwrap();
+    std::fs::write(second_dir.path().join("tool.ps1"), "").unwrap();
+    std::fs::write(second_dir.path().join("node.exe"), "").unwrap();
+
+    let path = format!(
+        "{};;\"{}\";{}",
+        first_dir.path().display(),
+        second_dir.path().display(),
+        first_dir.path().display()
+    );
+
+    let executables = windows_executables_on_path(&path, None);
+    let mut names = executables.iter().map(SmolStr::as_str).collect_vec();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        vec!["Build", "Build.CMD", "git", "git.exe", "node", "node.exe"]
+    );
+
+    let executables = windows_executables_on_path(&path, Some(".EXE;ps1"));
+    let mut names = executables.iter().map(SmolStr::as_str).collect_vec();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        vec!["git", "git.exe", "node", "node.exe", "tool", "tool.ps1"]
+    );
+}

@@ -653,10 +653,18 @@ impl WorkingDirectoriesModel {
             }
         }
 
-        // Collapse working directories to their nearest repository root (when detected).
-        let mut file_path_ancestors: HashSet<PathBuf> = local_terminal_cwds
+        // Canonicalizing hits the filesystem, so each terminal CWD is resolved only once.
+        let local_terminal_roots: Vec<(EntityId, PathBuf)> = local_terminal_cwds
             .iter()
-            .filter_map(|(_, cwd)| root_for_raw_path(cwd))
+            .filter_map(|(terminal_id, cwd)| {
+                root_for_raw_path(cwd).map(|root| (*terminal_id, root))
+            })
+            .collect();
+
+        // Collapse working directories to their nearest repository root (when detected).
+        let mut file_path_ancestors: HashSet<PathBuf> = local_terminal_roots
+            .iter()
+            .map(|(_, root)| root.clone())
             .collect();
 
         // Split editor paths into local and remote buckets.
@@ -690,10 +698,14 @@ impl WorkingDirectoriesModel {
             .collect();
 
         // Build the local root paths for pane_groups.
-        let new_local_root_paths: Vec<PathBuf> = local_terminal_cwds
+        let new_local_root_paths: Vec<PathBuf> = local_terminal_roots
             .iter()
-            .chain(local_cwds.iter())
-            .filter_map(|(_, cwd)| root_for_raw_path(cwd))
+            .map(|(_, root)| root.clone())
+            .chain(
+                local_cwds
+                    .iter()
+                    .filter_map(|(_, cwd)| root_for_raw_path(cwd)),
+            )
             .collect();
 
         // Build remote root paths for pane_groups from remote terminal CWDs
@@ -750,11 +762,9 @@ impl WorkingDirectoriesModel {
 
         // Build mapping from directories to their terminal IDs (keyed by LocalOrRemotePath).
         // Local paths come from `root_for_raw_path` → `normalize_cwd`.
-        let mut new_root_to_terminal: HashMap<LocalOrRemotePath, EntityId> = local_terminal_cwds
+        let mut new_root_to_terminal: HashMap<LocalOrRemotePath, EntityId> = local_terminal_roots
             .iter()
-            .filter_map(|(terminal_id, cwd)| {
-                root_for_raw_path(cwd).map(|p| (LocalOrRemotePath::Local(p), *terminal_id))
-            })
+            .map(|(terminal_id, root)| (LocalOrRemotePath::Local(root.clone()), *terminal_id))
             .collect();
         new_root_to_terminal
             .retain(|cwd, _terminal_id| cwd.to_local_path().is_some_and(|p| new_roots.contains(p)));

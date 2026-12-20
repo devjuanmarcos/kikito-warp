@@ -788,6 +788,8 @@ fn test_server_referenced_from_both_global_and_project_is_global() {
 }
 
 #[test]
+// Other tests point HOME at a temporary directory, which would change `home_dir()` mid-test.
+#[serial_test::serial]
 fn source_snapshots_preserve_provenance_scope_spawn_root_and_hash_lookup() {
     let Some(home_dir) = home_dir() else {
         return;

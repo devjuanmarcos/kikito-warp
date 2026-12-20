@@ -1002,6 +1002,14 @@ pub enum FeatureFlag {
     /// mirrors kept in the persistent build cache instead of cloning each one
     /// from the remote. Disabling it restores direct, network-only checkouts.
     GitMirrorCache,
+
+    /// Gates the Kikito "Containers" panel: local Docker containers by project, with actions
+    /// and live logs.
+    KikitoContainers,
+
+    /// Gates the Kikito API client ("modo Postman"): requests versioned under `.kikito/api/` in
+    /// the project.
+    KikitoApiClient,
 }
 
 static FLAG_STATES: [AtomicBool; cardinality::<FeatureFlag>()] =
@@ -1084,6 +1092,8 @@ pub const DOGFOOD_FLAGS: &[FeatureFlag] = &[
     FeatureFlag::PreviewUrlsMcp,
     FeatureFlag::GitMirrorCache,
     FeatureFlag::FactoryDeferredRepositories,
+    FeatureFlag::KikitoContainers,
+    FeatureFlag::KikitoApiClient,
 ];
 
 /// Features enabled for feature preview build users (e.g.: Friends of Warp).

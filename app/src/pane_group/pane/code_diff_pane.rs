@@ -125,7 +125,7 @@ impl PaneContent for CodeDiffPane {
             // Only deregister from CodeManager when permanently closed
             let action_id = self.diff_view(ctx).as_ref(ctx).action_id().clone();
             CodeManager::handle(ctx).update(ctx, |manager, _ctx| {
-                manager.deregister_pane(&CodeSource::AIAction { id: action_id });
+                manager.deregister_pane(&CodeSource::AIAction { id: action_id }, self.id());
             });
         }
     }

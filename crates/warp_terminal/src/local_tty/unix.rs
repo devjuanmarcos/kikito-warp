@@ -36,6 +36,7 @@ use super::{ChildEvent, EventedPty, EventedReadWrite, PtyOptions, SizeInfo};
 use crate::ASSETS;
 use crate::bootstrap::raw_init_shell_script_for_shell;
 use crate::local_tty::docker_sandbox::{DOCKER_SANDBOX_HOME_DIR, DockerSandboxShellStarter};
+use crate::local_tty::inherited_env::inherited_claude_code_session_var_names;
 use crate::local_tty::shell::{
     DirectShellStarter, ShellStarter, extra_path_entries, ssh_socket_dir,
 };
@@ -331,6 +332,9 @@ fn build_host_shell_command(
     // Prevent child processes from inheriting startup notification env.
     // See: https://specifications.freedesktop.org/startup-notification-spec/startup-notification-latest.txt
     builder.env_remove("DESKTOP_STARTUP_ID");
+    for key in inherited_claude_code_session_var_names(std::env::vars_os()) {
+        builder.env_remove(key);
+    }
 
     if let Some(version) = ChannelState::app_version() {
         builder.env("TERM_PROGRAM_VERSION", version);
@@ -869,6 +873,9 @@ fn build_docker_sandbox_command(
     builder.env("TERM_PROGRAM", "WarpTerminal");
     builder.env("COLORTERM", "truecolor");
     builder.env_remove("DESKTOP_STARTUP_ID");
+    for key in inherited_claude_code_session_var_names(std::env::vars_os()) {
+        builder.env_remove(key);
+    }
     if let Some(version) = ChannelState::app_version() {
         builder.env("TERM_PROGRAM_VERSION", version);
         builder.env(WARP_CLIENT_VERSION_ENV, version);

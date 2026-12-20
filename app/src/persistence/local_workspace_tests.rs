@@ -10,6 +10,10 @@ use crate::persistence::schema::{
     local_workspace_state, local_workspace_tab_identities, tabs, windows,
 };
 
+#[cfg(feature = "project-browser")]
+#[path = "project_browser_workspace_tests.rs"]
+mod browser_tests;
+
 fn connection() -> SqliteConnection {
     let mut connection = SqliteConnection::establish(":memory:").unwrap();
     connection

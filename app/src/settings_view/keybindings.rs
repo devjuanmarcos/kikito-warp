@@ -1,27 +1,33 @@
 use std::collections::HashMap;
 
 use itertools::Itertools;
-use warp_core::ui::theme::color::internal_colors;
+use warp_core::ui::theme::Fill as ThemeFill;
 use warp_errors::report_error;
 use warpui::elements::{
-    Align, Border, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox, Container,
-    CornerRadius, CrossAxisAlignment, DispatchEventResult, Empty, EventHandler, Fill, Flex,
-    Hoverable, MouseState, MouseStateHandle, ParentElement, Radius, SavePosition, ScrollbarWidth,
+    Border, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox, Container, CornerRadius,
+    CrossAxisAlignment, DispatchEventResult, Empty, EventHandler, Expanded, Fill, Flex, Hoverable,
+    MainAxisSize, MouseStateHandle, ParentElement, Radius, SavePosition, ScrollbarWidth,
     Shrinkable, Text, Wrap,
 };
-use warpui::fonts::Weight;
-use warpui::keymap::{DescriptionContext, Keystroke, Trigger};
+use warpui::fonts::{Properties, Weight};
+use warpui::keymap::{ContextPredicate, DescriptionContext, Keystroke, Trigger};
+use warpui::platform::Cursor;
 use warpui::presenter::ChildView;
-use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
+use warpui::text_layout::ClipConfig;
 use warpui::units::Pixels;
 use warpui::{
     AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
 };
 
 use super::SettingsSection;
+use super::keybinding_scope::contexts_overlap;
+use super::kt_style::{
+    ButtonKind, KbdSize, TagTone, filter_chip, ghost_background, group_title, kbd_keys,
+    keystroke_labels, mouse_state, search_field_frame, section_description, section_title,
+    settings_box, settings_row_compact, small_button, t_hint, t_main, t_sub,
+};
 use super::settings_page::{
-    LocalOnlyIconState, MatchData, PageType, SettingsPageMeta, SettingsPageViewHandle,
-    SettingsWidget, render_sub_header,
+    MatchData, PageType, SettingsPageMeta, SettingsPageViewHandle, SettingsWidget,
 };
 use crate::appearance::Appearance;
 use crate::editor::{
@@ -29,26 +35,32 @@ use crate::editor::{
     TextOptions,
 };
 use crate::keyboard::{UserDefinedKeybinding, write_custom_keybinding};
-use crate::search_bar::SearchBar;
 use crate::settings::CloudPreferencesSettings;
+use crate::ui_components::icons::Icon;
 use crate::util::bindings::{
-    CommandBinding, filter_bindings_including_keystroke, reset_keybinding_to_default,
-    set_custom_keybinding,
+    BindingGroup, CommandBinding, filter_bindings_including_keystroke, reset_keybinding_to_default,
+    set_custom_keybinding, trigger_to_keystroke,
 };
-use crate::{TelemetryEvent, send_telemetry_from_ctx, themes};
+use crate::{TelemetryEvent, send_telemetry_from_ctx};
 
-const FONT_DELTA: f32 = 2.;
-const CANCEL_SAVE_BUTTONS_SPACING: f32 = 4.0;
-const CLEAR_CANCEL_BUTTONS_SPACING: f32 = 8.0;
-const ROW_INTERNAL_VERTICAL_PADDING: f32 = 8.0;
-const ROW_LEFT_MARGIN: f32 = 20.0;
-const ROW_HEIGHT: f32 = 28.;
-const EDIT_BUTTONS_BORDER_RADIUS: f32 = 4.0;
+const PAGE_GAP: f32 = 14.;
+const GROUP_GAP: f32 = 8.;
+const SEARCH_HEIGHT: f32 = 30.;
+const RECORDING_FIELD_HEIGHT: f32 = 24.;
 
-pub const SEARCH_PLACEHOLDER: &str = "Buscar por nome ou atalho (ex.: \"cmd d\")";
-const SHORTCUT_CONFLICT_WARNING_TEXT: &str = "Este atalho entra em conflito com outro";
-const KEYBINDINGS_PAGE_SHORTCUT: &str = "workspace:toggle_keybindings_page";
-const RESET_BUTTON_TEXT: &str = "Restaurar padrão";
+pub const SEARCH_PLACEHOLDER: &str = "Buscar por ação ou tecla";
+const PAGE_TITLE: &str = "Atalhos de teclado";
+const PAGE_DESCRIPTION: &str = "Clique na tecla para gravar outra; Esc cancela.";
+const NOT_SYNCED_DESCRIPTION: &str = "Os atalhos de teclado não são sincronizados.";
+const RESET_ALL_BUTTON_TEXT: &str = "Restaurar todos";
+const RECORDING_PLACEHOLDER: &str = "Pressione as teclas…";
+const DEFINE_BUTTON_TEXT: &str = "Definir";
+const MODIFIED_NOTE: &str = "Alterado por você";
+const NO_DEFAULT_KEYS_COUNT: &str = "ações novas, ainda sem tecla padrão";
+const NO_RESULTS_TEXT: &str = "Nenhum atalho encontrado.";
+const ALL_CHIP_TEXT: &str = "Todos";
+const MODIFIED_CHIP_TEXT: &str = "Modificados";
+const CONFLICTS_CHIP_TEXT: &str = "Conflitos";
 const CANCEL_BUTTON_TEXT: &str = "Cancelar";
 const CLEAR_BUTTON_TEXT: &str = "Limpar";
 const SAVE_BUTTON_TEXT: &str = "Salvar";
@@ -102,61 +114,220 @@ impl KeyBindingModifyingState {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-struct ConflictMap {
-    map: HashMap<Keystroke, usize>,
+/// Group a shortcut is listed under, matching the design's chips and group headings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeybindingCategory {
+    Kikito,
+    Browser,
+    TabsAndPanes,
+    Terminal,
+    VersionControl,
+    Editor,
+    General,
 }
 
-impl ConflictMap {
-    fn update(&mut self, old: &Option<Keystroke>, new: Option<Keystroke>) {
-        if let Some(old) = old
-            && let Some(old_conflict_count) = self.map.get_mut(old)
-        {
-            *old_conflict_count = old_conflict_count.saturating_sub(1);
-        }
+impl KeybindingCategory {
+    /// Order of the group headings in the list.
+    pub(super) const GROUP_ORDER: [KeybindingCategory; 7] = [
+        KeybindingCategory::Kikito,
+        KeybindingCategory::Browser,
+        KeybindingCategory::TabsAndPanes,
+        KeybindingCategory::Terminal,
+        KeybindingCategory::VersionControl,
+        KeybindingCategory::Editor,
+        KeybindingCategory::General,
+    ];
 
-        if let Some(new) = new {
-            let new_conflict_count = self.map.entry(new).or_default();
-            *new_conflict_count += 1;
+    /// Order of the filter chips.
+    pub(super) const CHIP_ORDER: [KeybindingCategory; 7] = [
+        KeybindingCategory::Kikito,
+        KeybindingCategory::TabsAndPanes,
+        KeybindingCategory::Terminal,
+        KeybindingCategory::Browser,
+        KeybindingCategory::VersionControl,
+        KeybindingCategory::Editor,
+        KeybindingCategory::General,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            KeybindingCategory::Kikito => "Kikito",
+            KeybindingCategory::Browser => "Navegador",
+            KeybindingCategory::TabsAndPanes => "Abas e painéis",
+            KeybindingCategory::Terminal => "Terminal",
+            KeybindingCategory::VersionControl => "Controle de versão",
+            KeybindingCategory::Editor => "Editor",
+            KeybindingCategory::General => "Geral",
         }
     }
 
-    fn has_conflict(&self, key: &Option<Keystroke>) -> bool {
-        match key {
-            Some(key) => self
-                .map
-                .get(key)
-                .map(|count| *count > 1)
-                .unwrap_or_default(),
-            None => false,
-        }
+    fn group_position(self) -> usize {
+        Self::GROUP_ORDER
+            .iter()
+            .position(|category| *category == self)
+            .unwrap_or(Self::GROUP_ORDER.len())
+    }
+
+    fn chip_id(self) -> i64 {
+        Self::CHIP_ORDER
+            .iter()
+            .position(|category| *category == self)
+            .unwrap_or_default() as i64
     }
 }
 
-impl FromIterator<Option<Keystroke>> for ConflictMap {
-    fn from_iter<I: IntoIterator<Item = Option<Keystroke>>>(iter: I) -> Self {
-        let mut map = HashMap::new();
+/// Category of a binding from its `scope:action` name, with its binding group as a fallback.
+pub(super) fn keybinding_category(name: &str, group: Option<BindingGroup>) -> KeybindingCategory {
+    let (scope, action) = name.split_once(':').unwrap_or(("", name));
+    let words = action.split('_').collect::<Vec<_>>();
+    let has_word = |candidates: &[&str]| words.iter().any(|word| candidates.contains(word));
 
-        for binding in iter.into_iter().flatten() {
-            let counter = map.entry(binding).or_default();
-            *counter += 1;
-        }
-
-        ConflictMap { map }
+    if matches!(scope, "browser" | "browser_view" | "project_browser") {
+        return KeybindingCategory::Browser;
     }
+    if scope == "project_buttons"
+        || action.contains("local_workspace")
+        || action.contains("local_browser")
+        || action.contains("organization")
+        || action.ends_with("_project")
+        || action == "open_repository"
+    {
+        return KeybindingCategory::Kikito;
+    }
+    if matches!(scope, "git" | "source_control" | "code_review")
+        || action.contains("code_review")
+        || action.contains("source_control")
+        || has_word(&["git", "commit", "branch", "stash", "diff"])
+    {
+        return KeybindingCategory::VersionControl;
+    }
+    if matches!(scope, "pane_group" | "pane" | "tab")
+        || name == "app:reopen_closed_session"
+        || (matches!(scope, "workspace" | "root_view")
+            && has_word(&["tab", "tabs", "pane", "panes", "panel", "window", "focus"]))
+    {
+        return KeybindingCategory::TabsAndPanes;
+    }
+    if matches!(scope, "terminal" | "input" | "find" | "block")
+        || matches!(group, Some(BindingGroup::Terminal))
+    {
+        return KeybindingCategory::Terminal;
+    }
+    if matches!(
+        scope,
+        "editor_view" | "editor" | "code_view" | "code_editor" | "file_tree"
+    ) {
+        return KeybindingCategory::Editor;
+    }
+    KeybindingCategory::General
+}
+
+/// Esc alone cancels recording instead of becoming the new shortcut.
+pub(super) fn is_cancel_keystroke(keystroke: &Keystroke) -> bool {
+    keystroke.key == "escape"
+        && !(keystroke.ctrl || keystroke.alt || keystroke.shift || keystroke.cmd || keystroke.meta)
+}
+
+/// Whether `binding` differs from the trigger it had before any user override.
+pub(super) fn is_modified(
+    binding: &CommandBinding,
+    default_triggers: &HashMap<String, Option<Keystroke>>,
+) -> bool {
+    default_triggers
+        .get(&binding.name)
+        .is_some_and(|default| *default != binding.trigger)
+}
+
+/// Saved triggers indexed by keystroke, to find which other actions share a shortcut.
+pub(super) struct ConflictIndex<'a> {
+    by_keystroke: HashMap<&'a Keystroke, Vec<&'a CommandBinding>>,
+    contexts: &'a HashMap<String, Vec<ContextPredicate>>,
+}
+
+impl<'a> ConflictIndex<'a> {
+    pub(super) fn new(
+        bindings: &'a [CommandBinding],
+        contexts: &'a HashMap<String, Vec<ContextPredicate>>,
+    ) -> Self {
+        let mut by_keystroke: HashMap<&Keystroke, Vec<&CommandBinding>> = HashMap::new();
+        for binding in bindings {
+            if let Some(trigger) = &binding.trigger {
+                by_keystroke.entry(trigger).or_default().push(binding);
+            }
+        }
+        Self {
+            by_keystroke,
+            contexts,
+        }
+    }
+
+    /// Description of another action that uses `binding`'s trigger in a context that can be
+    /// active at the same time. Bindings sharing a name are one action persisted under the same
+    /// key, and bindings sharing a description are the same action declared for different views,
+    /// so neither counts as a conflict.
+    pub(super) fn partner(&self, binding: &CommandBinding) -> Option<&'a str> {
+        let description = binding.description.in_context(DescriptionContext::Default);
+        self.by_keystroke
+            .get(binding.trigger.as_ref()?)?
+            .iter()
+            .map(|other| {
+                (
+                    other,
+                    other.description.in_context(DescriptionContext::Default),
+                )
+            })
+            .find(|(other, other_description)| {
+                other.name != binding.name
+                    && *other_description != description
+                    && self.can_collide(&binding.name, &other.name)
+            })
+            .map(|(_, other_description)| other_description)
+    }
+
+    /// Bindings without known contexts are assumed to collide.
+    fn can_collide(&self, name: &str, other: &str) -> bool {
+        let (Some(contexts), Some(others)) = (self.contexts.get(name), self.contexts.get(other))
+        else {
+            return true;
+        };
+        contexts
+            .iter()
+            .any(|context| others.iter().any(|o| contexts_overlap(context, o)))
+    }
+
+    /// Number of distinct actions whose shortcut is also used by another action.
+    pub(super) fn conflict_count(&self) -> usize {
+        self.by_keystroke
+            .values()
+            .flatten()
+            .filter(|binding| self.partner(binding).is_some())
+            .map(|binding| binding.description.in_context(DescriptionContext::Default))
+            .unique()
+            .count()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum KeybindingFilter {
+    #[default]
+    All,
+    Category(KeybindingCategory),
+    Modified,
+    Conflicts,
 }
 
 pub struct KeybindingsView {
     page: PageType<Self>,
     search_editor: ViewHandle<EditorView>,
-    search_bar: ViewHandle<SearchBar>,
     clipped_scroll_state: ClippedScrollStateHandle,
     bindings: Option<Vec<CommandBinding>>,
+    /// Trigger of each binding before user overrides, keyed by binding name.
+    default_triggers: HashMap<String, Option<Keystroke>>,
+    /// Context predicates of every registration of a binding, keyed by binding name.
+    binding_contexts: HashMap<String, Vec<ContextPredicate>>,
     modifying_row: Option<KeyBindingModifyingState>,
+    filter: KeybindingFilter,
     pub rows: Option<Vec<KeybindingRow>>,
-    // Map between the keystroke and the number of conflicting bindings associated with the keystroke.
-    // The bindings could be unsaved.
-    conflict_map: ConflictMap,
 }
 
 #[derive(Debug)]
@@ -164,15 +335,18 @@ pub enum KeybindingsViewAction {
     KeybindingRowClicked(usize),
     KeystrokeDefined(usize, Keystroke),
     ResetToDefaultKeyStroke(usize),
+    ResetAllToDefault,
     CancelKeyStrokeEditing(usize),
     ConfirmKeyStroke(usize),
     RemoveKeyStroke(usize),
+    SetFilter(KeybindingFilter),
 }
 
 #[derive(Default, Clone)]
 struct RowMouseStates {
     keystroke_row_mouse_state: MouseStateHandle,
     reset_to_default_mouse_state: MouseStateHandle,
+    define_mouse_state: MouseStateHandle,
     remove_mouse_state: MouseStateHandle,
     cancel_mouse_state: MouseStateHandle,
     save_mouse_state: MouseStateHandle,
@@ -198,54 +372,145 @@ impl From<(Option<Vec<usize>>, &CommandBinding)> for KeybindingRow {
 }
 
 impl KeybindingRow {
-    fn render(
-        &self,
-        index: usize,
-        is_disabled: bool,
-        has_conflicting_binding: bool,
-        appearance: &Appearance,
-    ) -> Box<dyn Element> {
-        let inner = if !is_disabled {
+    fn category(&self) -> KeybindingCategory {
+        keybinding_category(&self.binding.name, self.binding.group)
+    }
+}
+
+/// Per-row facts derived from the whole binding list at render time.
+struct RowStatus<'a> {
+    index: usize,
+    is_disabled: bool,
+    is_modified: bool,
+    conflict_with: Option<&'a str>,
+}
+
+fn row_note_text(text: &str, color: ThemeFill, appearance: &Appearance) -> Box<dyn Element> {
+    Text::new(text.to_owned(), appearance.ui_font_family(), 11.)
+        .with_color(color.into_solid())
+        .with_line_height_ratio(16. / 11.)
+        .finish()
+}
+
+fn hint_text(text: &str, size: f32, appearance: &Appearance) -> Box<dyn Element> {
+    Text::new_inline(text.to_owned(), appearance.ui_font_family(), size)
+        .with_color(t_hint(appearance.theme()).into_solid())
+        .with_clip(ClipConfig::ellipsis())
+        .finish()
+}
+
+impl KeybindingRow {
+    fn render(&self, status: &RowStatus, appearance: &Appearance) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let index = status.index;
+        let note = match status.conflict_with {
+            Some(other) => Some((format!("Conflito com “{other}”"), TagTone::Warn.text(theme))),
+            None if status.is_modified => Some((MODIFIED_NOTE.to_owned(), t_sub(theme))),
+            None => None,
+        };
+        let warn_background = status
+            .conflict_with
+            .and_then(|_| TagTone::Warn.row_background(theme));
+
+        let mut trailing = Flex::row()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.);
+        if self.editor_open {
+            trailing.add_child(self.render_recording_controls(index, appearance));
+        } else {
+            match &self.binding.trigger {
+                Some(keystroke) => trailing.add_child(kbd_keys(
+                    &keystroke_labels(keystroke),
+                    KbdSize::Row,
+                    appearance,
+                )),
+                None if status.is_disabled => {}
+                None => trailing.add_child(small_button(
+                    DEFINE_BUTTON_TEXT,
+                    None,
+                    ButtonKind::Naked,
+                    self.mouse_state_handles.define_mouse_state.clone(),
+                    move |ctx| {
+                        ctx.dispatch_typed_action(KeybindingsViewAction::KeybindingRowClicked(
+                            index,
+                        ))
+                    },
+                    appearance,
+                )),
+            }
+        }
+        if status.is_modified && !status.is_disabled {
+            trailing.add_child(small_button(
+                "",
+                Some(Icon::RefreshCcw),
+                ButtonKind::NakedIcon,
+                self.mouse_state_handles
+                    .reset_to_default_mouse_state
+                    .clone(),
+                move |ctx| {
+                    ctx.dispatch_typed_action(KeybindingsViewAction::ResetToDefaultKeyStroke(index))
+                },
+                appearance,
+            ));
+        }
+
+        let label = self
+            .binding
+            .description
+            .in_context(DescriptionContext::Default);
+        let content = match note {
+            None => settings_row_compact(label, Some(trailing.finish()), appearance),
+            Some((note, color)) => {
+                compact_row_with_note(label, &note, color, trailing.finish(), appearance)
+            }
+        };
+
+        let inner = if status.is_disabled {
+            Container::new(content)
+                .with_foreground_overlay(theme.keybinding_row_overlay())
+                .finish()
+        } else {
+            let editor_open = self.editor_open;
             let mut row = Hoverable::new(
                 self.mouse_state_handles.keystroke_row_mouse_state.clone(),
-                |state| {
-                    let background = if state.is_hovered() {
-                        Some(appearance.theme().accent().with_opacity(40).into())
-                    } else if index.is_multiple_of(2) {
-                        Some(internal_colors::fg_overlay_1(appearance.theme()).into())
-                    } else {
+                move |mouse| {
+                    let hover = if editor_open {
                         None
-                    };
-                    if self.editor_open {
-                        self.render_clicked(index, has_conflicting_binding, appearance)
                     } else {
-                        self.render_summary(None, background, has_conflicting_binding, appearance)
+                        ghost_background(theme, mouse, None)
+                    };
+                    let mut container = Container::new(content);
+                    if let Some(background) = hover.or(warn_background) {
+                        container = container.with_background(background);
                     }
+                    container.finish()
                 },
-            );
-
+            )
+            .with_defer_events_to_children();
             if !self.editor_open {
-                row = row.on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(KeybindingsViewAction::KeybindingRowClicked(index));
-                });
+                row = row
+                    .with_cursor(Cursor::PointingHand)
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(KeybindingsViewAction::KeybindingRowClicked(
+                            index,
+                        ));
+                    });
             }
-
-            row.finish()
-        } else {
-            let background = if index.is_multiple_of(2) {
-                Some(internal_colors::fg_overlay_1(appearance.theme()).into())
+            let row = row.finish();
+            if self.editor_open {
+                EventHandler::new(row)
+                    .on_keydown(move |ctx, _, keystroke| {
+                        ctx.dispatch_typed_action(KeybindingsViewAction::KeystrokeDefined(
+                            index,
+                            keystroke.clone(),
+                        ));
+                        DispatchEventResult::StopPropagation
+                    })
+                    .finish()
             } else {
-                None
-            };
-
-            Container::new(self.render_summary(
-                None,
-                background,
-                has_conflicting_binding,
-                appearance,
-            ))
-            .with_foreground_overlay(appearance.theme().keybinding_row_overlay())
-            .finish()
+                row
+            }
         };
 
         if index == 0 {
@@ -255,244 +520,135 @@ impl KeybindingRow {
         }
     }
 
-    fn render_summary(
-        &self,
-        index: Option<usize>,
-        background: Option<Fill>,
-        has_conflicting_binding: bool,
-        appearance: &Appearance,
-    ) -> Box<dyn Element> {
-        let binding = &self.binding;
-        let keystroke = match binding.trigger.clone() {
-            None => Empty::new().finish(),
-            Some(keystroke) => {
-                let mut keyshortcut = appearance.ui_builder().keyboard_shortcut(&keystroke);
-
-                if has_conflicting_binding {
-                    keyshortcut = keyshortcut.with_style(UiComponentStyles {
-                        border_width: Some(2.),
-                        border_color: Some(themes::theme::Fill::warn().into()),
-                        ..Default::default()
-                    });
-                }
-
-                keyshortcut.build().finish()
-            }
-        };
-        let element = render_columns(
-            render_text(
-                binding.description.in_context(DescriptionContext::Default),
-                None,
-                appearance,
-            ),
-            keystroke,
-            0.7,
-            background,
-            None,
-        );
-        if let Some(index) = index {
-            EventHandler::new(element)
-                .on_keydown(move |ctx, _, keystroke| {
-                    ctx.dispatch_typed_action(KeybindingsViewAction::KeystrokeDefined(
-                        index,
-                        keystroke.clone(),
-                    ));
-                    DispatchEventResult::StopPropagation
-                })
-                .finish()
-        } else {
-            element
-        }
-    }
-
-    fn render_clicked(
-        &self,
-        index: usize,
-        has_conflicting_binding: bool,
-        appearance: &Appearance,
-    ) -> Box<dyn Element> {
-        let conflict_warning = if has_conflicting_binding {
-            render_text(
-                SHORTCUT_CONFLICT_WARNING_TEXT,
-                Some(UiComponentStyles {
-                    font_weight: Some(Weight::Bold),
-                    ..Default::default()
-                }),
-                appearance,
+    /// `.input.sm.focus` field showing the captured keys (or the prompt) plus the edit buttons.
+    fn render_recording_controls(&self, index: usize, appearance: &Appearance) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let field_content = match &self.binding.trigger {
+            Some(keystroke) => kbd_keys(&keystroke_labels(keystroke), KbdSize::Small, appearance),
+            None => Text::new_inline(
+                RECORDING_PLACEHOLDER.to_owned(),
+                appearance.ui_font_family(),
+                12.,
             )
-        } else {
-            Empty::new().finish()
+            .with_color(t_sub(theme).into_solid())
+            .finish(),
         };
-
-        let press_new_shortcut_text =
-            render_text("Pressione o novo atalho de teclado", None, appearance);
-
-        let new_shortcut_element = Container::new(press_new_shortcut_text)
-            .with_margin_left(ROW_LEFT_MARGIN)
-            .with_margin_top(8.0)
-            .finish();
-
-        Container::new(
-            Flex::column()
-                .with_child(self.render_summary(
-                    Some(index),
-                    Some(appearance.theme().accent().into()),
-                    has_conflicting_binding,
-                    appearance,
-                ))
-                .with_child(
-                    Container::new(new_shortcut_element)
-                        .with_margin_bottom(ROW_INTERNAL_VERTICAL_PADDING)
-                        .finish(),
-                )
-                .with_child(
+        let field = Container::new(
+            ConstrainedBox::new(
+                Container::new(
                     Flex::row()
-                        .with_child(
-                            Shrinkable::new(
-                                1.,
-                                Align::new(
-                                    Container::new(conflict_warning)
-                                        .with_margin_left(ROW_LEFT_MARGIN)
-                                        .finish(),
-                                )
-                                .left()
-                                .finish(),
-                            )
-                            .finish(),
-                        )
-                        .with_child(
-                            Container::new(self.get_edit_button_row(appearance, index))
-                                .with_margin_right(CLEAR_CANCEL_BUTTONS_SPACING)
-                                .finish(),
-                        )
-                        .with_cross_axis_alignment(warpui::elements::CrossAxisAlignment::Center)
+                        .with_main_axis_size(MainAxisSize::Min)
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_child(field_content)
                         .finish(),
                 )
+                .with_horizontal_padding(7.)
+                .finish(),
+            )
+            .with_height(RECORDING_FIELD_HEIGHT - 2.)
+            .finish(),
+        )
+        .with_border(Border::all(1.).with_border_fill(theme.accent()))
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+        .with_background(theme.background())
+        .finish();
+
+        let mut controls = Flex::row()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.)
+            .with_child(field);
+        if self.binding.trigger.is_some() {
+            controls.add_child(small_button(
+                CLEAR_BUTTON_TEXT,
+                None,
+                ButtonKind::Naked,
+                self.mouse_state_handles.remove_mouse_state.clone(),
+                move |ctx| ctx.dispatch_typed_action(KeybindingsViewAction::RemoveKeyStroke(index)),
+                appearance,
+            ));
+        }
+        controls.add_child(
+            SavePosition::new(
+                small_button(
+                    CANCEL_BUTTON_TEXT,
+                    None,
+                    ButtonKind::Naked,
+                    self.mouse_state_handles.cancel_mouse_state.clone(),
+                    move |ctx| {
+                        ctx.dispatch_typed_action(KeybindingsViewAction::CancelKeyStrokeEditing(
+                            index,
+                        ))
+                    },
+                    appearance,
+                ),
+                "first_keybinding_cancel",
+            )
+            .finish(),
+        );
+        controls.add_child(small_button(
+            SAVE_BUTTON_TEXT,
+            None,
+            ButtonKind::Primary,
+            self.mouse_state_handles.save_mouse_state.clone(),
+            move |ctx| ctx.dispatch_typed_action(KeybindingsViewAction::ConfirmKeyStroke(index)),
+            appearance,
+        ));
+        controls.finish()
+    }
+}
+
+/// `settings_row_compact` with an 11px note under the label (`.srow .help`).
+fn compact_row_with_note(
+    label: &str,
+    note: &str,
+    note_color: ThemeFill,
+    trailing: Box<dyn Element>,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let text = Flex::column()
+        .with_child(
+            Text::new_inline(label.to_owned(), appearance.ui_font_family(), 12.)
+                .with_color(t_main(theme).into_solid())
+                .with_style(Properties::default().weight(Weight::Normal))
+                .with_clip(ClipConfig::ellipsis())
                 .finish(),
         )
-        .with_padding_bottom(ROW_INTERNAL_VERTICAL_PADDING)
-        .with_background(appearance.theme().accent().with_opacity(40))
-        .finish()
-    }
-
-    fn get_button_text_color(
-        &self,
-        appearance: &Appearance,
-        state: &MouseState,
-    ) -> themes::theme::Fill {
-        let main_text_color: themes::theme::Fill = appearance
-            .theme()
-            .main_text_color(appearance.theme().surface_2());
-
-        if state.is_hovered() {
-            main_text_color
-        } else if state.is_clicked() {
-            main_text_color.with_opacity(50)
-        } else {
-            main_text_color.with_opacity(90)
-        }
-    }
-
-    fn get_edit_button_row(&self, appearance: &Appearance, index: usize) -> Box<dyn Element> {
-        let mut edit_buttons_based_on_state = Vec::new();
-
-        if self.binding.trigger.is_some() {
-            let clear = Hoverable::new(
-                self.mouse_state_handles.remove_mouse_state.clone(),
-                |state| {
-                    render_button(
-                        CLEAR_BUTTON_TEXT,
-                        appearance,
-                        self.get_button_text_color(appearance, state),
-                    )
-                },
-            )
-            .on_click(move |ctx, _, _| {
-                ctx.dispatch_typed_action(KeybindingsViewAction::RemoveKeyStroke(index));
-            })
-            .finish();
-
-            edit_buttons_based_on_state.push(clear);
-        }
-
-        let clear = Container::new(
-            Hoverable::new(
-                self.mouse_state_handles
-                    .reset_to_default_mouse_state
-                    .clone(),
-                |state| {
-                    render_button(
-                        RESET_BUTTON_TEXT,
-                        appearance,
-                        self.get_button_text_color(appearance, state),
-                    )
-                },
-            )
-            .on_click(move |ctx, _, _| {
-                ctx.dispatch_typed_action(KeybindingsViewAction::ResetToDefaultKeyStroke(index));
-            })
-            .finish(),
+        .with_child(
+            Container::new(row_note_text(note, note_color, appearance))
+                .with_padding_top(2.)
+                .finish(),
         )
-        .with_padding_left(CLEAR_CANCEL_BUTTONS_SPACING)
         .finish();
-        edit_buttons_based_on_state.push(clear);
-
-        let cancel = Container::new(
-            Hoverable::new(
-                self.mouse_state_handles.cancel_mouse_state.clone(),
-                |state| {
-                    let cancel_button_color = self.get_button_text_color(appearance, state);
-                    if index == 0 {
-                        SavePosition::new(
-                            render_button(CANCEL_BUTTON_TEXT, appearance, cancel_button_color),
-                            "first_keybinding_cancel",
-                        )
-                        .finish()
-                    } else {
-                        render_button(CANCEL_BUTTON_TEXT, appearance, cancel_button_color)
-                    }
-                },
-            )
-            .on_click(move |ctx, _, _| {
-                ctx.dispatch_typed_action(KeybindingsViewAction::CancelKeyStrokeEditing(index));
-            })
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(16.)
+        .with_child(Expanded::new(1., text).finish())
+        .with_child(trailing)
+        .finish();
+    ConstrainedBox::new(
+        Container::new(row)
+            .with_vertical_padding(6.)
+            .with_horizontal_padding(14.)
             .finish(),
-        )
-        .with_padding_left(CLEAR_CANCEL_BUTTONS_SPACING)
-        .finish();
+    )
+    .with_min_height(super::kt_style::COMPACT_ROW_MIN_HEIGHT)
+    .finish()
+}
 
-        edit_buttons_based_on_state.push(cancel);
-
-        let save = Container::new(
-            Hoverable::new(self.mouse_state_handles.save_mouse_state.clone(), |state| {
-                render_button(
-                    SAVE_BUTTON_TEXT,
-                    appearance,
-                    self.get_button_text_color(appearance, state),
-                )
-            })
-            .on_click(move |ctx, _, _| {
-                ctx.dispatch_typed_action(KeybindingsViewAction::ConfirmKeyStroke(index));
-            })
-            .finish(),
-        )
-        .with_padding_left(CANCEL_SAVE_BUTTONS_SPACING)
-        .finish();
-        edit_buttons_based_on_state.push(save);
-
-        Flex::row()
-            .with_children(edit_buttons_based_on_state)
-            .finish()
-    }
+/// Stable-sorts rows into group order so the first row is the first one drawn.
+fn sort_rows_by_group(rows: &mut [KeybindingRow]) {
+    rows.sort_by_key(|row| row.category().group_position());
 }
 
 impl KeybindingsView {
     pub fn new(ctx: &mut ViewContext<KeybindingsView>) -> Self {
         let search_editor = {
-            let appearance = Appearance::as_ref(ctx);
             let options = SingleLineEditorOptions {
                 text: TextOptions {
-                    font_size_override: Some(appearance.ui_font_size()),
+                    font_size_override: Some(12.),
                     ..Default::default()
                 },
                 propagate_and_no_op_vertical_navigation_keys:
@@ -510,18 +666,17 @@ impl KeybindingsView {
             editor.set_placeholder_text(SEARCH_PLACEHOLDER, ctx);
         });
 
-        let search_bar = ctx.add_typed_action_view(|_| SearchBar::new(search_editor.clone()));
-
         let page = PageType::new_monolith(KeybindingsWidget::default(), None, false);
         Self {
             page,
             clipped_scroll_state: Default::default(),
             bindings: None,
+            default_triggers: HashMap::new(),
+            binding_contexts: HashMap::new(),
             rows: Default::default(),
             modifying_row: None,
-            search_bar,
+            filter: KeybindingFilter::All,
             search_editor,
-            conflict_map: Default::default(),
         }
     }
 
@@ -531,20 +686,21 @@ impl KeybindingsView {
         self.search_editor.update(ctx, |editor, ctx| {
             editor.set_buffer_text(query, ctx);
         });
+        self.filter = KeybindingFilter::All;
         self.filter_bindings(query, ctx);
     }
 
     /// Filter the list of visible bindings by the given query.
     fn filter_bindings(&mut self, query: &str, ctx: &mut ViewContext<Self>) {
-        self.rows = Some(
-            filter_bindings_including_keystroke(
-                self.bindings.iter().flatten(),
-                query,
-                DescriptionContext::Default,
-            )
-            .map(KeybindingRow::from)
-            .collect(),
-        );
+        let mut rows = filter_bindings_including_keystroke(
+            self.bindings.iter().flatten(),
+            query,
+            DescriptionContext::Default,
+        )
+        .map(KeybindingRow::from)
+        .collect::<Vec<_>>();
+        sort_rows_by_group(&mut rows);
+        self.rows = Some(rows);
 
         self.clipped_scroll_state.scroll_to(Pixels::zero());
         ctx.notify();
@@ -562,140 +718,149 @@ impl KeybindingsView {
         }
     }
 
+    fn set_filter(&mut self, filter: KeybindingFilter, ctx: &mut ViewContext<Self>) {
+        if self.modifying_row.is_some() {
+            return;
+        }
+        self.filter = filter;
+        self.clipped_scroll_state.scroll_to(Pixels::zero());
+        ctx.notify();
+    }
+
+    /// Writes `trigger` into the cached binding list and every visible row named `name`.
+    fn apply_trigger(&mut self, name: &str, trigger: Option<Keystroke>) {
+        update_binding_list(name, trigger.clone(), &mut self.bindings);
+        for row in self.rows.iter_mut().flatten() {
+            if row.binding.name == name {
+                row.binding.trigger = trigger.clone();
+            }
+        }
+    }
+
+    fn row_name(&self, index: usize) -> Option<String> {
+        self.rows
+            .as_ref()
+            .and_then(|rows| rows.get(index))
+            .map(|row| row.binding.name.clone())
+    }
+
+    fn close_editor(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        if let Some(row) = self.rows.as_mut().and_then(|rows| rows.get_mut(index)) {
+            row.editor_open = false;
+        }
+        if self.modifying_row.take().is_some() {
+            ctx.enable_key_bindings_dispatching();
+        }
+        ctx.notify();
+    }
+
     fn binding_row_clicked(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
         // Unfocus the search bar.
         ctx.focus_self();
 
         // Only enable editing when none of the other keystrokes are being edited.
-        if self.modifying_row.is_none() {
-            let maybe_row = self
-                .rows
-                .as_mut()
-                .into_iter()
-                .flatten()
-                .enumerate()
-                .find(|(idx, _)| *idx == index);
-
-            if let Some((_, row)) = maybe_row {
-                ctx.disable_key_bindings_dispatching();
-                self.modifying_row =
-                    Some(KeyBindingModifyingState::new(row.binding.trigger.clone()));
-                row.editor_open = true;
-
-                // This is entering the edit mode, and we'll want to capture the keydown events.
-                // For that all actions are being suppressed for the given window.
-                ctx.notify();
-            }
+        if self.modifying_row.is_none()
+            && let Some(row) = self.rows.as_mut().and_then(|rows| rows.get_mut(index))
+        {
+            // Entering edit mode captures keydown events, so all actions are suppressed for the
+            // window until editing ends.
+            ctx.disable_key_bindings_dispatching();
+            self.modifying_row = Some(KeyBindingModifyingState::new(row.binding.trigger.clone()));
+            row.editor_open = true;
+            ctx.notify();
         }
     }
 
     fn remove_keystroke(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
-        if let Some(row) = self.rows.as_mut().and_then(|rows| rows.get_mut(index)) {
-            ctx.set_custom_trigger(row.binding.name.clone(), Trigger::Empty);
+        let Some(name) = self.row_name(index) else {
+            return;
+        };
+        ctx.set_custom_trigger(name.clone(), Trigger::Empty);
+        trigger_keybinding_notifier(name.clone(), None, ctx);
 
-            trigger_keybinding_notifier(row.binding.name.clone(), None, ctx);
+        // Persist the keybinding into the `.warp` directory so that it will last beyond
+        // this session
+        write_custom_keybinding(name.clone(), UserDefinedKeybinding::Removed);
+        self.apply_trigger(&name, None);
 
-            self.conflict_map.update(&row.binding.trigger, None);
-
-            // Persist the keybinding into the `.warp` directory so that it will last beyond
-            // this session
-            write_custom_keybinding(row.binding.name.clone(), UserDefinedKeybinding::Removed);
-            update_binding_list(&row.binding.name, None, &mut self.bindings);
-            row.binding.trigger = None;
-
-            send_telemetry_from_ctx!(
-                TelemetryEvent::KeybindingRemoved {
-                    action: row.binding.name.clone(),
-                },
-                ctx
-            );
-            self.modifying_row = None;
-            row.editor_open = false;
-            ctx.enable_key_bindings_dispatching();
-            ctx.notify();
-        }
+        send_telemetry_from_ctx!(TelemetryEvent::KeybindingRemoved { action: name }, ctx);
+        self.close_editor(index, ctx);
     }
 
     fn reset_to_default_keystroke(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
-        if let Some(row) = self.rows.as_mut().and_then(|rows| rows.get_mut(index)) {
-            let default_trigger = reset_keybinding_to_default(&row.binding.name, ctx);
-            self.conflict_map
-                .update(&row.binding.trigger, default_trigger.clone());
-            update_binding_list(
-                &row.binding.name,
-                default_trigger.clone(),
-                &mut self.bindings,
-            );
-            row.binding.trigger = default_trigger;
+        let Some(name) = self.row_name(index) else {
+            return;
+        };
+        let default_trigger = reset_keybinding_to_default(&name, ctx);
+        self.apply_trigger(&name, default_trigger);
 
+        send_telemetry_from_ctx!(
+            TelemetryEvent::KeybindingResetToDefault { action: name },
+            ctx
+        );
+        self.close_editor(index, ctx);
+    }
+
+    fn reset_all_to_default(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.modifying_row.is_some() {
+            return;
+        }
+        let modified = self
+            .bindings
+            .iter()
+            .flatten()
+            .filter(|binding| is_modified(binding, &self.default_triggers))
+            .map(|binding| binding.name.clone())
+            .unique()
+            .collect::<Vec<_>>();
+        for name in modified {
+            let default_trigger = reset_keybinding_to_default(&name, ctx);
+            self.apply_trigger(&name, default_trigger);
             send_telemetry_from_ctx!(
-                TelemetryEvent::KeybindingResetToDefault {
-                    action: row.binding.name.clone(),
-                },
+                TelemetryEvent::KeybindingResetToDefault { action: name },
                 ctx
             );
-
-            self.modifying_row = None;
-            row.editor_open = false;
-            ctx.enable_key_bindings_dispatching();
-            ctx.notify();
         }
+        ctx.notify();
     }
 
     fn cancel_keystroke_editing(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
-        if let Some(row) = self.rows.as_mut().and_then(|rows| rows.get_mut(index)) {
-            match self.modifying_row.take() {
-                Some(keybinding_state) => {
-                    self.conflict_map.update(
-                        &row.binding.trigger,
-                        keybinding_state.current_binding.clone(),
-                    );
-                    update_binding_list(
-                        &row.binding.name,
-                        keybinding_state.current_binding.clone(),
-                        &mut self.bindings,
-                    );
-                    row.binding.trigger = keybinding_state.current_binding;
-
-                    row.editor_open = false;
-                    ctx.enable_key_bindings_dispatching();
-                    ctx.notify();
-                }
-                None => {
-                    report_error!("Modifying row should exist");
-                }
+        let Some(name) = self.row_name(index) else {
+            return;
+        };
+        match &self.modifying_row {
+            Some(keybinding_state) => {
+                let saved = keybinding_state.current_binding.clone();
+                self.apply_trigger(&name, saved);
+                self.close_editor(index, ctx);
+            }
+            None => {
+                report_error!("Modifying row should exist");
             }
         }
     }
 
     fn confirm_keystroke_editing(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
-        if let Some(row) = self.rows.as_mut().and_then(|rows| rows.get_mut(index)) {
-            match self.modifying_row.take() {
-                Some(keybinding_state) => {
-                    if let Some(key) = keybinding_state.unsaved_binding {
-                        set_custom_keybinding(&row.binding.name, &key, ctx);
-                        update_binding_list(
-                            &row.binding.name,
-                            Some(key.clone()),
-                            &mut self.bindings,
-                        );
-                        row.binding.trigger = Some(key.clone());
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::KeybindingChanged {
-                                action: row.binding.name.clone(),
-                                keystroke: key,
-                            },
-                            ctx
-                        );
-                    }
-
-                    row.editor_open = false;
-                    ctx.enable_key_bindings_dispatching();
-                    ctx.notify();
+        let Some(name) = self.row_name(index) else {
+            return;
+        };
+        match &self.modifying_row {
+            Some(keybinding_state) => {
+                if let Some(key) = keybinding_state.unsaved_binding.clone() {
+                    set_custom_keybinding(&name, &key, ctx);
+                    self.apply_trigger(&name, Some(key.clone()));
+                    send_telemetry_from_ctx!(
+                        TelemetryEvent::KeybindingChanged {
+                            action: name,
+                            keystroke: key,
+                        },
+                        ctx
+                    );
                 }
-                None => {
-                    report_error!("Modifying row should exist");
-                }
+                self.close_editor(index, ctx);
+            }
+            None => {
+                report_error!("Modifying row should exist");
             }
         }
     }
@@ -706,6 +871,10 @@ impl KeybindingsView {
         key: Keystroke,
         ctx: &mut ViewContext<Self>,
     ) {
+        if is_cancel_keystroke(&key) {
+            self.cancel_keystroke_editing(index, ctx);
+            return;
+        }
         if let Some(row) = self.rows.as_mut().and_then(|rows| rows.get_mut(index)) {
             match &mut self.modifying_row {
                 Some(keybinding_state) => {
@@ -715,9 +884,6 @@ impl KeybindingsView {
                     report_error!("Modifying row does not exist when it should");
                 }
             }
-
-            self.conflict_map
-                .update(&row.binding.trigger, Some(key.clone()));
             row.binding.trigger = Some(key);
             ctx.notify();
         }
@@ -750,14 +916,33 @@ impl SettingsPageMeta for KeybindingsView {
     fn on_page_selected(&mut self, allow_steal_focus: bool, ctx: &mut ViewContext<Self>) {
         // Reset previous modifying_row state.
         self.modifying_row = None;
+        self.filter = KeybindingFilter::All;
         // `from_editable_lens` materializes any dynamic description resolver
         // before caching, so the dedup below (which compares descriptions)
         // sees concrete strings.
         let lenses: Vec<_> = ctx.editable_bindings().collect();
+        self.default_triggers = lenses
+            .iter()
+            .map(|lens| {
+                let default = lens.original_trigger.unwrap_or(lens.trigger);
+                (lens.name.to_owned(), trigger_to_keystroke(default))
+            })
+            .collect();
+        self.binding_contexts = lenses
+            .iter()
+            .map(|lens| (lens.name.to_owned(), lens.context().clone()))
+            .into_group_map();
         self.bindings = Some(
             lenses
                 .into_iter()
                 .map(|lens| CommandBinding::from_editable_lens(lens, ctx))
+                // Developer-only actions are not something a user can meaningfully rebind.
+                .filter(|binding| {
+                    !binding
+                        .description
+                        .in_context(DescriptionContext::Default)
+                        .starts_with("[Debug]")
+                })
                 .sorted_by(|a, b| {
                     // Sort by description then name so that we can deduplicate bindings by name.
                     a.description
@@ -784,22 +969,15 @@ impl SettingsPageMeta for KeybindingsView {
                 .dedup_by(|a, b| a.name == b.name && a.description == b.description)
                 .collect(),
         );
-        self.rows = Some(
-            self.bindings
-                .iter()
-                .flatten()
-                .map(|b| (None, b))
-                .map(KeybindingRow::from)
-                .collect(),
-        );
-
-        // Populate the conflict map at startup.
-        self.conflict_map = self
+        let mut rows = self
             .bindings
             .iter()
             .flatten()
-            .map(|binding| binding.trigger.clone())
-            .collect();
+            .map(|b| (None, b))
+            .map(KeybindingRow::from)
+            .collect::<Vec<_>>();
+        sort_rows_by_group(&mut rows);
+        self.rows = Some(rows);
 
         self.search_editor.update(ctx, |editor, ctx| {
             editor.clear_buffer_and_reset_undo_stack(ctx);
@@ -844,105 +1022,32 @@ impl TypedActionView for KeybindingsView {
         match action {
             RemoveKeyStroke(index) => self.remove_keystroke(*index, ctx),
             ResetToDefaultKeyStroke(index) => self.reset_to_default_keystroke(*index, ctx),
+            ResetAllToDefault => self.reset_all_to_default(ctx),
             CancelKeyStrokeEditing(index) => self.cancel_keystroke_editing(*index, ctx),
             ConfirmKeyStroke(index) => self.confirm_keystroke_editing(*index, ctx),
             KeybindingRowClicked(index) => self.binding_row_clicked(*index, ctx),
             KeystrokeDefined(index, key) => {
                 self.set_temporary_keystroke_state(*index, key.clone(), ctx)
             }
+            SetFilter(filter) => self.set_filter(*filter, ctx),
         }
     }
 }
 
-// TODO maybe this should be turned into a table ui component?
-fn render_columns(
-    left: Box<dyn Element>,
-    right: Box<dyn Element>,
-    left_column_flex: f32,
-    background: Option<Fill>,
-    padding: Option<Coords>,
-) -> Box<dyn Element> {
-    let columns = Flex::row()
-        .with_child(Shrinkable::new(left_column_flex, Align::new(left).left().finish()).finish())
-        .with_child(
-            Shrinkable::new(1. - left_column_flex, Align::new(right).left().finish()).finish(),
-        )
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .finish();
-
-    let mut container = Container::new(
-        ConstrainedBox::new(columns)
-            .with_min_height(ROW_HEIGHT)
-            .finish(),
-    );
-    if let Some(padding) = padding {
-        container = container
-            .with_padding_top(padding.top)
-            .with_padding_bottom(padding.bottom)
-            .with_padding_right(padding.right)
-            .with_padding_left(padding.left);
-    } else {
-        container = container
-            .with_padding_top(10.)
-            .with_padding_bottom(10.)
-            .with_padding_right(20.)
-            .with_padding_left(20.);
-    };
-    if let Some(background) = background {
-        container.with_background(background).finish()
-    } else {
-        container.finish()
-    }
-}
-
-fn render_button(
-    text: &'static str,
-    appearance: &Appearance,
-    line_color: themes::theme::Fill,
-) -> Box<dyn Element> {
-    Container::new(
-        Text::new_inline(text, appearance.ui_font_family(), appearance.ui_font_size())
-            .with_color(line_color.into())
-            .finish(),
-    )
-    .with_uniform_padding(4.0)
-    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(
-        EDIT_BUTTONS_BORDER_RADIUS,
-    )))
-    .with_border(Border::all(1.).with_border_fill(line_color))
-    .finish()
-}
-
-fn render_text(
-    text: &str,
-    styles: Option<UiComponentStyles>,
-    appearance: &Appearance,
-) -> Box<dyn Element> {
-    let mut text = appearance
-        .ui_builder()
-        .wrappable_text(text.to_string(), true);
-
-    if let Some(styles) = styles {
-        text = text.with_style(styles);
-    }
-
-    text.build().finish()
-}
-
-/// Update the provided binding list by changing the binding with the given name to use a new
-/// trigger.
-fn update_binding_list(
+/// Update the provided binding list by changing every binding with the given name to use a new
+/// trigger. Bindings sharing a name are persisted under the same key.
+pub(super) fn update_binding_list(
     name: &str,
     trigger: Option<Keystroke>,
     list: &mut Option<Vec<CommandBinding>>,
 ) {
-    let found_binding = list.as_mut().and_then(|vec| {
-        vec.iter_mut()
-            .find(|binding| !name.is_empty() && binding.name == name)
-    });
-
-    if let Some(binding) = found_binding {
-        binding.trigger = trigger;
+    if name.is_empty() {
+        return;
+    }
+    for binding in list.iter_mut().flatten() {
+        if binding.name == name {
+            binding.trigger = trigger.clone();
+        }
     }
 }
 
@@ -959,134 +1064,211 @@ fn trigger_keybinding_notifier(
     })
 }
 
+/// Text next to a group heading: the group size, or a note when none of its actions has a
+/// default key.
+pub(super) fn group_count_text(
+    category: KeybindingCategory,
+    rows: &[&KeybindingRow],
+    default_triggers: &HashMap<String, Option<Keystroke>>,
+) -> String {
+    let none_has_default = rows.iter().all(|row| {
+        default_triggers
+            .get(&row.binding.name)
+            .is_none_or(|default| default.is_none())
+    });
+    if category == KeybindingCategory::Kikito && none_has_default {
+        NO_DEFAULT_KEYS_COUNT.to_owned()
+    } else {
+        rows.len().to_string()
+    }
+}
+
 #[derive(Default)]
 struct KeybindingsWidget {
-    local_only_icon_mouse_state: MouseStateHandle,
+    reset_all_mouse_state: MouseStateHandle,
 }
 
 impl KeybindingsWidget {
-    fn render_description(
-        &self,
-        bindings: Option<&Vec<CommandBinding>>,
-        appearance: &Appearance,
-    ) -> Box<dyn Element> {
-        let font_size = appearance.ui_font_size() + FONT_DELTA;
-        let mut description = Flex::column().with_child(render_text(
-            "Adicione atalhos personalizados às ações disponíveis abaixo.",
-            Some(UiComponentStyles {
-                font_size: Some(font_size),
-                font_color: Some(
-                    appearance
-                        .theme()
-                        .sub_text_color(appearance.theme().background())
-                        .into_solid(),
-                ),
-                ..Default::default()
-            }),
-            appearance,
-        ));
-
-        if let Some(keystroke) = bindings
-            .and_then(|bindings| {
-                bindings
-                    .iter()
-                    .find(|&binding| binding.name == KEYBINDINGS_PAGE_SHORTCUT)
-            })
-            .and_then(|shortcut| shortcut.trigger.as_ref())
-        {
-            description = description.with_child(
-                Wrap::row()
-                    .with_child(
-                        Container::new(render_text(
-                            "Use o atalho",
-                            Some(UiComponentStyles {
-                                font_size: Some(font_size),
-                                font_color: Some(
-                                    appearance
-                                        .theme()
-                                        .sub_text_color(appearance.theme().background())
-                                        .into_solid(),
-                                ),
-                                ..Default::default()
-                            }),
-                            appearance,
-                        ))
-                        .with_padding_right(10.)
-                        .finish(),
-                    )
-                    .with_child(
-                        appearance
-                            .ui_builder()
-                            .keyboard_shortcut(keystroke)
-                            .with_style(UiComponentStyles {
-                                margin: Some(Coords::default().right(5.)),
-                                ..Default::default()
-                            })
-                            .build()
-                            .finish(),
-                    )
-                    .with_child(
-                        Container::new(render_text(
-                            "para consultar estes atalhos no painel lateral a qualquer momento.",
-                            Some(UiComponentStyles {
-                                font_size: Some(font_size),
-                                font_color: Some(
-                                    appearance
-                                        .theme()
-                                        .sub_text_color(appearance.theme().background())
-                                        .into_solid(),
-                                ),
-                                ..Default::default()
-                            }),
-                            appearance,
-                        ))
-                        .with_padding_left(5.)
-                        .finish(),
-                    )
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .finish(),
-            )
-        }
-        description.finish()
+    fn render_header(&self, app: &AppContext, appearance: &Appearance) -> Box<dyn Element> {
+        let description = if *CloudPreferencesSettings::as_ref(app).settings_sync_enabled {
+            format!("{PAGE_DESCRIPTION} {NOT_SYNCED_DESCRIPTION}")
+        } else {
+            PAGE_DESCRIPTION.to_owned()
+        };
+        let heading = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(6.)
+            .with_child(section_title(PAGE_TITLE, appearance))
+            .with_child(section_description(&description, appearance))
+            .finish();
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::End)
+            .with_spacing(16.)
+            .with_child(Expanded::new(1., heading).finish())
+            .with_child(small_button(
+                RESET_ALL_BUTTON_TEXT,
+                None,
+                ButtonKind::Outline,
+                self.reset_all_mouse_state.clone(),
+                |ctx| ctx.dispatch_typed_action(KeybindingsViewAction::ResetAllToDefault),
+                appearance,
+            ))
+            .finish()
     }
 
-    fn render_binding_list(
+    fn render_chips(
         &self,
         view: &KeybindingsView,
+        modified_count: usize,
+        conflict_count: usize,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        if let Some(rows) = view.rows.as_ref() {
-            let rows = Flex::column().with_children(
-                rows.iter()
-                    .enumerate()
-                    .map(|(idx, row)| {
-                        row.render(
-                            idx,
-                            view.modifying_row.is_some() && !row.editor_open,
-                            view.conflict_map.has_conflict(&row.binding.trigger),
-                            appearance,
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            );
-
-            return ClippedScrollable::vertical(
-                view.clipped_scroll_state.clone(),
-                rows.finish(),
-                ScrollbarWidth::Auto,
-                appearance
-                    .theme()
-                    .disabled_text_color(appearance.theme().background())
-                    .into(),
-                appearance
-                    .theme()
-                    .main_text_color(appearance.theme().background())
-                    .into(),
-                Fill::None,
+        let bindings = view.bindings.as_deref().unwrap_or_default();
+        let chip = |label: &str,
+                    count: Option<usize>,
+                    filter: KeybindingFilter,
+                    tone: TagTone,
+                    id: i64| {
+            filter_chip(
+                label,
+                count,
+                view.filter == filter,
+                tone,
+                mouse_state("keybindings_filter_chip", id),
+                move |ctx| ctx.dispatch_typed_action(KeybindingsViewAction::SetFilter(filter)),
+                appearance,
             )
-            .finish();
+        };
+
+        let mut chips = vec![chip(
+            ALL_CHIP_TEXT,
+            None,
+            KeybindingFilter::All,
+            TagTone::Neutral,
+            -1,
+        )];
+        for category in KeybindingCategory::CHIP_ORDER {
+            let filter = KeybindingFilter::Category(category);
+            let has_bindings = bindings
+                .iter()
+                .any(|binding| keybinding_category(&binding.name, binding.group) == category);
+            if has_bindings || view.filter == filter {
+                chips.push(chip(
+                    category.label(),
+                    None,
+                    filter,
+                    TagTone::Neutral,
+                    category.chip_id(),
+                ));
+            }
         }
-        Empty::new().finish()
+        chips.push(chip(
+            MODIFIED_CHIP_TEXT,
+            Some(modified_count),
+            KeybindingFilter::Modified,
+            TagTone::Neutral,
+            100,
+        ));
+        if conflict_count > 0 || view.filter == KeybindingFilter::Conflicts {
+            chips.push(chip(
+                CONFLICTS_CHIP_TEXT,
+                Some(conflict_count),
+                KeybindingFilter::Conflicts,
+                TagTone::Warn,
+                101,
+            ));
+        }
+
+        Wrap::row()
+            .with_spacing(6.)
+            .with_run_spacing(6.)
+            .with_children(chips)
+            .finish()
+    }
+
+    fn render_groups(
+        &self,
+        view: &KeybindingsView,
+        conflicts: &ConflictIndex,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let rows = view.rows.as_deref().unwrap_or_default();
+        let is_editing = view.modifying_row.is_some();
+        let statuses = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| RowStatus {
+                index,
+                is_disabled: is_editing && !row.editor_open,
+                is_modified: is_modified(&row.binding, &view.default_triggers),
+                conflict_with: conflicts.partner(&row.binding),
+            })
+            .collect::<Vec<_>>();
+        let visible = |status: &RowStatus, row: &KeybindingRow| match view.filter {
+            KeybindingFilter::All => true,
+            KeybindingFilter::Category(category) => row.category() == category,
+            KeybindingFilter::Modified => status.is_modified,
+            KeybindingFilter::Conflicts => status.conflict_with.is_some(),
+        };
+
+        let mut groups = Vec::new();
+        for category in KeybindingCategory::GROUP_ORDER {
+            let members = rows
+                .iter()
+                .zip(&statuses)
+                .filter(|(row, status)| row.category() == category && visible(status, row))
+                .collect::<Vec<_>>();
+            if members.is_empty() {
+                continue;
+            }
+            let member_rows = members.iter().map(|(row, _)| *row).collect::<Vec<_>>();
+            let count = group_count_text(category, &member_rows, &view.default_triggers);
+            let heading = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(8.)
+                .with_child(group_title(category.label(), appearance))
+                .with_child(hint_text(&count, 11., appearance))
+                .finish();
+            let box_rows = members
+                .iter()
+                .map(|(row, status)| row.render(status, appearance))
+                .collect();
+            groups.push(
+                Flex::column()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .with_spacing(GROUP_GAP)
+                    .with_child(heading)
+                    .with_child(settings_box(box_rows, appearance))
+                    .finish(),
+            );
+        }
+
+        let content = if groups.is_empty() {
+            hint_text(NO_RESULTS_TEXT, 12., appearance)
+        } else {
+            Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_spacing(PAGE_GAP)
+                .with_children(groups)
+                .finish()
+        };
+
+        ClippedScrollable::vertical(
+            view.clipped_scroll_state.clone(),
+            content,
+            ScrollbarWidth::Auto,
+            appearance
+                .theme()
+                .disabled_text_color(appearance.theme().background())
+                .into(),
+            appearance
+                .theme()
+                .main_text_color(appearance.theme().background())
+                .into(),
+            Fill::None,
+        )
+        .finish()
     }
 }
 
@@ -1103,50 +1285,40 @@ impl SettingsWidget for KeybindingsWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        let local_only_icon_state = if *CloudPreferencesSettings::as_ref(app).settings_sync_enabled
-        {
-            Some(LocalOnlyIconState::Visible {
-                mouse_state: self.local_only_icon_mouse_state.clone(),
-                custom_tooltip: Some("Os atalhos de teclado não são sincronizados".to_string()),
-            })
-        } else {
-            None
-        };
-
-        let subheader = render_sub_header(
-            appearance,
-            "Configurar atalhos de teclado",
-            local_only_icon_state,
-        );
-        let description = self.render_description(view.bindings.as_ref(), appearance);
+        if view.rows.is_none() {
+            return Empty::new().finish();
+        }
+        let bindings = view.bindings.as_deref().unwrap_or_default();
+        let conflicts = ConflictIndex::new(bindings, &view.binding_contexts);
+        let modified_count = bindings
+            .iter()
+            .filter(|binding| is_modified(binding, &view.default_triggers))
+            .map(|binding| &binding.name)
+            .unique()
+            .count();
 
         Flex::column()
-            .with_child(subheader)
-            .with_child(description)
-            .with_child(render_columns(
-                Container::new(render_text(
-                    "Comando",
-                    Some(UiComponentStyles {
-                        font_size: Some(appearance.ui_font_size() + FONT_DELTA),
-                        ..Default::default()
-                    }),
-                    appearance,
-                ))
-                .with_uniform_margin(20.)
-                .finish(),
-                Container::new(ChildView::new(&view.search_bar).finish())
-                    .with_margin_right(10.)
-                    .finish(),
-                0.62,
-                None,
-                Some(Coords {
-                    top: 10.,
-                    bottom: 0.,
-                    right: 0.,
-                    left: 0.,
-                }),
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(PAGE_GAP)
+            .with_child(self.render_header(app, appearance))
+            .with_child(search_field_frame(
+                ChildView::new(&view.search_editor).finish(),
+                SEARCH_HEIGHT,
+                appearance,
             ))
-            .with_child(Shrinkable::new(1., self.render_binding_list(view, appearance)).finish())
+            .with_child(self.render_chips(
+                view,
+                modified_count,
+                conflicts.conflict_count(),
+                appearance,
+            ))
+            .with_child(
+                Shrinkable::new(1., self.render_groups(view, &conflicts, appearance)).finish(),
+            )
             .finish()
     }
 }
+
+#[cfg(test)]
+#[path = "keybindings_tests.rs"]
+mod tests;

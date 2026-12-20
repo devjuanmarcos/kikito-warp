@@ -1,0 +1,1865 @@
+//! Browser pane: group strip, tab strip and address bar stacked above the native page. The pane
+//! header is not used because the framework clips custom headers to a single 34px row. Measurements follow the "Kikito Terminal — Design System + Navegador"
+//! canvas (artboards 03–04).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use pathfinder_color::ColorU;
+use pathfinder_geometry::vector::vec2f;
+use project_browser::{BrowserTabId, ProjectId, SessionOwner, StoredSession, StoredTab};
+use warp_core::ui::Icon;
+use warp_core::ui::theme::{Fill, WarpTheme};
+use warpui::elements::{
+    Align, Border, ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius,
+    CrossAxisAlignment, Element, Expanded, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
+    MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
+    Rect, SavePosition, Shrinkable, Stack, Text,
+};
+use warpui::fonts::{Properties, Weight};
+use warpui::geometry::rect::RectF;
+use warpui::platform::Cursor;
+use warpui::text_layout::ClipConfig;
+use warpui::windowing::winit::browser::BrowserInputSurface;
+use warpui::{
+    AppContext, Entity, EntityId, EventContext, ModelHandle, SingletonEntity, TypedActionView,
+    View, ViewContext, ViewHandle, WindowId,
+};
+
+use super::responsive::{Emulation, ResponsiveState};
+use super::split::{Side, SplitPairs, StripItem};
+use super::{BrowserCoordinator, BrowserNavigationAction, PendingTabOperation};
+use crate::appearance::Appearance;
+use crate::browser_settings::BrowserSettings;
+use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
+use crate::pane_group::focus_state::PaneFocusHandle;
+use crate::pane_group::pane::view::{HeaderContent, HeaderRenderContext};
+use crate::pane_group::{BackingView, PaneConfiguration, PaneEvent};
+use crate::workspace::PaneViewLocator;
+
+const GROUP_STRIP_HEIGHT: f32 = 30.;
+const TAB_STRIP_HEIGHT: f32 = 34.;
+const ADDRESS_BAR_HEIGHT: f32 = 40.;
+const OMNIBOX_HEIGHT: f32 = 28.;
+const TAB_HEIGHT: f32 = 26.;
+const TAB_MIN_WIDTH: f32 = 72.;
+/// Preferred widths from artboard 04: the selected tab is wider than the others.
+const TAB_WIDTH: f32 = 160.;
+const ACTIVE_TAB_WIDTH: f32 = 180.;
+const CHIP_HEIGHT: f32 = 22.;
+/// Centers the 12px single-line editor inside the 26px inner height of the omnibox pill.
+const OMNIBOX_TEXT_TOP: f32 = 5.;
+
+type MouseStateKey = (Option<EntityId>, &'static str, u64);
+
+thread_local! {
+    static MOUSE_STATES: RefCell<HashMap<MouseStateKey, MouseStateHandle>> =
+        RefCell::new(HashMap::new());
+    /// The view being rendered, so two browser panes never share hover state.
+    static RENDERING_VIEW: Cell<Option<EntityId>> = const { Cell::new(None) };
+}
+
+pub(super) fn mouse_state(kind: &'static str, id: u64) -> MouseStateHandle {
+    let view = RENDERING_VIEW.with(Cell::get);
+    MOUSE_STATES.with(|states| {
+        states
+            .borrow_mut()
+            .entry((view, kind, id))
+            .or_default()
+            .clone()
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BrowserAction {
+    NewTab,
+    SelectTab(BrowserTabId),
+    CloseTab(BrowserTabId),
+    SelectGroup(SessionOwner),
+    Navigate(BrowserNavigationAction),
+    TakeControl(BrowserTabId),
+    ReturnControl(BrowserTabId),
+    OpenDevTools,
+    OpenExternal,
+    ToggleMenu,
+    CloseMenu,
+    SubmitAddress,
+    PagePressed,
+    FocusAddress,
+    ToggleOverview,
+    CloseOverview,
+    ToggleResponsive,
+    ToggleResponsiveMenu,
+    CloseResponsiveMenu,
+    ResponsivePreset(Option<usize>),
+    RotateResponsive,
+    ResponsiveDpr(u8),
+    ResponsiveWidth(u32),
+    /// Turns responsive mode on at a preset in one step.
+    ResponsiveQuick(usize),
+    ToggleResponsiveQuickMenu,
+    CloseResponsiveQuickMenu,
+    ResponsiveOff,
+    SplitWith(BrowserTabId),
+    Unsplit(BrowserTabId),
+    /// A tab chip is being dragged; the point is the chip's center in window coordinates.
+    TabDragged {
+        tab: BrowserTabId,
+        x: i32,
+        y: i32,
+    },
+    TabDropped(BrowserTabId),
+    /// The split divider is being dragged; `x` is its center in window coordinates.
+    ResizeSplit {
+        x: i32,
+    },
+    /// A press on one half of the split view makes that half's tab the selected one.
+    FocusSplitPage(BrowserTabId),
+}
+
+pub(crate) struct BrowserView {
+    view_id: EntityId,
+    project: ProjectId,
+    owner: SessionOwner,
+    omnibox: ViewHandle<EditorView>,
+    configuration: ModelHandle<PaneConfiguration>,
+    coordinator: ModelHandle<BrowserCoordinator>,
+    /// Tab and address last written to the omnibox.
+    shown: Option<(BrowserTabId, String)>,
+    error: Option<String>,
+    page_error: Option<(BrowserTabId, String)>,
+    menu_open: bool,
+    overview_open: bool,
+    /// Unique per view so two browser panes never read each other's layout.
+    page_area_id: String,
+    /// Set while the pane is part of a pane group. A pane kept only for undo-close must not show
+    /// or create native pages.
+    attached: Option<PaneViewLocator>,
+    /// False while the pane's workspace tab isn't the active one. Its pages are then left out of
+    /// the scene, but WebView2 keeps rendering and running timers until told they're hidden.
+    on_screen: bool,
+    /// Keyboard focus belongs to the web content rather than the address bar.
+    content_focused: bool,
+    /// The coordinator accepts one metadata write at a time; the latest user intent waits here.
+    queued: Option<BrowserAction>,
+    window_id: WindowId,
+    /// Responsive settings per tab; tabs without an entry use the defaults, switched off.
+    responsive: HashMap<BrowserTabId, ResponsiveState>,
+    responsive_menu_open: bool,
+    responsive_quick_open: bool,
+    /// Settings a tab starts from the first time responsive mode is turned on for it.
+    last_responsive: ResponsiveState,
+    responsive_width: ViewHandle<EditorView>,
+    responsive_height: ViewHandle<EditorView>,
+    /// Device metrics last sent to each page, keyed by the page instance they were sent to.
+    emulation: Rc<RefCell<HashMap<BrowserTabId, (usize, Emulation)>>>,
+    splits: SplitPairs<BrowserTabId>,
+    /// The dragged tab and the half of the page area it would be dropped in.
+    drop_target: Option<(BrowserTabId, Side)>,
+}
+
+impl BrowserView {
+    pub(crate) fn new(project: ProjectId, project_name: &str, ctx: &mut ViewContext<Self>) -> Self {
+        let configuration = ctx.add_model(|ctx| {
+            let mut configuration = PaneConfiguration::new("");
+            configuration.set_title(format!("Navegador · {project_name}"), ctx);
+            configuration
+        });
+        let ui_text = TextOptions::ui_text(Some(12.), Appearance::as_ref(ctx));
+        let omnibox = ctx.add_typed_action_view(|ctx| {
+            let mut editor = EditorView::single_line(
+                SingleLineEditorOptions {
+                    text: ui_text,
+                    select_all_on_focus: true,
+                    ..Default::default()
+                },
+                ctx,
+            );
+            editor.set_placeholder_text("Buscar ou digitar endereço", ctx);
+            editor
+        });
+        ctx.subscribe_to_view(&omnibox, |me, _, event, ctx| match event {
+            EditorEvent::Enter => me.handle_browser_action(&BrowserAction::SubmitAddress, ctx),
+            EditorEvent::Escape => {
+                me.menu_open = false;
+                me.sync_omnibox(ctx);
+            }
+            EditorEvent::Focused => {
+                me.content_focused = false;
+                me.return_keyboard_to_host(ctx);
+                ctx.notify();
+            }
+            EditorEvent::Blurred => ctx.notify(),
+            _ => {}
+        });
+        let responsive_width = Self::responsive_input(ctx);
+        let responsive_height = Self::responsive_input(ctx);
+        let coordinator = BrowserCoordinator::handle(ctx);
+        ctx.observe(&coordinator, |me, _, ctx| me.on_coordinator_changed(ctx));
+        ctx.subscribe_to_model(&Appearance::handle(ctx), |me, _, _, ctx| {
+            me.coordinator.update(ctx, |coordinator, ctx| {
+                coordinator.sync_native_page_background(ctx)
+            });
+        });
+        let mut view = Self {
+            view_id: ctx.view_id(),
+            project,
+            owner: SessionOwner {
+                project_id: project,
+                terminal_session_id: None,
+            },
+            omnibox,
+            configuration,
+            coordinator,
+            shown: None,
+            error: None,
+            page_error: None,
+            menu_open: false,
+            overview_open: false,
+            page_area_id: format!("project-browser-page-area-{}", ctx.view_id()),
+            attached: None,
+            on_screen: true,
+            content_focused: false,
+            queued: None,
+            window_id: ctx.window_id(),
+            responsive: HashMap::new(),
+            responsive_menu_open: false,
+            responsive_quick_open: false,
+            last_responsive: ResponsiveState::default(),
+            responsive_width,
+            responsive_height,
+            emulation: Rc::default(),
+            splits: SplitPairs::default(),
+            drop_target: None,
+        };
+        view.sync_omnibox(ctx);
+        view.sync_responsive_inputs(ctx);
+        view
+    }
+
+    pub(crate) fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    pub(crate) fn configuration(&self) -> ModelHandle<PaneConfiguration> {
+        self.configuration.clone()
+    }
+
+    pub(crate) fn locator(&self) -> Option<PaneViewLocator> {
+        self.attached
+    }
+
+    pub(crate) fn set_attached(
+        &mut self,
+        locator: Option<PaneViewLocator>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.attached = locator;
+        self.window_id = ctx.window_id();
+        if locator.is_some() {
+            self.on_coordinator_changed(ctx);
+        } else {
+            self.queued = None;
+            if !self.other_presenter_attached(ctx) {
+                self.hide_pages(ctx);
+            }
+        }
+    }
+
+    pub(crate) fn set_on_screen(&mut self, on_screen: bool, ctx: &mut ViewContext<Self>) {
+        if self.on_screen == on_screen {
+            return;
+        }
+        self.on_screen = on_screen;
+        if self.attached.is_none() {
+            return;
+        }
+        if on_screen {
+            self.sync_page_visibility(ctx);
+        } else {
+            self.hide_pages(ctx);
+        }
+    }
+
+    /// Another attached pane, in any window, already presents this project's pages.
+    pub(crate) fn other_presenter_attached(&self, ctx: &AppContext) -> bool {
+        ctx.window_ids().any(|window| {
+            ctx.views_of_type::<BrowserView>(window)
+                .into_iter()
+                .flatten()
+                .any(|view| {
+                    let view = view.as_ref(ctx);
+                    view.view_id != self.view_id
+                        && view.project == self.project
+                        && view.attached.is_some()
+                })
+        })
+    }
+
+    /// Frees the renderers of this project's pages once the pane is closed for good.
+    pub(crate) fn release_pages(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.other_presenter_attached(ctx) {
+            return;
+        }
+        for session in self.sessions(ctx) {
+            for tab in session.tabs {
+                let binding = self
+                    .coordinator
+                    .as_ref(ctx)
+                    .native_page(tab.id, ctx)
+                    .map(|(binding, _)| binding);
+                if let Some(binding) = binding {
+                    let result = self.coordinator.update(ctx, |coordinator, ctx| {
+                        coordinator.retire_native_page(&binding, ctx)
+                    });
+                    if let Err(error) = result {
+                        log::warn!("Browser page release failed: {error}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn sessions(&self, app: &AppContext) -> Vec<StoredSession> {
+        self.coordinator
+            .as_ref(app)
+            .model()
+            .map(|model| {
+                model
+                    .sessions_for_project(self.project)
+                    .into_iter()
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn current_session(&self, app: &AppContext) -> Option<StoredSession> {
+        self.sessions(app)
+            .into_iter()
+            .find(|session| session.owner == self.owner)
+    }
+
+    fn selected_tab(&self, app: &AppContext) -> Option<StoredTab> {
+        let session = self.current_session(app)?;
+        let selected = session
+            .selected_tab
+            .or_else(|| session.tabs.first().map(|tab| tab.id))?;
+        session.tabs.into_iter().find(|tab| tab.id == selected)
+    }
+
+    fn displayed(&self, app: &AppContext) -> Option<(BrowserTabId, String)> {
+        self.selected_tab(app).map(|tab| {
+            let url = tab.url.to_string();
+            (
+                tab.id,
+                if url == "about:blank" {
+                    String::new()
+                } else {
+                    url
+                },
+            )
+        })
+    }
+
+    fn sync_omnibox(&mut self, ctx: &mut ViewContext<Self>) {
+        let current = self.displayed(ctx);
+        let text = current
+            .as_ref()
+            .map(|(_, url)| url.clone())
+            .unwrap_or_default();
+        self.omnibox.update(ctx, |editor, ctx| {
+            editor.set_buffer_text_ignoring_undo(&text, ctx)
+        });
+        self.shown = current;
+        ctx.notify();
+    }
+
+    fn on_coordinator_changed(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.attached.is_none() {
+            return;
+        }
+        let current = self.displayed(ctx);
+        if current != self.shown {
+            let tab_changed =
+                current.as_ref().map(|(tab, _)| *tab) != self.shown.as_ref().map(|(tab, _)| *tab);
+            let typed = self.omnibox.as_ref(ctx).buffer_text(ctx);
+            let untouched = self
+                .shown
+                .as_ref()
+                .map_or(typed.is_empty(), |(_, url)| *url == typed);
+            // Text the user is still typing survives a redirect of the same tab, nothing else.
+            if tab_changed || untouched || !self.omnibox.is_focused(ctx) {
+                self.sync_omnibox(ctx);
+            }
+            if tab_changed {
+                self.responsive_menu_open = false;
+                self.sync_responsive_inputs(ctx);
+            }
+        }
+        self.forget_closed_tabs(ctx);
+        if !self.coordinator.as_ref(ctx).is_saving_metadata()
+            && let Some(action) = self.queued.take()
+        {
+            self.handle_browser_action(&action, ctx);
+        }
+        self.ensure_selected_page(false, ctx);
+        self.sync_page_visibility(ctx);
+        ctx.notify();
+    }
+
+    /// Only the selected tab's native page of an attached view may cover the content area.
+    fn sync_page_visibility(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.attached.is_none() {
+            return;
+        }
+        let owner = self.owner;
+        let visible_tabs = if self.on_screen {
+            self.visible_tabs(ctx)
+        } else {
+            Vec::new()
+        };
+        let visible_tabs = &visible_tabs;
+        let pages = self
+            .sessions(ctx)
+            .into_iter()
+            .flat_map(|session| {
+                let owned = session.owner == owner;
+                session
+                    .tabs
+                    .into_iter()
+                    .map(move |tab| (tab.id, owned && visible_tabs.contains(&tab.id)))
+            })
+            .collect();
+        // A page hidden since the last layout keeps its old size; resizing it while it is shown
+        // would compose a stretched or blank frame.
+        let area = ctx.element_position_by_id(self.page_area_id.as_str());
+        for (tab, visible) in shown_first(pages) {
+            let Some((binding, page)) = self.coordinator.as_ref(ctx).native_page(tab, ctx) else {
+                continue;
+            };
+            let resized = match self.page_bounds(tab, area, ctx) {
+                Some(bounds) if visible && !page.is_visible() => page.set_bounds(bounds),
+                Some(_) | None => Ok(()),
+            };
+            if let Err(error) = resized.and_then(|()| page.set_visible(visible)) {
+                self.error = Some(error.to_string());
+            } else if page.awaits_first_frame() {
+                self.coordinator.update(ctx, |coordinator, ctx| {
+                    coordinator.reveal_native_page(binding, page, ctx)
+                });
+            }
+        }
+        self.coordinator
+            .update(ctx, |coordinator, ctx| coordinator.native_pages_hidden(ctx));
+    }
+
+    pub(crate) fn hide_pages(&self, ctx: &mut ViewContext<Self>) {
+        for session in self.sessions(ctx) {
+            for tab in session.tabs {
+                if let Some((_, page)) = self.coordinator.as_ref(ctx).native_page(tab.id, ctx) {
+                    let _ = page.set_visible(false);
+                }
+            }
+        }
+        self.coordinator
+            .update(ctx, |coordinator, ctx| coordinator.native_pages_hidden(ctx));
+    }
+
+    fn submit_address(&mut self, ctx: &mut ViewContext<Self>) {
+        let text = self.omnibox.as_ref(ctx).buffer_text(ctx);
+        let engine = *BrowserSettings::as_ref(ctx).search_engine;
+        let Some(url) = project_browser::omnibox::address(&text, engine.omnibox_id()) else {
+            return;
+        };
+        match self.selected_tab(ctx) {
+            Some(tab) => {
+                let tab_id = tab.id;
+                self.shown = Some((tab_id, text));
+                let pending = self.coordinator.update(ctx, |coordinator, ctx| {
+                    coordinator.navigate_project_tab(tab_id, url.as_str(), ctx)
+                });
+                self.await_tab_operation(pending, ctx);
+            }
+            None => self.open_tab(url.as_str(), ctx),
+        }
+    }
+
+    /// Opens a new tab for omnibox-style input: a URL, or text sent to the search engine. The tab
+    /// goes to `terminal_session`'s tab group (the user's own group when `None`), which is shown.
+    pub(crate) fn open_address(
+        &mut self,
+        text: &str,
+        terminal_session: Option<uuid::Uuid>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let owner = SessionOwner {
+            project_id: self.owner.project_id,
+            terminal_session_id: terminal_session,
+        };
+        if owner != self.owner {
+            self.owner = owner;
+            self.sync_omnibox(ctx);
+            self.on_coordinator_changed(ctx);
+        }
+        let engine = *BrowserSettings::as_ref(ctx).search_engine;
+        match project_browser::omnibox::address(text, engine.omnibox_id()) {
+            Some(url) => self.open_tab(url.as_str(), ctx),
+            None => {
+                self.error = Some(format!("Endereço inválido: {text}"));
+                ctx.notify();
+            }
+        }
+    }
+
+    /// A tab the user opens becomes the selected one; the model only selects the first tab.
+    fn open_tab(&mut self, url: &str, ctx: &mut ViewContext<Self>) {
+        let owner = self.owner;
+        let pending = self.coordinator.update(ctx, |coordinator, ctx| {
+            coordinator.open_project_tab(owner, url, ctx)
+        });
+        match pending {
+            Ok(operation) => {
+                ctx.spawn(async move { operation.wait().await }, |me, result, ctx| {
+                    match result {
+                        Ok(tab) => {
+                            me.handle_browser_action(&BrowserAction::SelectTab(tab), ctx);
+                            me.content_focused = false;
+                            ctx.focus(&me.omnibox);
+                        }
+                        Err(error) => me.error = Some(error),
+                    }
+                    ctx.notify();
+                });
+            }
+            Err(error) => self.error = Some(error),
+        }
+        ctx.notify();
+    }
+
+    fn await_tab_operation(
+        &mut self,
+        pending: Result<PendingTabOperation, String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        match pending {
+            Ok(operation) => {
+                ctx.spawn(async move { operation.wait().await }, |me, result, ctx| {
+                    match result {
+                        Ok(tab) => me.ensure_native_page(tab, true, ctx),
+                        Err(error) => me.error = Some(error),
+                    }
+                    ctx.notify();
+                });
+            }
+            Err(error) => self.error = Some(error),
+        }
+        ctx.notify();
+    }
+
+    /// Creates the native page for `tab` on demand. Restored tabs have metadata but no controller.
+    /// A creation that already failed is only retried when the user asks (`retry`).
+    fn ensure_native_page(&mut self, tab: BrowserTabId, retry: bool, ctx: &mut ViewContext<Self>) {
+        if self.attached.is_none() {
+            return;
+        }
+        let coordinator = self.coordinator.as_ref(ctx);
+        if coordinator.native_page(tab, ctx).is_some() {
+            self.sync_page_visibility(ctx);
+            return;
+        }
+        if coordinator.is_native_page_pending(tab)
+            || coordinator.pending_tab == Some(tab)
+            || (!retry && coordinator.native_page_error(tab).is_some())
+        {
+            return;
+        }
+        // The surface repositions the page on its first paint, so a provisional rectangle is
+        // enough when the content area has not been laid out yet.
+        let area = ctx.element_position_by_id(self.page_area_id.as_str());
+        let bounds = self
+            .page_bounds(tab, area, ctx)
+            .unwrap_or_else(|| RectF::new(vec2f(0., 0.), vec2f(800., 600.)));
+        let window = ctx.window_id();
+        let result = self.coordinator.update(ctx, |coordinator, ctx| {
+            coordinator.request_native_page(tab, window, bounds, ctx)
+        });
+        self.page_error = result.err().map(|error| (tab, error));
+    }
+
+    fn ensure_selected_page(&mut self, retry: bool, ctx: &mut ViewContext<Self>) {
+        for tab in self.visible_tabs(ctx) {
+            self.ensure_native_page(tab, retry, ctx);
+        }
+    }
+
+    fn select_tab(&mut self, tab: BrowserTabId, ctx: &mut ViewContext<Self>) {
+        let pending = self.coordinator.update(ctx, |coordinator, ctx| {
+            coordinator.select_project_tab(tab, ctx)
+        });
+        self.await_tab_operation(pending, ctx);
+    }
+
+    fn close_tab(&mut self, tab: BrowserTabId, ctx: &mut ViewContext<Self>) {
+        let pending = self.coordinator.update(ctx, |coordinator, ctx| {
+            coordinator.close_project_tab(tab, ctx)
+        });
+        match pending {
+            Ok(operation) => {
+                ctx.spawn(async move { operation.wait().await }, |me, result, ctx| {
+                    if let Err(error) = result {
+                        me.error = Some(error);
+                    }
+                    ctx.notify();
+                });
+            }
+            Err(error) => self.error = Some(error),
+        }
+        ctx.notify();
+    }
+
+    fn navigate(&mut self, action: BrowserNavigationAction, ctx: &mut ViewContext<Self>) {
+        let Some(tab) = self.selected_tab(ctx) else {
+            return;
+        };
+        if self
+            .coordinator
+            .as_ref(ctx)
+            .native_page(tab.id, ctx)
+            .is_none()
+        {
+            if action == BrowserNavigationAction::Reload {
+                self.ensure_native_page(tab.id, true, ctx);
+            }
+            ctx.notify();
+            return;
+        }
+        let result = self.coordinator.update(ctx, |coordinator, ctx| {
+            coordinator.control_project_navigation_as_user(tab.id, action, ctx)
+        });
+        self.error = result.err();
+        ctx.notify();
+    }
+
+    fn take_control(&mut self, tab: BrowserTabId, ctx: &mut ViewContext<Self>) {
+        let result = self.coordinator.update(ctx, |coordinator, ctx| {
+            coordinator.take_tab_control(tab, ctx)
+        });
+        self.error = result.err();
+        ctx.notify();
+    }
+
+    fn return_control(&mut self, tab: BrowserTabId, ctx: &mut ViewContext<Self>) {
+        let result = self.coordinator.update(ctx, |coordinator, ctx| {
+            coordinator.return_tab_control(tab, ctx)
+        });
+        self.error = result.err();
+        ctx.notify();
+    }
+
+    /// An agent holding the write lease keeps the page to itself until the user takes control.
+    fn agent_controls(&self, tab: BrowserTabId, app: &AppContext) -> bool {
+        self.coordinator
+            .as_ref(app)
+            .model()
+            .is_ok_and(|model| model.has_agent_lease(tab))
+    }
+
+    /// Pages of the manual group are always the user's. In an agent's group the user must take
+    /// control and wait for the agent's issued commands to drain.
+    fn input_allowed(&self, tab: BrowserTabId, app: &AppContext) -> bool {
+        !self.agent_controls(tab, app)
+            && (self.owner.terminal_session_id.is_none()
+                || self.coordinator.as_ref(app).human_input_allowed(tab))
+    }
+
+    fn open_dev_tools(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(tab) = self.selected_tab(ctx) else {
+            return;
+        };
+        if !self.input_allowed(tab.id, ctx) {
+            self.error = Some("Assuma o controle da aba antes de inspecioná-la.".to_owned());
+            ctx.notify();
+            return;
+        }
+        let page = self.coordinator.as_ref(ctx).native_page(tab.id, ctx);
+        self.error = match page {
+            Some((_, page)) => page.open_dev_tools().err().map(|error| error.to_string()),
+            None => Some("A página ainda não foi criada.".to_owned()),
+        };
+        ctx.notify();
+    }
+
+    /// Operations that write browser metadata; they cannot overlap in the coordinator.
+    fn writes_metadata(action: &BrowserAction) -> bool {
+        match action {
+            BrowserAction::NewTab
+            | BrowserAction::SelectTab(_)
+            | BrowserAction::CloseTab(_)
+            | BrowserAction::Navigate(_)
+            | BrowserAction::SubmitAddress => true,
+            BrowserAction::SelectGroup(_)
+            | BrowserAction::TakeControl(_)
+            | BrowserAction::ReturnControl(_)
+            | BrowserAction::OpenDevTools
+            | BrowserAction::OpenExternal
+            | BrowserAction::ToggleMenu
+            | BrowserAction::CloseMenu
+            | BrowserAction::PagePressed
+            | BrowserAction::FocusAddress
+            | BrowserAction::ToggleOverview
+            | BrowserAction::CloseOverview
+            | BrowserAction::ToggleResponsive
+            | BrowserAction::ToggleResponsiveMenu
+            | BrowserAction::CloseResponsiveMenu
+            | BrowserAction::ResponsivePreset(_)
+            | BrowserAction::RotateResponsive
+            | BrowserAction::ResponsiveDpr(_)
+            | BrowserAction::ResponsiveWidth(_)
+            | BrowserAction::ResponsiveQuick(_)
+            | BrowserAction::ToggleResponsiveQuickMenu
+            | BrowserAction::CloseResponsiveQuickMenu
+            | BrowserAction::ResponsiveOff
+            | BrowserAction::SplitWith(_)
+            | BrowserAction::Unsplit(_)
+            | BrowserAction::TabDragged { .. }
+            | BrowserAction::TabDropped(_)
+            | BrowserAction::ResizeSplit { .. }
+            | BrowserAction::FocusSplitPage(_) => false,
+        }
+    }
+
+    fn handle_browser_action(&mut self, action: &BrowserAction, ctx: &mut ViewContext<Self>) {
+        if Self::writes_metadata(action) {
+            if self.coordinator.as_ref(ctx).is_saving_metadata() {
+                self.queued = Some(action.clone());
+                return;
+            }
+            self.error = None;
+        }
+        match action {
+            BrowserAction::NewTab => self.open_tab("about:blank", ctx),
+            BrowserAction::SelectTab(tab) => self.select_tab(*tab, ctx),
+            BrowserAction::CloseTab(tab) => self.close_tab(*tab, ctx),
+            BrowserAction::SelectGroup(owner) => {
+                self.owner = *owner;
+                self.sync_omnibox(ctx);
+                self.on_coordinator_changed(ctx);
+            }
+            BrowserAction::Navigate(action) => self.navigate(*action, ctx),
+            BrowserAction::SubmitAddress => self.submit_address(ctx),
+            BrowserAction::TakeControl(tab) => self.take_control(*tab, ctx),
+            BrowserAction::ReturnControl(tab) => self.return_control(*tab, ctx),
+            BrowserAction::OpenDevTools => self.open_dev_tools(ctx),
+            BrowserAction::OpenExternal => {
+                if let Some((_, url)) = self.displayed(ctx)
+                    && !url.is_empty()
+                {
+                    ctx.open_url(&url);
+                }
+            }
+            BrowserAction::ToggleMenu => {
+                self.menu_open = !self.menu_open;
+                ctx.notify();
+            }
+            BrowserAction::CloseMenu => {
+                self.menu_open = false;
+                ctx.notify();
+            }
+            BrowserAction::FocusAddress => {
+                self.content_focused = false;
+                ctx.focus(&self.omnibox);
+                ctx.notify();
+            }
+            BrowserAction::ToggleOverview => {
+                self.overview_open = !self.overview_open;
+                ctx.notify();
+            }
+            BrowserAction::CloseOverview => {
+                self.overview_open = false;
+                ctx.notify();
+            }
+            BrowserAction::ToggleResponsive
+            | BrowserAction::ToggleResponsiveMenu
+            | BrowserAction::CloseResponsiveMenu
+            | BrowserAction::ResponsivePreset(_)
+            | BrowserAction::RotateResponsive
+            | BrowserAction::ResponsiveDpr(_)
+            | BrowserAction::ResponsiveWidth(_)
+            | BrowserAction::ResponsiveQuick(_)
+            | BrowserAction::ToggleResponsiveQuickMenu
+            | BrowserAction::CloseResponsiveQuickMenu
+            | BrowserAction::ResponsiveOff => self.handle_responsive_action(action, ctx),
+            BrowserAction::SplitWith(_)
+            | BrowserAction::Unsplit(_)
+            | BrowserAction::TabDragged { .. }
+            | BrowserAction::TabDropped(_)
+            | BrowserAction::ResizeSplit { .. }
+            | BrowserAction::FocusSplitPage(_) => self.handle_split_action(action, ctx),
+            BrowserAction::PagePressed => {
+                self.content_focused = true;
+                ctx.focus_self();
+                ctx.emit(PaneEvent::FocusSelf);
+            }
+        }
+    }
+
+    pub(crate) fn focus(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.content_focused {
+            ctx.focus_self();
+        } else {
+            ctx.focus(&self.omnibox);
+        }
+        self.ensure_selected_page(false, ctx);
+    }
+
+    fn header(&self, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let sessions = self.sessions(app);
+        let current = self.current_session(app);
+        let selected = self.selected_tab(app);
+        let mut column = Flex::column().with_main_axis_size(MainAxisSize::Min);
+        column.add_child(self.group_strip(appearance, theme, &sessions));
+        column.add_child(self.tab_strip(appearance, theme, current.as_ref(), selected.as_ref()));
+        column.add_child(self.address_bar(appearance, theme, selected.as_ref(), app));
+        if let Some(chrome) = self.responsive_chrome(appearance, theme, app) {
+            column.add_child(chrome);
+        }
+        if let Some(tab) = &selected
+            && let Ok(model) = self.coordinator.as_ref(app).model()
+        {
+            // User navigation always takes control, so the hand-back only matters in an agent's group.
+            let agent_group = self.owner.terminal_session_id.is_some();
+            if agent_group && model.is_human_controlled(tab.id) {
+                column.add_child(self.control_banner(appearance, theme, tab.id, true));
+            } else if model.has_agent_lease(tab.id) {
+                column.add_child(self.control_banner(appearance, theme, tab.id, false));
+            }
+        }
+        if let Some(error) = &self.error {
+            column.add_child(self.banner(appearance, theme, error));
+        }
+        column.finish()
+    }
+
+    fn strip(theme: &WarpTheme, height: f32, content: Box<dyn Element>) -> Box<dyn Element> {
+        ConstrainedBox::new(
+            Container::new(content)
+                .with_background(theme.surface_1())
+                .with_padding_left(8.)
+                .with_padding_right(8.)
+                .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
+                .finish(),
+        )
+        .with_height(height)
+        .finish()
+    }
+
+    fn group_strip(
+        &self,
+        appearance: &Appearance,
+        theme: &WarpTheme,
+        sessions: &[StoredSession],
+    ) -> Box<dyn Element> {
+        let mut row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.);
+        let manual = SessionOwner {
+            project_id: self.project,
+            terminal_session_id: None,
+        };
+        let mut owners = vec![manual];
+        owners.extend(
+            sessions
+                .iter()
+                .map(|session| session.owner)
+                .filter(|owner| *owner != manual),
+        );
+        for (index, owner) in owners.into_iter().enumerate() {
+            let count = sessions
+                .iter()
+                .find(|session| session.owner == owner)
+                .map_or(0, |session| session.tabs.len());
+            let label = group_label(owner);
+            let icon = if owner.terminal_session_id.is_none() {
+                Icon::User
+            } else {
+                Icon::Terminal
+            };
+            row.add_child(group_chip(
+                appearance,
+                theme,
+                index as u64,
+                icon,
+                &label,
+                count,
+                owner == self.owner,
+                owner,
+            ));
+        }
+        row.add_child(Expanded::new(1., Flex::row().finish()).finish());
+        let hint = theme.hint_text_color(theme.surface_1());
+        row.add_child(
+            Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(6.)
+                .with_child(sized_icon(Icon::Globe, hint, 12.))
+                .with_child(
+                    Text::new_inline(
+                        "Perfil global compartilhado".to_owned(),
+                        appearance.ui_font_family(),
+                        11.,
+                    )
+                    .with_color(hint.into())
+                    .soft_wrap(false)
+                    .finish(),
+                )
+                .finish(),
+        );
+        let overview_button = naked_text_button(
+            appearance,
+            theme,
+            ("overview", 0),
+            "Visão do projeto",
+            self.overview_open,
+            BrowserAction::ToggleOverview,
+        );
+        let mut anchor = Stack::new().with_child(overview_button);
+        if self.overview_open {
+            let groups = sessions
+                .iter()
+                .map(|session| super::view_menu::OverviewGroup {
+                    label: group_label(session.owner),
+                    tabs: session.tabs.len(),
+                    owner: session.owner,
+                    active: session.owner == self.owner,
+                })
+                .collect();
+            anchor.add_positioned_overlay_child(
+                super::view_menu::group_overview(appearance, theme, groups),
+                OffsetPositioning::offset_from_parent(
+                    vec2f(0., 4.),
+                    ParentOffsetBounds::WindowByPosition,
+                    ParentAnchor::BottomRight,
+                    ChildAnchor::TopRight,
+                ),
+            );
+        }
+        row.add_child(anchor.finish());
+        Self::strip(theme, GROUP_STRIP_HEIGHT, row.finish())
+    }
+
+    fn tab_strip(
+        &self,
+        appearance: &Appearance,
+        theme: &WarpTheme,
+        session: Option<&StoredSession>,
+        selected: Option<&StoredTab>,
+    ) -> Box<dyn Element> {
+        let mut row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(4.);
+        if let Some(session) = session {
+            let chip = |id: BrowserTabId| {
+                let (index, tab) = session
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .find(|(_, tab)| tab.id == id)?;
+                let active = selected.is_some_and(|selected| selected.id == id);
+                let dragging = super::view_split::is_tab_dragging(id);
+                Some(super::view_split::draggable_tab(
+                    id,
+                    browser_tab(appearance, theme, index as u64, tab, active, dragging),
+                    browser_tab_ghost(appearance, theme, tab),
+                ))
+            };
+            let ids: Vec<_> = session.tabs.iter().map(|tab| tab.id).collect();
+            for item in super::split::strip_items(&ids, &self.splits) {
+                match item {
+                    StripItem::Single(id) => {
+                        if let Some(chip) = chip(id) {
+                            row.add_child(Shrinkable::new(1., chip).finish());
+                        }
+                    }
+                    StripItem::Pair(pair) => {
+                        if let (Some(left), Some(right)) = (chip(pair.left), chip(pair.right)) {
+                            row.add_child(
+                                Shrinkable::new(
+                                    2.,
+                                    super::view_split::pair_chip(theme, left, right, pair.left),
+                                )
+                                .finish(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        row.add_child(icon_button(
+            theme,
+            ("new-tab", 0),
+            Icon::Plus,
+            24.,
+            true,
+            BrowserAction::NewTab,
+        ));
+        Self::strip(theme, TAB_STRIP_HEIGHT, row.finish())
+    }
+
+    fn address_bar(
+        &self,
+        appearance: &Appearance,
+        theme: &WarpTheme,
+        selected: Option<&StoredTab>,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let has_tab = selected.is_some();
+        let history = selected
+            .and_then(|tab| {
+                self.coordinator
+                    .as_ref(app)
+                    .native_navigation_state(tab.id, app)
+            })
+            .and_then(|state| state.as_ref().ok());
+        let can_go_back = history.is_some_and(|state| state.can_go_back);
+        let can_go_forward = history.is_some_and(|state| state.can_go_forward);
+        let scheme_icon = match selected.map(|tab| tab.url.scheme()) {
+            Some("https") => Icon::Lock,
+            Some(_) => Icon::Globe,
+            None => Icon::Search,
+        };
+        let focused = self.omnibox.is_focused(app);
+        let pill_border = if focused {
+            theme.accent()
+        } else {
+            theme.outline()
+        };
+        let omnibox = Container::new(
+            Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(8.)
+                .with_child(sized_icon(
+                    scheme_icon,
+                    theme.sub_text_color(theme.background()),
+                    14.,
+                ))
+                .with_child(
+                    Expanded::new(
+                        1.,
+                        if focused || selected.is_none() {
+                            Container::new(ChildView::new(&self.omnibox).finish())
+                                .with_padding_top(OMNIBOX_TEXT_TOP)
+                                .finish()
+                        } else {
+                            self.formatted_address(appearance, theme, selected)
+                        },
+                    )
+                    .finish(),
+                )
+                .with_children(selected.map(|tab| {
+                    Text::new_inline(
+                        format!("{}%", (tab.zoom * 100.).round()),
+                        appearance.ui_font_family(),
+                        11.,
+                    )
+                    .with_color(theme.hint_text_color(theme.background()).into())
+                    .soft_wrap(false)
+                    .finish()
+                }))
+                .finish(),
+        )
+        .with_background(theme.background())
+        .with_border(Border::all(1.).with_border_fill(pill_border))
+        .with_corner_radius(radius(OMNIBOX_HEIGHT / 2.))
+        .with_padding_left(10.)
+        .with_padding_right(10.)
+        .finish();
+        let mut row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(4.);
+        for (key, icon, enabled, action) in [
+            (
+                "back",
+                Icon::ArrowLeft,
+                can_go_back,
+                BrowserNavigationAction::Back,
+            ),
+            (
+                "forward",
+                Icon::ArrowRight,
+                can_go_forward,
+                BrowserNavigationAction::Forward,
+            ),
+            (
+                "reload",
+                Icon::Refresh,
+                has_tab,
+                BrowserNavigationAction::Reload,
+            ),
+        ] {
+            row.add_child(icon_button(
+                theme,
+                (key, 0),
+                icon,
+                28.,
+                enabled,
+                BrowserAction::Navigate(action),
+            ));
+        }
+        row.add_child(
+            Expanded::new(
+                1.,
+                ConstrainedBox::new(omnibox)
+                    .with_height(OMNIBOX_HEIGHT)
+                    .finish(),
+            )
+            .finish(),
+        );
+        let responsive_on = selected.is_some_and(|tab| self.responsive_state(tab.id).enabled);
+        if has_tab {
+            let state = selected
+                .map(|tab| self.responsive_state(tab.id))
+                .unwrap_or_default();
+            row.add_child(super::view_responsive::toolbar_toggle(
+                appearance,
+                theme,
+                &state,
+                responsive_on,
+                self.responsive_quick_open,
+            ));
+        }
+        let menu_button = icon_button(
+            theme,
+            ("menu", 0),
+            Icon::DotsHorizontal,
+            28.,
+            true,
+            BrowserAction::ToggleMenu,
+        );
+        let menu_button = if self.menu_open {
+            Container::new(menu_button)
+                .with_background(fg_overlay(theme, 10))
+                .with_corner_radius(radius(4.))
+                .finish()
+        } else {
+            menu_button
+        };
+        let mut anchor = Stack::new().with_child(menu_button);
+        if self.menu_open {
+            anchor.add_positioned_overlay_child(
+                super::view_menu::browser_menu(
+                    appearance,
+                    theme,
+                    super::view_menu::MenuState {
+                        can_inspect: selected.is_some_and(|tab| self.input_allowed(tab.id, app)),
+                        can_open_external: selected
+                            .is_some_and(|tab| tab.url.as_str() != "about:blank"),
+                        responsive: has_tab.then_some(responsive_on),
+                        split: self.split_menu(selected, app),
+                    },
+                ),
+                OffsetPositioning::offset_from_parent(
+                    vec2f(0., 6.),
+                    ParentOffsetBounds::WindowByPosition,
+                    ParentAnchor::BottomRight,
+                    ChildAnchor::TopRight,
+                ),
+            );
+        }
+        row.add_child(anchor.finish());
+        Self::strip(theme, ADDRESS_BAR_HEIGHT, row.finish())
+    }
+
+    /// The address as the artboard shows it: scheme and path muted, host emphasized. Clicking it
+    /// switches to the editable field.
+    fn formatted_address(
+        &self,
+        appearance: &Appearance,
+        theme: &WarpTheme,
+        selected: Option<&StoredTab>,
+    ) -> Box<dyn Element> {
+        let background = theme.background();
+        let hint = theme.hint_text_color(background);
+        let main = theme.main_text_color(background);
+        let mut row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
+        if let Some(tab) = selected
+            && tab.url.as_str() != "about:blank"
+        {
+            let url = &tab.url;
+            let host = match (url.host_str(), url.port()) {
+                (Some(host), Some(port)) => format!("{host}:{port}"),
+                (Some(host), None) => host.to_owned(),
+                (None, _) => String::new(),
+            };
+            let rest = &url.as_str()[url[..url::Position::BeforePath].len()..];
+            for (text, color) in [
+                (format!("{}://", url.scheme()), hint),
+                (host, main),
+                (rest.to_owned(), hint),
+            ] {
+                row.add_child(
+                    Text::new_inline(text, appearance.ui_font_family(), 12.)
+                        .with_color(color.into())
+                        .soft_wrap(false)
+                        .finish(),
+                );
+            }
+        }
+        let content =
+            Shrinkable::new(1., warpui::elements::Clipped::new(row.finish()).finish()).finish();
+        Hoverable::new(mouse_state("address", 0), move |_| {
+            Container::new(content)
+                .with_padding_top(OMNIBOX_TEXT_TOP)
+                .finish()
+        })
+        .with_cursor(Cursor::IBeam)
+        .on_click(|ctx, _, _| dispatch(ctx, BrowserAction::FocusAddress))
+        .finish()
+    }
+
+    fn control_banner(
+        &self,
+        appearance: &Appearance,
+        theme: &WarpTheme,
+        tab: BrowserTabId,
+        human: bool,
+    ) -> Box<dyn Element> {
+        let (icon, message, label, action, tone) = if human {
+            (
+                Icon::User,
+                "Você está no controle desta aba",
+                "Devolver ao agente",
+                BrowserAction::ReturnControl(tab),
+                Fill::Solid(ColorU::new(0xE5, 0xA0, 0x1A, 0xFF)),
+            )
+        } else {
+            (
+                Icon::Agent,
+                "Um agente controla esta aba",
+                "Assumir controle",
+                BrowserAction::TakeControl(tab),
+                theme.accent(),
+            )
+        };
+        let mut row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(10.)
+            .with_child(sized_icon(icon, tone, 14.))
+            .with_child(
+                Expanded::new(
+                    1.,
+                    Text::new_inline(message.to_owned(), appearance.ui_font_family(), 12.)
+                        .with_color(theme.main_text_color(theme.surface_1()).into())
+                        .soft_wrap(false)
+                        .with_clip(ClipConfig::ellipsis())
+                        .finish(),
+                )
+                .finish(),
+            );
+        row.add_child(text_button(
+            theme,
+            appearance,
+            ("control", 0),
+            label,
+            action,
+        ));
+        ConstrainedBox::new(
+            Container::new(row.finish())
+                .with_background(tone.with_opacity(25))
+                .with_padding_left(12.)
+                .with_padding_right(12.)
+                .with_border(Border::bottom(1.).with_border_fill(tone))
+                .finish(),
+        )
+        .with_height(32.)
+        .finish()
+    }
+
+    fn banner(
+        &self,
+        appearance: &Appearance,
+        theme: &WarpTheme,
+        message: &str,
+    ) -> Box<dyn Element> {
+        ConstrainedBox::new(
+            Container::new(
+                Flex::row()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(10.)
+                    .with_child(sized_icon(Icon::Refresh, theme.accent(), 14.))
+                    .with_child(
+                        Shrinkable::new(
+                            1.,
+                            Text::new_inline(message.to_owned(), appearance.ui_font_family(), 12.)
+                                .with_color(theme.main_text_color(theme.surface_1()).into())
+                                .soft_wrap(false)
+                                .with_clip(ClipConfig::ellipsis())
+                                .finish(),
+                        )
+                        .finish(),
+                    )
+                    .finish(),
+            )
+            .with_background(theme.surface_1())
+            .with_padding_left(12.)
+            .with_padding_right(12.)
+            .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
+            .finish(),
+        )
+        .with_height(32.)
+        .finish()
+    }
+
+    /// Typing in the address bar needs Win32 focus back from the web content.
+    fn return_keyboard_to_host(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(tab) = self.selected_tab(ctx) else {
+            return;
+        };
+        if let Some((_, page)) = self.coordinator.as_ref(ctx).native_page(tab.id, ctx)
+            && let Err(error) = page.focus_parent()
+        {
+            log::warn!("Browser host focus failed: {error:#}");
+        }
+    }
+
+    /// One tab's page, or the placeholder shown until it can be.
+    fn tab_page(
+        &self,
+        selected: Option<StoredTab>,
+        position_id: &str,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let page = selected
+            .as_ref()
+            .and_then(|tab| self.coordinator.as_ref(app).native_page(tab.id, app));
+        // Until a page is on screen the area keeps the themed background; leaving it transparent
+        // would show whatever the window surface last held there.
+        if let Some((_, page)) = &page
+            && !page.is_visible()
+        {
+            return SavePosition::new(
+                Container::new(Rect::new().finish())
+                    .with_background(theme.background())
+                    .finish(),
+                position_id,
+            )
+            .finish();
+        }
+        if let Some(tab) = &selected
+            && let Some((_, page)) = page
+        {
+            let tab_id = tab.id;
+            let surface = BrowserInputSurface::new(page.clone(), Rect::new().finish(), |error| {
+                log::warn!("Browser pointer input failed: {error:#}")
+            });
+            let surface = if self.input_allowed(tab.id, app) {
+                surface.with_button_input().on_press(move |ctx, _| {
+                    dispatch(ctx, BrowserAction::PagePressed);
+                    dispatch(ctx, BrowserAction::FocusSplitPage(tab_id));
+                })
+            } else {
+                surface
+            };
+            let content = self.responsive_stage(tab.id, page, surface.finish(), app);
+            return SavePosition::new(content, position_id).finish();
+        }
+        let (title, body) = match &selected {
+            None => (
+                "Este projeto ainda não tem páginas",
+                "Digite um endereço ou abra uma nova aba. O login global já vale aqui.".to_owned(),
+            ),
+            Some(tab) => {
+                let failure = self
+                    .coordinator
+                    .as_ref(app)
+                    .native_page_error(tab.id)
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        self.page_error
+                            .as_ref()
+                            .filter(|(failed, _)| *failed == tab.id)
+                            .map(|(_, error)| error.clone())
+                    });
+                match failure {
+                    Some(error) => (
+                        "Não foi possível abrir a página",
+                        format!("{error} Use Recarregar para tentar de novo."),
+                    ),
+                    None => (
+                        "Iniciando o navegador…",
+                        "A página abre sob demanda.".to_owned(),
+                    ),
+                }
+            }
+        };
+        let text = |label: String, size: f32, color: Fill| {
+            Text::new_inline(label, appearance.ui_font_family(), size)
+                .with_color(color.into())
+                .finish()
+        };
+        SavePosition::new(
+            Container::new(
+                Align::new(
+                    Flex::column()
+                        .with_main_axis_alignment(MainAxisAlignment::Center)
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_spacing(8.)
+                        .with_child(sized_icon(
+                            Icon::Globe,
+                            theme.sub_text_color(theme.background()),
+                            24.,
+                        ))
+                        .with_child(text(
+                            title.to_owned(),
+                            14.,
+                            theme.main_text_color(theme.background()),
+                        ))
+                        .with_child(text(body, 12., theme.sub_text_color(theme.background())))
+                        .finish(),
+                )
+                .finish(),
+            )
+            .with_background(theme.background())
+            .finish(),
+            position_id,
+        )
+        .finish()
+    }
+}
+
+pub(super) fn radius(pixels: f32) -> CornerRadius {
+    CornerRadius::with_all(Radius::Pixels(pixels))
+}
+
+pub(super) fn sized_icon(icon: Icon, color: Fill, size: f32) -> Box<dyn Element> {
+    ConstrainedBox::new(icon.to_warpui_icon(color).finish())
+        .with_width(size)
+        .with_height(size)
+        .finish()
+}
+
+pub(super) fn fg_overlay(theme: &WarpTheme, percent: u8) -> Fill {
+    theme.foreground().with_opacity(percent)
+}
+
+pub(super) fn dispatch(ctx: &mut EventContext, action: BrowserAction) {
+    ctx.dispatch_typed_action(action);
+}
+
+fn text_button(
+    theme: &WarpTheme,
+    appearance: &Appearance,
+    key: (&'static str, u64),
+    label: &str,
+    action: BrowserAction,
+) -> Box<dyn Element> {
+    let border = fg_overlay(theme, 20);
+    let hover = fg_overlay(theme, 10);
+    let color = theme.main_text_color(theme.surface_1());
+    let family = appearance.ui_font_family();
+    let label = label.to_owned();
+    Hoverable::new(mouse_state(key.0, key.1), move |mouse| {
+        let mut body = Container::new(
+            ConstrainedBox::new(
+                Flex::row()
+                    .with_main_axis_alignment(MainAxisAlignment::Center)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(
+                        Text::new_inline(label.clone(), family, 12.)
+                            .with_color(color.into())
+                            .soft_wrap(false)
+                            .finish(),
+                    )
+                    .finish(),
+            )
+            .with_height(22.)
+            .finish(),
+        )
+        .with_padding_left(8.)
+        .with_padding_right(8.)
+        .with_border(Border::all(1.).with_border_fill(border))
+        .with_corner_radius(radius(4.));
+        if mouse.is_mouse_over_element() {
+            body = body.with_background(hover);
+        }
+        body.finish()
+    })
+    .with_cursor(Cursor::PointingHand)
+    .on_click(move |ctx, _, _| dispatch(ctx, action.clone()))
+    .finish()
+}
+
+fn icon_button(
+    theme: &WarpTheme,
+    key: (&'static str, u64),
+    icon: Icon,
+    size: f32,
+    enabled: bool,
+    action: BrowserAction,
+) -> Box<dyn Element> {
+    let color = if enabled {
+        theme.foreground()
+    } else {
+        fg_overlay(theme, 40)
+    };
+    let hover_background = fg_overlay(theme, 10);
+    let mut button = Hoverable::new(mouse_state(key.0, key.1), move |mouse| {
+        let glyph = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::Center)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(sized_icon(icon, color, if size >= 28. { 16. } else { 14. }))
+            .finish();
+        let mut body = Container::new(
+            ConstrainedBox::new(glyph)
+                .with_width(size)
+                .with_height(size)
+                .finish(),
+        )
+        .with_corner_radius(radius(4.));
+        if enabled && mouse.is_mouse_over_element() {
+            body = body.with_background(hover_background);
+        }
+        body.finish()
+    });
+    if enabled {
+        button = button
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| dispatch(ctx, action.clone()));
+    }
+    button.finish()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn group_chip(
+    appearance: &Appearance,
+    theme: &WarpTheme,
+    index: u64,
+    icon: Icon,
+    label: &str,
+    count: usize,
+    active: bool,
+    owner: SessionOwner,
+) -> Box<dyn Element> {
+    let text_color = if active {
+        theme.main_text_color(theme.surface_1())
+    } else {
+        theme.sub_text_color(theme.surface_1())
+    };
+    let body = Flex::row()
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(6.)
+        .with_child(sized_icon(icon, text_color, 12.))
+        .with_child(
+            Text::new_inline(label.to_owned(), appearance.ui_font_family(), 11.)
+                .with_color(text_color.into())
+                .soft_wrap(false)
+                .finish(),
+        )
+        .with_child(
+            Text::new_inline(count.to_string(), appearance.ui_font_family(), 11.)
+                .with_color(theme.hint_text_color(theme.surface_1()).into())
+                .finish(),
+        )
+        .finish();
+    let mut chip = Container::new(
+        ConstrainedBox::new(body)
+            .with_height(CHIP_HEIGHT - 2.)
+            .finish(),
+    )
+    .with_padding_left(8.)
+    .with_padding_right(8.)
+    .with_corner_radius(radius(CHIP_HEIGHT / 2.))
+    .with_border(Border::all(1.).with_border_fill(if active {
+        fg_overlay(theme, 20)
+    } else {
+        theme.outline()
+    }));
+    if active {
+        chip = chip.with_background(fg_overlay(theme, 10));
+    }
+    let chip = chip.finish();
+    Hoverable::new(mouse_state("group", index), |_| chip)
+        .with_cursor(Cursor::PointingHand)
+        .on_click(move |ctx, _, _| dispatch(ctx, BrowserAction::SelectGroup(owner)))
+        .finish()
+}
+
+fn browser_tab(
+    appearance: &Appearance,
+    theme: &WarpTheme,
+    index: u64,
+    tab: &StoredTab,
+    active: bool,
+    dragging: bool,
+) -> Box<dyn Element> {
+    let tab_id = tab.id;
+    let title = tab_title(tab);
+    let state = mouse_state("tab", index);
+    let hovered = !dragging && state.lock().unwrap().is_mouse_over_element();
+    let color = if dragging {
+        theme.hint_text_color(theme.surface_1())
+    } else if active {
+        theme.main_text_color(theme.surface_1())
+    } else {
+        theme.sub_text_color(theme.surface_1())
+    };
+    let mut row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(6.)
+        .with_child(sized_icon(Icon::Globe, color, 12.))
+        .with_child(
+            Expanded::new(
+                1.,
+                Text::new_inline(title, appearance.ui_font_family(), 12.)
+                    .with_color(color.into())
+                    .soft_wrap(false)
+                    .with_clip(ClipConfig::ellipsis())
+                    .finish(),
+            )
+            .finish(),
+        );
+    // Like the project tabs: the close button only shows on the selected or hovered tab.
+    if (active || hovered) && !dragging {
+        row.add_child(icon_button(
+            theme,
+            ("close-tab", index),
+            Icon::X,
+            16.,
+            true,
+            BrowserAction::CloseTab(tab_id),
+        ));
+    }
+    let (background, border) = if dragging {
+        (None, fg_overlay(theme, 10))
+    } else if active {
+        (Some(fg_overlay(theme, 10)), fg_overlay(theme, 20))
+    } else if hovered {
+        (Some(fg_overlay(theme, 5)), fg_overlay(theme, 15))
+    } else {
+        (None, Fill::Solid(ColorU::transparent_black()))
+    };
+    let mut body = Container::new(
+        ConstrainedBox::new(row.finish())
+            .with_height(TAB_HEIGHT - 2.)
+            .finish(),
+    )
+    .with_padding_left(10.)
+    .with_padding_right(4.)
+    .with_corner_radius(radius(4.))
+    .with_border(Border::all(1.).with_border_fill(border));
+    if let Some(background) = background {
+        body = body.with_background(background);
+    }
+    let body = ConstrainedBox::new(body.finish())
+        .with_min_width(TAB_MIN_WIDTH)
+        .with_max_width(if active { ACTIVE_TAB_WIDTH } else { TAB_WIDTH })
+        .finish();
+    Hoverable::new(state, |_| body)
+        .with_cursor(Cursor::PointingHand)
+        .with_defer_events_to_children()
+        .on_click(move |ctx, _, _| dispatch(ctx, BrowserAction::SelectTab(tab_id)))
+        .finish()
+}
+
+/// The copy of a tab that follows the cursor while it is dragged; opaque so it stays readable over
+/// the page.
+fn browser_tab_ghost(
+    appearance: &Appearance,
+    theme: &WarpTheme,
+    tab: &StoredTab,
+) -> Box<dyn Element> {
+    let background = theme.surface_2();
+    let color = theme.main_text_color(background);
+    ConstrainedBox::new(
+        Container::new(
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(6.)
+                .with_child(sized_icon(Icon::Globe, color, 12.))
+                .with_child(
+                    Expanded::new(
+                        1.,
+                        Text::new_inline(tab_title(tab), appearance.ui_font_family(), 12.)
+                            .with_color(color.into())
+                            .soft_wrap(false)
+                            .with_clip(ClipConfig::ellipsis())
+                            .finish(),
+                    )
+                    .finish(),
+                )
+                .finish(),
+        )
+        .with_background(background)
+        .with_border(Border::all(1.).with_border_fill(theme.accent()))
+        .with_corner_radius(radius(4.))
+        .with_padding_left(10.)
+        .with_padding_right(10.)
+        .finish(),
+    )
+    .with_width(TAB_WIDTH)
+    .with_height(TAB_HEIGHT - 2.)
+    .finish()
+}
+
+/// Error and blank pages title themselves after the host, which makes every tab of one dev server
+/// look the same; the address tells them apart.
+fn tab_title(tab: &StoredTab) -> String {
+    let url = &tab.url;
+    let Some(host) = url.host_str() else {
+        return if tab.title.is_empty() {
+            "Nova aba".to_owned()
+        } else {
+            tab.title.clone()
+        };
+    };
+    if !tab.title.is_empty() && tab.title != host {
+        return tab.title.clone();
+    }
+    let port = url
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    let path = url.path().trim_end_matches('/');
+    format!("{host}{port}{path}")
+}
+
+fn group_label(owner: SessionOwner) -> String {
+    match owner.terminal_session_id {
+        None => "Manual".to_owned(),
+        Some(id) => format!("Terminal · {}", &id.to_string()[..8]),
+    }
+}
+
+/// Naked small button with a text label (`.btn.sm.naked`, 11px semibold in the group strip).
+fn naked_text_button(
+    appearance: &Appearance,
+    theme: &WarpTheme,
+    key: (&'static str, u64),
+    label: &str,
+    on: bool,
+    action: BrowserAction,
+) -> Box<dyn Element> {
+    let hover = fg_overlay(theme, 10);
+    let color = theme.main_text_color(theme.surface_1());
+    let family = appearance.ui_font_family();
+    let label = label.to_owned();
+    Hoverable::new(mouse_state(key.0, key.1), move |mouse| {
+        let mut body = Container::new(
+            ConstrainedBox::new(
+                Flex::row()
+                    .with_main_axis_alignment(MainAxisAlignment::Center)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(
+                        Text::new_inline(label.clone(), family, 11.)
+                            .with_style(Properties::default().weight(Weight::Semibold))
+                            .with_color(color.into())
+                            .soft_wrap(false)
+                            .finish(),
+                    )
+                    .finish(),
+            )
+            .with_height(24.)
+            .finish(),
+        )
+        .with_padding_left(8.)
+        .with_padding_right(8.)
+        .with_corner_radius(radius(4.));
+        if on || mouse.is_mouse_over_element() {
+            body = body.with_background(hover);
+        }
+        body.finish()
+    })
+    .with_cursor(Cursor::PointingHand)
+    .on_click(move |ctx, _, _| dispatch(ctx, action.clone()))
+    .finish()
+}
+
+impl Entity for BrowserView {
+    type Event = PaneEvent;
+}
+
+impl View for BrowserView {
+    fn ui_name() -> &'static str {
+        "BrowserView"
+    }
+
+    fn render(&self, app: &AppContext) -> Box<dyn Element> {
+        RENDERING_VIEW.with(|view| view.set(Some(self.view_id)));
+        Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_child(self.header(app))
+            .with_child(Expanded::new(1., self.page_area(app)).finish())
+            .finish()
+    }
+}
+
+impl TypedActionView for BrowserView {
+    type Action = BrowserAction;
+
+    fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
+        self.handle_browser_action(action, ctx);
+    }
+}
+
+impl BackingView for BrowserView {
+    type PaneHeaderOverflowMenuAction = BrowserAction;
+    type CustomAction = BrowserAction;
+    type AssociatedData = ();
+
+    fn handle_pane_header_overflow_menu_action(
+        &mut self,
+        action: &BrowserAction,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.handle_browser_action(action, ctx);
+    }
+
+    fn handle_custom_action(&mut self, action: &BrowserAction, ctx: &mut ViewContext<Self>) {
+        self.handle_browser_action(action, ctx);
+    }
+
+    fn close(&mut self, ctx: &mut ViewContext<Self>) {
+        ctx.emit(PaneEvent::Close);
+    }
+
+    fn focus_contents(&mut self, ctx: &mut ViewContext<Self>) {
+        self.focus(ctx);
+    }
+
+    fn set_focus_handle(&mut self, _: PaneFocusHandle, _: &mut ViewContext<Self>) {}
+
+    fn should_render_header(&self, _: &AppContext) -> bool {
+        false
+    }
+
+    fn render_header_content(&self, _: &HeaderRenderContext<'_>, _: &AppContext) -> HeaderContent {
+        HeaderContent::simple("Navegador")
+    }
+}
+
+/// Orders visibility changes so pages are shown before others are hidden. Hiding first would leave
+/// the content area without a page for at least one composed frame, which reads as a flash.
+fn shown_first<T>(mut pages: Vec<(T, bool)>) -> Vec<(T, bool)> {
+    pages.sort_by_key(|(_, visible)| !visible);
+    pages
+}
+
+#[path = "view_modes.rs"]
+mod modes;
+pub(crate) use modes::init;
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;

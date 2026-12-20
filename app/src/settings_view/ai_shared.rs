@@ -192,7 +192,7 @@ pub fn render_ai_feature_switch(
     let appearance = Appearance::as_ref(app);
     let ui_builder = appearance.ui_builder();
     ui_builder
-        .switch(state_handle)
+        .kikito_switch(state_handle)
         .check(is_setting_enabled)
         .with_disabled(!is_setting_toggleable)
         .with_disabled_styles(UiComponentStyles {

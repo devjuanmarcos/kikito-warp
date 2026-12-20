@@ -199,6 +199,10 @@ impl LocalCommandExecutor {
         }
     }
 
+    pub fn local_shell_path(&self) -> Option<&Path> {
+        self.local_shell_path.as_deref()
+    }
+
     pub async fn execute_local_command(
         &self,
         command: &str,
@@ -252,6 +256,25 @@ impl LocalCommandExecutor {
         .await
     }
 
+    /// Runs `program` with `args` as a local process, without any shell.
+    pub async fn execute_local_program(
+        &self,
+        program: &str,
+        args: &[String],
+        current_directory_path: Option<&str>,
+        environment_variables: Option<HashMap<String, String>>,
+    ) -> Result<CommandOutput> {
+        let mut command_process = Command::new_with_process_group(program);
+        command_process.args(args);
+        self.run_local_process(
+            command_process,
+            program,
+            current_directory_path,
+            environment_variables,
+        )
+        .await
+    }
+
     #[cfg(unix)]
     fn command_builder(
         &self,
@@ -292,9 +315,23 @@ impl LocalCommandExecutor {
         execute_command_options: ExecuteCommandOptions,
     ) -> Result<CommandOutput> {
         let command_builder = self.command_builder(execute_command_options);
+        let command_process = command_builder.build(command, shell_config_flag);
+        self.run_local_process(
+            command_process,
+            command,
+            current_directory_path,
+            environment_variables,
+        )
+        .await
+    }
 
-        let mut command_process = command_builder.build(command, shell_config_flag);
-
+    async fn run_local_process(
+        &self,
+        mut command_process: Command,
+        command: &str,
+        current_directory_path: Option<&str>,
+        environment_variables: Option<HashMap<String, String>>,
+    ) -> Result<CommandOutput> {
         // This sets then environment variables, including the PATH var.
         // We need to run the command with the PATH var set because if the
         // user opened Warp through a parent process that didn't have the PATH var set

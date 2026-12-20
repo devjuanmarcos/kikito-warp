@@ -783,6 +783,11 @@ impl<'a> EditableBindingLens<'a> {
         self.enabled.is_none_or(|predicate| predicate())
     }
 
+    /// The predicate a view's keymap context must satisfy for this binding to apply.
+    pub fn context(&self) -> &'a ContextPredicate {
+        self.context
+    }
+
     /// Determine if this action applies to the given context
     pub fn in_context(&self, context: &Context) -> bool {
         self.context.eval(context)

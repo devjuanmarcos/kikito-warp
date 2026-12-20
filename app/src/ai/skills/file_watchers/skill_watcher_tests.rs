@@ -18,7 +18,9 @@ use warp_util::standardized_path::StandardizedPath;
 use warpui::App;
 
 use super::super::subscribers::SkillRepositoryMessage;
-use super::{SkillWatcher, parse_project_skill_contents};
+use super::{
+    SkillWatcher, home_provider_roots, parse_project_skill_contents, provider_skills_dir_changes,
+};
 use crate::ai::skills::skill_manager::SkillWatcherEvent;
 
 /// Helper function for creating a single skill file
@@ -834,4 +836,47 @@ fn test_refresh_project_skills_for_repo_removes_missing_project_skill_paths() {
             }
         );
     });
+}
+
+#[test]
+fn provider_skills_dir_changes_only_reports_skills_dirs() {
+    let claude = PathBuf::from("/home/user/.claude");
+    let codex = PathBuf::from("/home/user/.codex");
+    let event = watcher::BulkFilesystemWatcherEvent {
+        added: HashSet::from([claude.join("skills"), claude.join("history.jsonl")]),
+        modified: HashSet::from([claude.join("settings.json")]),
+        deleted: HashSet::from([codex.join("skills"), codex.join("sessions")]),
+        moved: HashMap::from([(
+            PathBuf::from("/home/user/.agents/skills"),
+            PathBuf::from("/home/user/.agents/skills-old"),
+        )]),
+    };
+
+    let (mut added, deleted) = provider_skills_dir_changes(&event);
+    added.sort();
+
+    assert_eq!(
+        added,
+        vec![
+            PathBuf::from("/home/user/.agents/skills"),
+            claude.join("skills"),
+        ]
+    );
+    assert_eq!(deleted, vec![codex.join("skills")]);
+}
+
+#[test]
+fn home_provider_roots_are_direct_parents_of_skills_dirs() {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let roots = home_provider_roots(&home);
+
+    assert!(roots.contains(&home.join(".claude")));
+    assert!(roots.contains(&home.join(".codex")));
+    assert!(
+        roots
+            .iter()
+            .all(|root| root.parent() == Some(home.as_path()))
+    );
 }

@@ -174,3 +174,38 @@ fn powershell_read_command_embeds_escaped_path_without_args() {
         OsString::from(r"[System.IO.File]::ReadAllText('C:\o''brien\history.txt')")
     );
 }
+
+#[test]
+fn functions_and_builtins_output_is_split_and_filtered_against_bootstrap_names() {
+    use std::collections::HashSet;
+
+    use smol_str::SmolStr;
+    use warp_completer::completer::{CommandExitStatus, CommandOutput};
+
+    let output = CommandOutput {
+        stdout: b"f:prompt\nf:Get-Thing\nc:Get-ChildItem\nc:Get-NetAdapter".to_vec(),
+        stderr: Vec::new(),
+        status: CommandExitStatus::Success,
+        exit_code: None,
+    };
+    let names = super::parse_functions_and_builtins_output(Ok(output)).unwrap();
+
+    let bootstrap_functions = HashSet::from([SmolStr::new("prompt")]);
+    let bootstrap_builtins = HashSet::from([SmolStr::new("Get-ChildItem")]);
+    assert_eq!(
+        super::names_not_in(&names.function_names, &bootstrap_functions),
+        HashSet::from([SmolStr::new("Get-Thing")])
+    );
+    assert_eq!(
+        super::names_not_in(&names.builtin_names, &bootstrap_builtins),
+        HashSet::from([SmolStr::new("Get-NetAdapter")])
+    );
+
+    let failed = CommandOutput {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        status: CommandExitStatus::Failure,
+        exit_code: None,
+    };
+    assert!(super::parse_functions_and_builtins_output(Ok(failed)).is_none());
+}

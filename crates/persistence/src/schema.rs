@@ -574,6 +574,13 @@ diesel::joinable!(tab_groups -> windows (window_id));
 diesel::joinable!(tabs -> tab_groups (tab_group_id));
 diesel::joinable!(tabs -> windows (window_id));
 diesel::joinable!(team_members -> teams (team_id));
+diesel::table! {
+    project_browser_state (id) {
+        id -> Integer,
+        snapshot -> Text,
+    }
+}
+
 diesel::joinable!(team_settings -> teams (team_id));
 diesel::joinable!(workspace_language_server -> workspace_metadata (workspace_id));
 

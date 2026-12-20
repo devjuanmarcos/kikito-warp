@@ -1,18 +1,22 @@
 use warp_errors::report_if_error;
-use warpui::elements::{CrossAxisAlignment, Fill, Flex, ParentElement, Shrinkable};
+use warpui::elements::{CrossAxisAlignment, Flex, MainAxisSize, ParentElement};
 use warpui::presenter::ChildView;
-use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
+use warpui::ui_components::components::UiComponent;
 use warpui::{Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle};
 
 use crate::appearance::Appearance;
 use crate::editor::{EditorView, Event, SingleLineEditorOptions, TextOptions};
 use crate::send_telemetry_from_ctx;
 use crate::server::telemetry::TelemetryEvent;
+use crate::settings_view::features_page::{SETTINGS_SELECT_WIDTH, settings_input_style};
+use crate::settings_view::kt_style::apply_kikito_select_style;
 use crate::terminal::available_shells::{AvailableShell, AvailableShells};
 use crate::terminal::local_tty::shell::is_valid_path_or_command_for_supported_shell;
 use crate::terminal::session_settings::{SessionSettings, SessionSettingsChangedEvent};
-use crate::view_components::dropdown::TOP_MENU_BAR_HEIGHT;
 use crate::view_components::{Dropdown, DropdownItem};
+
+/// Width of the custom shell path editor shown next to the shell select.
+const CUSTOM_PATH_EDITOR_WIDTH: f32 = 200.;
 
 /// A view for configuring the initial shell for new sessions. This can be the
 /// user's login shell, the default installed version of zsh, bash, or fish,
@@ -81,7 +85,7 @@ impl StartupShellView {
 
         let shell_dropdown = ctx.add_typed_action_view(|ctx| {
             let mut dropdown = Dropdown::new(ctx);
-            dropdown.set_top_bar_max_width(200.);
+            apply_kikito_select_style(&mut dropdown, SETTINGS_SELECT_WIDTH, ctx);
             dropdown
         });
 
@@ -205,40 +209,27 @@ impl View for StartupShellView {
     /// Renders controls to change the default shell for new sessions.
     fn render(&self, app: &warpui::AppContext) -> Box<dyn warpui::Element> {
         let appearance = Appearance::as_ref(app);
-        let ui_builder = appearance.ui_builder();
-        let theme = appearance.theme();
 
-        let mut row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
-        row.add_child(ChildView::new(&self.shell_dropdown).finish());
+        let mut row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(8.);
 
         if self.should_display_editor {
-            let border_color: Option<Fill> = if self.is_custom_path_valid {
-                None
-            } else {
-                Some(crate::themes::theme::Fill::error().into())
-            };
-
             row.add_child(
-                Shrinkable::new(
-                    1.,
-                    ui_builder
-                        .text_input(self.custom_path_editor.clone())
-                        .with_style(UiComponentStyles {
-                            border_color,
-                            // Make sure the editor is the same height as the dropdown it's next to.
-                            height: Some(TOP_MENU_BAR_HEIGHT),
-                            padding: Some(Coords::uniform(7.)),
-                            margin: Some(Coords::default().left(8.).right(8.)),
-                            font_size: Some(appearance.ui_font_size()),
-                            background: Some(theme.surface_2().into()),
-                            ..Default::default()
-                        })
-                        .build()
-                        .finish(),
-                )
-                .finish(),
-            )
+                appearance
+                    .ui_builder()
+                    .text_input(self.custom_path_editor.clone())
+                    .with_style(settings_input_style(
+                        CUSTOM_PATH_EDITOR_WIDTH,
+                        self.is_custom_path_valid,
+                        appearance,
+                    ))
+                    .build()
+                    .finish(),
+            );
         }
+        row.add_child(ChildView::new(&self.shell_dropdown).finish());
 
         row.finish()
     }

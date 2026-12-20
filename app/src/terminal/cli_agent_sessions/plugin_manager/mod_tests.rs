@@ -1,6 +1,8 @@
 use std::cmp::Ordering;
 
-use super::{compare_versions, plugin_manager_for};
+use warp_core::channel::Channel;
+
+use super::{compare_versions, offers_plugin_install, plugin_manager_for};
 use crate::terminal::CLIAgent;
 
 #[test]
@@ -79,4 +81,22 @@ fn compare_versions_partial_version_string() {
 #[test]
 fn compare_versions_empty_string() {
     assert_eq!(compare_versions("", "2.0.0"), Ordering::Less);
+}
+
+#[test]
+fn oss_build_never_offers_the_warp_plugin() {
+    assert!(!offers_plugin_install(Channel::Oss));
+}
+
+#[test]
+fn first_party_builds_offer_the_warp_plugin() {
+    for channel in [
+        Channel::Stable,
+        Channel::Preview,
+        Channel::Dev,
+        Channel::Local,
+        Channel::Integration,
+    ] {
+        assert!(offers_plugin_install(channel), "{channel:?}");
+    }
 }

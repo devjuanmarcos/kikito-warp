@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -10,10 +9,9 @@ use warp_core::ui::theme::color::internal_colors;
 use warp_errors::{report_error, report_if_error};
 use warp_util::path::user_friendly_path;
 use warpui::elements::{
-    Align, Border, ChildView, Clipped, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
-    DEFAULT_UI_LINE_HEIGHT_RATIO, Dismiss, Element, Empty, Fill, Flex, FormattedTextElement,
-    Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Radius,
-    Shrinkable, Text, Wrap,
+    Border, ChildView, Clipped, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
+    DEFAULT_UI_LINE_HEIGHT_RATIO, Dismiss, Element, Empty, Flex, Hoverable, MainAxisSize,
+    MouseStateHandle, ParentElement, Radius, Text, Wrap,
 };
 use warpui::fonts::{FamilyId, FontInfo, Weight};
 use warpui::keymap::{ContextPredicate, FixedBinding};
@@ -21,7 +19,6 @@ use warpui::platform::{
     Cursor, FilePickerConfiguration, GraphicsBackend, SystemTheme, WindowBackdrop,
 };
 use warpui::rendering::ThinStrokes;
-use warpui::ui_components::button::ButtonVariant;
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::ui_components::radio_buttons::{
     RadioButtonItem, RadioButtonLayout, RadioButtonStateHandle,
@@ -35,11 +32,15 @@ use warpui::{
 };
 
 use super::directory_color_add_picker::{DirectoryColorAddPicker, DirectoryColorAddPickerEvent};
+use super::features_page::{
+    SETTINGS_SELECT_WIDTH, inline_reset_button, render_group, render_group_label, render_group_row,
+    settings_input_style,
+};
+use super::kt_style::{SELECT_HEIGHT, apply_kikito_select_style, t_main};
 use super::settings_page::{
-    AdditionalInfo, CONTENT_FONT_SIZE, Category, HEADER_PADDING, LocalOnlyIconState, MatchData,
-    PageType, SettingsPageEvent, SettingsPageMeta, SettingsPageViewHandle, SettingsWidget,
-    ToggleState, build_reset_button, render_body_item, render_body_item_label,
-    render_dropdown_item,
+    AdditionalInfo, Category, LocalOnlyIconState, MatchData, PageType, SettingsPageEvent,
+    SettingsPageMeta, SettingsPageViewHandle, SettingsWidget, ToggleState, build_toggle_element,
+    render_body_item, render_body_item_label, render_dropdown_item, render_dropdown_item_label,
 };
 use super::{SettingsAction, SettingsSection, ToggleSettingActionPair, flags};
 use crate::appearance::{Appearance, AppearanceEvent};
@@ -55,6 +56,7 @@ use crate::editor::{
 use crate::features::FeatureFlag;
 use crate::gpu_state::{GPUState, GPUStateEvent};
 use crate::prompt::editor_modal::OpenSource as PromptEditorOpenSource;
+use crate::send_telemetry_from_ctx;
 use crate::server::telemetry::{InputUXChangeOrigin, TelemetryEvent};
 use crate::settings::app_icon::{AppIcon, AppIconSettings, ShowDockIconState};
 use crate::settings::{
@@ -97,7 +99,6 @@ use crate::workspace::tab_settings::{
     TabSettings, TabSettingsChangedEvent, UseLatestUserPromptAsConversationTitleInTabNames,
     UseVerticalTabs, WorkspaceDecorationVisibility, canonical_directory_key,
 };
-use crate::{send_telemetry_from_ctx, themes};
 
 const FONT_SIZE_INPUT_BOX_WIDTH: f32 = 80.;
 const NOTEBOOK_FONT_SIZE_INPUT_BOX_WIDTH: f32 = 50.;
@@ -105,6 +106,11 @@ const FONT_FAMILY_DROPDOWN_WIDTH: f32 = 225.;
 const FONT_WEIGHT_DROPDOWN_WIDTH: f32 = 100.;
 const LINE_HEIGHT_INPUT_BOX_WIDTH: f32 = 80.;
 const OPACITY_SLIDER_WIDTH: f32 = 150.;
+const THEME_PICKER_MARGIN_BOTTOM: f32 = 12.;
+const WINDOW_SIZE_EDITOR_WIDTH: f32 = 64.;
+const SMALL_NUMBER_EDITOR_WIDTH: f32 = 56.;
+/// Vertical padding of a widget whose label sits above full-width content, matching `.srow`.
+const STACKED_ROW_PADDING_Y: f32 = 10.;
 const MIN_FONT_SIZE: usize = 1;
 const MAX_FONT_SIZE: usize = 120;
 const MIN_LINE_SPACING: f32 = 0.1;
@@ -1099,6 +1105,7 @@ impl AppearanceSettingsPageView {
         }
         let font_family_dropdown = ctx.add_typed_action_view(|ctx| {
             let mut dropdown = FilterableDropdown::new(ctx);
+            dropdown.set_top_bar_height(SELECT_HEIGHT, ctx);
             dropdown.set_top_bar_max_width(FONT_FAMILY_DROPDOWN_WIDTH);
             dropdown.set_menu_width(FONT_FAMILY_DROPDOWN_WIDTH, ctx);
 
@@ -1110,6 +1117,7 @@ impl AppearanceSettingsPageView {
 
         let ai_font_family_dropdown = ctx.add_typed_action_view(|ctx| {
             let mut dropdown = FilterableDropdown::new(ctx);
+            dropdown.set_top_bar_height(SELECT_HEIGHT, ctx);
             dropdown.set_top_bar_max_width(FONT_FAMILY_DROPDOWN_WIDTH);
             dropdown.set_menu_width(FONT_FAMILY_DROPDOWN_WIDTH, ctx);
 
@@ -1121,8 +1129,7 @@ impl AppearanceSettingsPageView {
 
         let font_weight_dropdown = ctx.add_typed_action_view(|ctx| {
             let mut dropdown = Dropdown::new(ctx);
-            dropdown.set_top_bar_max_width(FONT_WEIGHT_DROPDOWN_WIDTH);
-            dropdown.set_menu_width(FONT_WEIGHT_DROPDOWN_WIDTH, ctx);
+            apply_kikito_select_style(&mut dropdown, FONT_WEIGHT_DROPDOWN_WIDTH, ctx);
 
             let selectable_weights = [Weight::Normal, Weight::Bold];
             let items = selectable_weights
@@ -1141,6 +1148,7 @@ impl AppearanceSettingsPageView {
 
         let thin_strokes_dropdown = ctx.add_typed_action_view(|ctx| {
             let mut dropdown = Dropdown::new(ctx);
+            apply_kikito_select_style(&mut dropdown, SETTINGS_SELECT_WIDTH, ctx);
 
             let values = vec![
                 ThinStrokes::Never,
@@ -1179,8 +1187,7 @@ impl AppearanceSettingsPageView {
 
         let input_mode_dropdown = ctx.add_typed_action_view(|ctx| {
             let mut dropdown = Dropdown::new(ctx);
-            dropdown.set_top_bar_max_width(INPUT_MODE_DROPDOWN_WIDTH);
-            dropdown.set_menu_width(INPUT_MODE_DROPDOWN_WIDTH, ctx);
+            apply_kikito_select_style(&mut dropdown, INPUT_MODE_DROPDOWN_WIDTH, ctx);
 
             let values = vec![
                 InputMode::PinnedToBottom,
@@ -1218,8 +1225,7 @@ impl AppearanceSettingsPageView {
 
         let app_icon_dropdown = ctx.add_typed_action_view(|ctx| {
             let mut dropdown = Dropdown::new(ctx);
-            dropdown.set_top_bar_max_width(INPUT_MODE_DROPDOWN_WIDTH);
-            dropdown.set_menu_width(INPUT_MODE_DROPDOWN_WIDTH, ctx);
+            apply_kikito_select_style(&mut dropdown, INPUT_MODE_DROPDOWN_WIDTH, ctx);
 
             let values: Vec<AppIcon> = all::<AppIcon>().collect();
             let current_value = *AppIconSettings::as_ref(ctx).app_icon;
@@ -1250,6 +1256,7 @@ impl AppearanceSettingsPageView {
 
         let enforce_min_contrast_dropdown = ctx.add_typed_action_view(|ctx| {
             let mut dropdown = Dropdown::new(ctx);
+            apply_kikito_select_style(&mut dropdown, SETTINGS_SELECT_WIDTH, ctx);
 
             let values = vec![
                 EnforceMinimumContrast::Always,
@@ -2581,6 +2588,7 @@ impl AppearanceSettingsPageView {
     ) -> ViewHandle<Dropdown<AppearancePageAction>> {
         ctx.add_typed_action_view(|ctx| {
             let mut dropdown = Dropdown::new(ctx);
+            apply_kikito_select_style(&mut dropdown, SETTINGS_SELECT_WIDTH, ctx);
             dropdown.set_items(
                 WindowBackdrop::ALL
                     .into_iter()
@@ -2616,6 +2624,7 @@ impl AppearanceSettingsPageView {
     ) -> ViewHandle<Dropdown<AppearancePageAction>> {
         ctx.add_typed_action_view(|ctx| {
             let mut dropdown = Dropdown::new(ctx);
+            apply_kikito_select_style(&mut dropdown, SETTINGS_SELECT_WIDTH, ctx);
 
             let values = [
                 WorkspaceDecorationVisibility::AlwaysShow,
@@ -2643,6 +2652,7 @@ impl AppearanceSettingsPageView {
     ) -> ViewHandle<Dropdown<AppearancePageAction>> {
         ctx.add_typed_action_view(|ctx| {
             let mut dropdown = Dropdown::new(ctx);
+            apply_kikito_select_style(&mut dropdown, SETTINGS_SELECT_WIDTH, ctx);
 
             let values = [
                 TabCloseButtonPosition::Right,
@@ -2669,6 +2679,7 @@ impl AppearanceSettingsPageView {
     ) -> ViewHandle<Dropdown<AppearancePageAction>> {
         ctx.add_typed_action_view(|ctx| {
             let mut dropdown = Dropdown::new(ctx);
+            apply_kikito_select_style(&mut dropdown, SETTINGS_SELECT_WIDTH, ctx);
 
             dropdown.set_items(
                 crate::window_settings::ZoomLevel::VALUES
@@ -2783,36 +2794,6 @@ impl AppearanceSettingsPageView {
     }
 }
 
-fn render_group(
-    children: impl IntoIterator<Item = Box<dyn Element>>,
-    appearance: &Appearance,
-) -> Box<dyn Element> {
-    let bar = Container::new(
-        ConstrainedBox::new(Empty::new().finish())
-            .with_width(4.)
-            .finish(),
-    )
-    .with_background(appearance.theme().outline())
-    .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
-    .with_margin_right(8.)
-    .with_margin_left(8.)
-    .finish();
-
-    Container::new(
-        Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(bar)
-            .with_child(
-                Shrinkable::new(1., Flex::column().with_children(children).finish()).finish(),
-            )
-            .finish(),
-    )
-    .with_margin_top(-4.)
-    .with_margin_bottom(HEADER_PADDING)
-    .finish()
-}
-
 #[derive(Default)]
 struct CreateCustomThemeWidget {
     mouse_state: MouseStateHandle,
@@ -2833,22 +2814,29 @@ impl SettingsWidget for CreateCustomThemeWidget {
     ) -> Box<dyn Element> {
         let documentation_url = (ChannelState::channel() != Channel::Oss)
             .then(|| "https://docs.warp.dev/terminal/appearance/custom-themes".to_string());
-        Align::new(
-            appearance
-                .ui_builder()
-                .link(
-                    "Crie seu próprio tema".to_string(),
-                    documentation_url,
-                    None,
-                    self.mouse_state.clone(),
-                )
-                .soft_wrap(false)
-                .build()
-                .with_margin_bottom(10.)
-                .finish(),
+        let link = appearance
+            .ui_builder()
+            .link(
+                "Crie seu próprio tema".to_string(),
+                documentation_url,
+                None,
+                self.mouse_state.clone(),
+            )
+            .soft_wrap(false)
+            .build()
+            .finish();
+        build_toggle_element(
+            render_dropdown_item_label(
+                "Tema personalizado".to_string(),
+                None,
+                LocalOnlyIconState::Hidden,
+                None,
+                appearance,
+            ),
+            link,
+            appearance,
+            None,
         )
-        .left()
-        .finish()
     }
 }
 
@@ -3005,7 +2993,7 @@ impl SettingsWidget for ThemeSelectWidget {
                 appearance,
                 appearance
                     .ui_builder()
-                    .switch(self.sync_os_switch_state.clone())
+                    .kikito_switch(self.sync_os_switch_state.clone())
                     .check(matches!(
                         respect_system_theme(ThemeSettings::as_ref(app)),
                         RespectSystemTheme::On { .. }
@@ -3015,21 +3003,11 @@ impl SettingsWidget for ThemeSelectWidget {
                         ctx.dispatch_typed_action(AppearancePageAction::ToggleRespectSystemTheme);
                     })
                     .finish(),
-                None,
+                Some("Alterna entre os temas claro e escuro junto com o sistema.".to_string()),
             ))
             .with_child(
-                appearance
-                    .ui_builder()
-                    .span("Alterna entre os temas claro e escuro junto com o sistema.".to_string())
-                    .with_style(
-                        UiComponentStyles::default().set_margin(Coords::default().bottom(10.)),
-                    )
-                    .build()
-                    .finish(),
-            )
-            .with_child(
                 Container::new(theme_picker)
-                    .with_margin_bottom(25.)
+                    .with_margin_bottom(THEME_PICKER_MARGIN_BOTTOM)
                     .finish(),
             )
             .finish()
@@ -3093,7 +3071,7 @@ impl SettingsWidget for CustomAppIconWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.show_dock_icon_switch_state.clone())
+                .kikito_switch(self.show_dock_icon_switch_state.clone())
                 .check(*AppIconSettings::as_ref(app).show_dock_icon)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -3172,10 +3150,6 @@ impl SettingsWidget for CustomWindowSizeWidget {
         app: &AppContext,
     ) -> Box<dyn Element> {
         let window_settings = WindowSettings::as_ref(app);
-        let column_border_color: Option<Fill> =
-            (!view.valid_new_window_columns).then(|| themes::theme::Fill::error().into());
-        let row_border_color: Option<Fill> =
-            (!view.valid_new_window_rows).then(|| themes::theme::Fill::error().into());
         let mut column = Flex::column().with_child(render_body_item::<AppearancePageAction>(
             "Abrir novas janelas com tamanho personalizado".into(),
             None,
@@ -3189,7 +3163,7 @@ impl SettingsWidget for CustomWindowSizeWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*window_settings.open_windows_at_custom_size.value())
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -3199,78 +3173,45 @@ impl SettingsWidget for CustomWindowSizeWidget {
             None,
         ));
         if *window_settings.open_windows_at_custom_size.value() {
-            column.add_child(
-                Container::new(render_body_item::<AppearancePageAction>(
-                    "Colunas".into(),
-                    None,
-                    // We show the local-only icon for this with the toggle, not the individual inputs.
-                    LocalOnlyIconState::Hidden,
-                    ToggleState::Enabled,
-                    appearance,
+            let size_row = |label: &str,
+                            editor: &ViewHandle<EditorView>,
+                            valid: bool,
+                            action: AppearancePageAction| {
+                render_group_row(
+                    render_group_label(label, true, appearance),
                     Dismiss::new(
                         appearance
                             .ui_builder()
-                            .text_input(view.new_window_columns_editor.clone())
-                            .with_style(UiComponentStyles {
-                                width: Some(60.),
-                                padding: Some(Coords {
-                                    top: 4.,
-                                    bottom: 4.,
-                                    left: 6.,
-                                    right: 6.,
-                                }),
-                                background: Some(appearance.theme().surface_2().into()),
-                                border_color: column_border_color,
-                                ..Default::default()
-                            })
+                            .text_input(editor.clone())
+                            .with_style(settings_input_style(
+                                WINDOW_SIZE_EDITOR_WIDTH,
+                                valid,
+                                appearance,
+                            ))
                             .build()
                             .finish(),
                     )
-                    .on_dismiss(|ctx, _app| {
-                        ctx.dispatch_typed_action(AppearancePageAction::SetNewWindowsCustomColumns)
-                    })
+                    .on_dismiss(move |ctx, _app| ctx.dispatch_typed_action(action.clone()))
                     .finish(),
-                    None,
-                ))
-                .with_margin_left(10.)
-                .finish(),
-            );
-            column.add_child(
-                Container::new(render_body_item::<AppearancePageAction>(
-                    "Linhas".into(),
-                    None,
-                    // We show the local-only icon for this with the toggle, not the individual inputs.
-                    LocalOnlyIconState::Hidden,
-                    ToggleState::Enabled,
-                    appearance,
-                    Dismiss::new(
-                        appearance
-                            .ui_builder()
-                            .text_input(view.new_window_rows_editor.clone())
-                            .with_style(UiComponentStyles {
-                                width: Some(60.),
-                                padding: Some(Coords {
-                                    top: 4.,
-                                    bottom: 4.,
-                                    left: 6.,
-                                    right: 6.,
-                                }),
-                                background: Some(appearance.theme().surface_2().into()),
-                                border_color: row_border_color,
-                                ..Default::default()
-                            })
-                            .build()
-                            .finish(),
-                    )
-                    .on_dismiss(|ctx, _app| {
-                        ctx.dispatch_typed_action(AppearancePageAction::SetNewWindowsCustomRows)
-                    })
-                    .finish(),
-                    None,
-                ))
-                .with_margin_left(10.)
-                .finish(),
-            );
+                )
+            };
+            column.add_child(render_group(
+                [
+                    size_row(
+                        "Colunas",
+                        &view.new_window_columns_editor,
+                        view.valid_new_window_columns,
+                        AppearancePageAction::SetNewWindowsCustomColumns,
+                    ),
+                    size_row(
+                        "Linhas",
+                        &view.new_window_rows_editor,
+                        view.valid_new_window_rows,
+                        AppearancePageAction::SetNewWindowsCustomRows,
+                    ),
+                ],
+                appearance,
+            ));
         }
         column.finish()
     }
@@ -3299,36 +3240,52 @@ impl SettingsWidget for WindowOpacityWidget {
             .background_opacity
             .is_configurable(view.window_id, app)
         {
-            return Flex::column()
-                .with_child(
-                    Container::new(render_body_item_label::<AppearancePageAction>(
-                        "Opacidade da janela:".to_owned(),
-                        None,
-                        None,
-                        LocalOnlyIconState::Hidden,
-                        ToggleState::Disabled,
-                        appearance,
-                    ))
-                    .finish(),
-                )
-                .with_child(
-                    Container::new(
-                        FormattedTextElement::from_str(
-                            "A transparência não é compatível com os drivers gráficos atuais.",
-                            appearance.ui_font_family(),
-                            appearance.ui_font_size(),
-                        )
-                        .with_color(appearance.theme().disabled_ui_text_color().into_solid())
-                        .finish(),
-                    )
-                    .with_margin_bottom(8.0)
-                    .finish(),
-                )
-                .finish();
+            return build_toggle_element(
+                render_body_item_label::<AppearancePageAction>(
+                    "Opacidade da janela".to_owned(),
+                    None,
+                    None,
+                    LocalOnlyIconState::Hidden,
+                    ToggleState::Disabled,
+                    appearance,
+                ),
+                Empty::new().finish(),
+                appearance,
+                Some(
+                    "A transparência não é compatível com os drivers gráficos atuais.".to_string(),
+                ),
+            );
         }
 
         let opacity_value = *window_settings.background_opacity;
-        let mut col = Flex::column().with_child(render_body_item::<AppearancePageAction>(
+        let transparency_warning = app
+            .windows()
+            .platform_window(view.window_id)
+            // Skip showing the warning for OpenGL since WGPU often incorrectly reports it as not
+            // supporting alpha.
+            .filter(|window| {
+                !window.supports_transparency() && window.graphics_backend() != GraphicsBackend::Gl
+            })
+            .map(|_| {
+                let mut message = String::from(
+                    "As configurações gráficas selecionadas podem não permitir janelas transparentes.",
+                );
+                let gpu_settings = GPUSettings::as_ref(app);
+                if (gpu_settings
+                    .prefer_low_power_gpu
+                    .is_supported_on_current_platform()
+                    && GPUState::as_ref(app).is_low_power_gpu_available())
+                    || gpu_settings
+                        .preferred_backend
+                        .is_supported_on_current_platform()
+                {
+                    message.push_str(
+                        " Tente alterar o backend gráfico ou a GPU integrada em Geral > Sistema.",
+                    );
+                }
+                message
+            });
+        render_body_item::<AppearancePageAction>(
             format!("Opacidade da janela: {opacity_value}"),
             // TODO(CORE-3384) add AdditionalInfo here.
             None,
@@ -3359,46 +3316,8 @@ impl SettingsWidget for WindowOpacityWidget {
                 })
                 .build()
                 .finish(),
-            None,
-        ));
-        if let Some(window) = app.windows().platform_window(view.window_id) {
-            // Skip showing the warning for OpenGL since WGPU often incorrectly reports it as not
-            // supporting alpha.
-            if !window.supports_transparency() && window.graphics_backend() != GraphicsBackend::Gl {
-                let mut message = Cow::Borrowed(
-                    "As configurações gráficas selecionadas podem não permitir janelas transparentes.",
-                );
-                let gpu_settings = GPUSettings::as_ref(app);
-                if (gpu_settings
-                    .prefer_low_power_gpu
-                    .is_supported_on_current_platform()
-                    && GPUState::as_ref(app).is_low_power_gpu_available())
-                    || gpu_settings
-                        .preferred_backend
-                        .is_supported_on_current_platform()
-                {
-                    message.to_mut().push_str(
-                        " Try changing the settings for the graphics backend or integrated GPU in \
-                        Features > System.",
-                    );
-                }
-
-                col.add_child(
-                    Container::new(
-                        FormattedTextElement::from_str(
-                            message,
-                            appearance.ui_font_family(),
-                            appearance.ui_font_size(),
-                        )
-                        .with_color(appearance.theme().disabled_ui_text_color().into_solid())
-                        .finish(),
-                    )
-                    .with_margin_bottom(8.0)
-                    .finish(),
-                );
-            }
-        }
-        col.finish()
+            transparency_warning,
+        )
     }
 }
 
@@ -3485,11 +3404,21 @@ impl SettingsWidget for WindowBackdropWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        let mut col = Flex::column().with_child(render_dropdown_item(
+        let mut notes = Vec::new();
+        if *WindowSettings::as_ref(app).background_opacity == BackgroundOpacity::MAX {
+            notes.push("O plano de fundo não fica visível com opacidade de 100%.");
+        }
+        if let Some(window) = app.windows().platform_window(view.window_id)
+            && !window.supports_transparency()
+            && window.graphics_backend() != GraphicsBackend::Gl
+        {
+            notes.push("O hardware selecionado pode não permitir janelas transparentes.");
+        }
+        let secondary_text = (!notes.is_empty()).then(|| notes.join(" "));
+        render_dropdown_item(
             appearance,
             "Plano de fundo da janela",
-            (*WindowSettings::as_ref(app).background_opacity == BackgroundOpacity::MAX)
-                .then_some("O plano de fundo não fica visível com opacidade de 100%"),
+            secondary_text.as_deref(),
             None,
             LocalOnlyIconState::for_setting(
                 BackgroundBackdrop::storage_key(),
@@ -3499,26 +3428,7 @@ impl SettingsWidget for WindowBackdropWidget {
             ),
             None,
             &view.window_backdrop_dropdown,
-        ));
-        if let Some(window) = app.windows().platform_window(view.window_id)
-            && !window.supports_transparency()
-            && window.graphics_backend() != GraphicsBackend::Gl
-        {
-            col.add_child(
-                Container::new(
-                    FormattedTextElement::from_str(
-                        "O hardware selecionado pode não permitir janelas transparentes.",
-                        appearance.ui_font_family(),
-                        appearance.ui_font_size(),
-                    )
-                    .with_color(appearance.theme().disabled_ui_text_color().into_solid())
-                    .finish(),
-                )
-                .with_margin_bottom(8.0)
-                .finish(),
-            );
-        }
-        col.finish()
+        )
     }
 }
 
@@ -3556,7 +3466,7 @@ impl SettingsWidget for ToolsPanelStateScopeWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(is_enabled)
                 .build()
                 .on_click(|evt_ctx, _app, _v2f| {
@@ -3598,7 +3508,7 @@ impl SettingsWidget for ToolsPanelProjectExplorerWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*CodeSettings::as_ref(app).show_project_explorer)
                 .build()
                 .on_click(|evt_ctx, _app, _v2f| {
@@ -3641,7 +3551,7 @@ impl SettingsWidget for ToolsPanelConversationHistoryWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*AISettings::as_ref(app).show_conversation_history)
                 .build()
                 .on_click(|evt_ctx, _app, _v2f| {
@@ -3684,7 +3594,7 @@ impl SettingsWidget for ToolsPanelGlobalSearchWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*CodeSettings::as_ref(app).show_global_search)
                 .build()
                 .on_click(|evt_ctx, _app, _v2f| {
@@ -3723,7 +3633,7 @@ impl SettingsWidget for ToolsPanelWarpDriveWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*WarpDriveSettings::as_ref(app).enable_warp_drive)
                 .build()
                 .on_click(|evt_ctx, _app, _v2f| {
@@ -3906,7 +3816,8 @@ impl SettingsWidget for PromptWidget {
                 .with_horizontal_padding(24. - border_width)
                 .with_vertical_padding(12. - border_width)
                 .with_margin_right(4.)
-                .with_margin_bottom(16.)
+                .with_margin_top(STACKED_ROW_PADDING_Y)
+                .with_margin_bottom(STACKED_ROW_PADDING_Y)
                 .finish()
         })
         .with_cursor(Cursor::PointingHand)
@@ -3950,7 +3861,7 @@ impl SettingsWidget for DimInactivePanesWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*PaneSettings::as_ref(app).should_dim_inactive_panes)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -3993,7 +3904,7 @@ impl SettingsWidget for FocusFollowsMouseWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*PaneSettings::as_ref(app).focus_panes_on_hover)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -4041,7 +3952,7 @@ impl SettingsWidget for CompactModeWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(is_compact_mode)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -4088,7 +3999,7 @@ impl SettingsWidget for JumpToBottomOfBlockWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*enabled)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -4135,7 +4046,7 @@ impl SettingsWidget for ShowBlockDividersWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*enabled)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -4166,30 +4077,32 @@ impl SettingsWidget for AIFontWidget {
         app: &AppContext,
     ) -> Box<dyn Element> {
         let font_settings = FontSettings::as_ref(app);
-        let mut ai_font_row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
-        let mut ai_font = Flex::column();
-        ai_font.add_child(render_body_item_label::<AppearancePageAction>(
-            "Fonte do agente".to_string(),
-            None,
-            None,
-            LocalOnlyIconState::for_setting(
-                AIFontName::storage_key(),
-                AIFontName::sync_to_cloud(),
-                &mut view.local_only_icon_tooltip_states.borrow_mut(),
-                app,
+        let font_row = build_toggle_element(
+            render_body_item_label::<AppearancePageAction>(
+                "Fonte do agente".to_string(),
+                None,
+                None,
+                LocalOnlyIconState::for_setting(
+                    AIFontName::storage_key(),
+                    AIFontName::sync_to_cloud(),
+                    &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                    app,
+                ),
+                ToggleState::Enabled,
+                appearance,
             ),
-            ToggleState::Enabled,
+            ChildView::new(&view.ai_font_family_dropdown).finish(),
             appearance,
-        ));
-        ai_font.add_child(
-            Container::new(ChildView::new(&view.ai_font_family_dropdown).finish())
-                .with_margin_bottom(10.)
-                .finish(),
+            None,
         );
-
-        ai_font_row
-            .add_child(Shrinkable::new(1., Align::new(ai_font.finish()).left().finish()).finish());
-        ai_font_row.add_child(
+        let match_terminal_row = build_toggle_element(
+            render_dropdown_item_label(
+                "Usar a mesma fonte do terminal".to_string(),
+                None,
+                LocalOnlyIconState::Hidden,
+                None,
+                appearance,
+            ),
             appearance
                 .ui_builder()
                 .checkbox(self.checkbox_state.clone(), None)
@@ -4201,18 +4114,15 @@ impl SettingsWidget for AIFontWidget {
                     )
                 })
                 .finish(),
-        );
-        ai_font_row.add_child(
-            appearance
-                .ui_builder()
-                .span("Usar a mesma fonte do terminal".to_string())
-                .build()
-                .with_margin_left(2.)
-                .with_margin_right(16.)
-                .finish(),
+            appearance,
+            None,
         );
 
-        ai_font_row.finish()
+        Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(font_row)
+            .with_child(match_terminal_row)
+            .finish()
     }
 }
 
@@ -4227,46 +4137,32 @@ impl TerminalFontWidget {
         &self,
         view: &AppearanceSettingsPageView,
         appearance: &Appearance,
-        row: &mut Flex,
-    ) {
-        let mut line_height = Flex::column();
-        line_height.add_child(
-            appearance
-                .ui_builder()
-                .label("Altura da linha".to_string())
-                .with_style(UiComponentStyles {
-                    margin: Some(Coords {
-                        left: 12.,
-                        ..Default::default()
-                    }),
-                    font_size: Some(CONTENT_FONT_SIZE),
-                    ..Default::default()
-                })
-                .build()
-                .finish(),
-        );
-        line_height.add_child(
-            Container::new(
+    ) -> Box<dyn Element> {
+        let reset_button = inline_reset_button(
+            appearance,
+            self.line_height_button_state.clone(),
+            appearance.line_height_ratio() != DEFAULT_UI_LINE_HEIGHT_RATIO,
+        )
+        .build()
+        .on_click(move |ctx, _, _| {
+            ctx.dispatch_typed_action(AppearancePageAction::LineHeightEditorResetRatio);
+        })
+        .finish();
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(8.)
+            .with_child(reset_button)
+            .with_child(
                 Dismiss::new(
                     appearance
                         .ui_builder()
                         .text_input(view.line_height_editor.clone())
-                        .with_style(UiComponentStyles {
-                            width: Some(LINE_HEIGHT_INPUT_BOX_WIDTH),
-                            padding: Some(Coords {
-                                top: 7.,
-                                bottom: 7.,
-                                left: 12.,
-                                right: 12.,
-                            }),
-                            margin: Some(Coords {
-                                top: 2.,
-                                left: 12.,
-                                ..Default::default()
-                            }),
-                            background: Some(appearance.theme().surface_2().into()),
-                            ..Default::default()
-                        })
+                        .with_style(settings_input_style(
+                            LINE_HEIGHT_INPUT_BOX_WIDTH,
+                            true,
+                            appearance,
+                        ))
                         .build()
                         .finish(),
                 )
@@ -4275,41 +4171,7 @@ impl TerminalFontWidget {
                 })
                 .finish(),
             )
-            .with_padding_top(4.)
-            .finish(),
-        );
-        line_height.add_child({
-            let button = appearance
-                .ui_builder()
-                .reset_button(
-                    ButtonVariant::Text,
-                    self.line_height_button_state.clone(),
-                    appearance.line_height_ratio() != DEFAULT_UI_LINE_HEIGHT_RATIO,
-                    appearance
-                        .theme()
-                        .disabled_text_color(appearance.theme().surface_2())
-                        .into(),
-                )
-                .with_style(UiComponentStyles {
-                    padding: Some(Coords::default().bottom(HEADER_PADDING).top(4.)),
-                    margin: Some(Coords {
-                        top: 2.,
-                        left: 8.,
-                        ..Default::default()
-                    }),
-                    font_size: Some(appearance.ui_font_size() * 0.8),
-                    ..Default::default()
-                })
-                .with_text_label("Restaurar padrão".to_string());
-
-            button
-                .build()
-                .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(AppearancePageAction::LineHeightEditorResetRatio);
-                })
-                .finish()
-        });
-        row.add_child(line_height.finish());
+            .finish()
     }
 }
 
@@ -4326,151 +4188,90 @@ impl SettingsWidget for TerminalFontWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        let mut terminal_font_row = Flex::row();
+        let simple_label = |text: &str| {
+            render_dropdown_item_label(
+                text.to_string(),
+                None,
+                LocalOnlyIconState::Hidden,
+                None,
+                appearance,
+            )
+        };
 
-        // Terminal Font
-        let mut terminal_font = Flex::column();
-        terminal_font.add_child(render_body_item_label::<AppearancePageAction>(
-            "Fonte do terminal".to_string(),
-            None,
-            None,
-            LocalOnlyIconState::for_setting(
-                MonospaceFontName::storage_key(),
-                MonospaceFontName::sync_to_cloud(),
-                &mut view.local_only_icon_tooltip_states.borrow_mut(),
-                app,
+        let font_row = build_toggle_element(
+            render_body_item_label::<AppearancePageAction>(
+                "Fonte do terminal".to_string(),
+                None,
+                None,
+                LocalOnlyIconState::for_setting(
+                    MonospaceFontName::storage_key(),
+                    MonospaceFontName::sync_to_cloud(),
+                    &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                    app,
+                ),
+                ToggleState::Enabled,
+                appearance,
             ),
-            ToggleState::Enabled,
+            ChildView::new(&view.font_family_dropdown).finish(),
             appearance,
-        ));
-
-        terminal_font.add_child(
-            Container::new(ChildView::new(&view.font_family_dropdown).finish())
-                .with_margin_bottom(10.)
-                .finish(),
+            None,
         );
-        terminal_font.add_child(
-            Container::new(
-                Flex::row()
-                    .with_child(
-                        Container::new(
-                            appearance
-                                .ui_builder()
-                                .checkbox(self.fonts_checkbox_state.clone(), None)
-                                .check(view.view_font_type == FontType::Any)
-                                .build()
-                                .on_click(move |ctx, _, _| {
-                                    ctx.dispatch_typed_action(
-                                        AppearancePageAction::ToggleAllAvailableFonts,
-                                    )
-                                })
-                                .finish(),
-                        )
-                        .with_margin_left(-7.)
-                        .finish(),
-                    )
-                    .with_child(
-                        Shrinkable::new(
-                            1.,
-                            appearance
-                                .ui_builder()
-                                .span("Ver todas as fontes disponíveis no sistema".to_string())
-                                .build()
-                                .with_margin_left(2.)
-                                .finish(),
-                        )
-                        .finish(),
-                    )
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        let all_fonts_row = build_toggle_element(
+            simple_label("Ver todas as fontes disponíveis no sistema"),
+            appearance
+                .ui_builder()
+                .checkbox(self.fonts_checkbox_state.clone(), None)
+                .check(view.view_font_type == FontType::Any)
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(AppearancePageAction::ToggleAllAvailableFonts)
+                })
+                .finish(),
+            appearance,
+            None,
+        );
+        let font_weight_row = build_toggle_element(
+            simple_label("Espessura da fonte"),
+            ChildView::new(&view.font_weight_dropdown).finish(),
+            appearance,
+            None,
+        );
+        let font_size_row = build_toggle_element(
+            simple_label("Tamanho da fonte (px)"),
+            Dismiss::new(
+                appearance
+                    .ui_builder()
+                    .text_input(view.font_size_editor.clone())
+                    .with_style(settings_input_style(
+                        FONT_SIZE_INPUT_BOX_WIDTH,
+                        true,
+                        appearance,
+                    ))
+                    .build()
                     .finish(),
             )
-            .with_margin_bottom(16.)
+            .on_dismiss(|ctx, _app| ctx.dispatch_typed_action(AppearancePageAction::SetFontSize))
             .finish(),
+            appearance,
+            None,
+        );
+        let line_height_row = build_toggle_element(
+            simple_label("Altura da linha"),
+            self.render_line_height_editor(view, appearance),
+            appearance,
+            None,
         );
 
-        terminal_font_row.add_child(Shrinkable::new(1., terminal_font.finish()).finish());
-
-        // Font Weight
-        let mut font_weight = Flex::column();
-        font_weight.add_child(
-            appearance
-                .ui_builder()
-                .label("Espessura da fonte".to_string())
-                .with_style(UiComponentStyles {
-                    font_size: Some(CONTENT_FONT_SIZE),
-                    ..Default::default()
-                })
-                .build()
-                .with_margin_left(12.)
-                .finish(),
-        );
-
-        font_weight.add_child(
-            Container::new(ChildView::new(&view.font_weight_dropdown).finish())
-                .with_margin_left(12.)
-                .finish(),
-        );
-
-        terminal_font_row.add_child(Container::new(font_weight.finish()).finish());
-
-        // Font Size
-        let mut font_size = Flex::column();
-        font_size.add_child(
-            appearance
-                .ui_builder()
-                .label("Tamanho da fonte (px)".to_string())
-                .with_style(UiComponentStyles {
-                    margin: Some(Coords {
-                        left: 2.,
-                        ..Default::default()
-                    }),
-                    font_size: Some(CONTENT_FONT_SIZE),
-                    ..Default::default()
-                })
-                .build()
-                .finish(),
-        );
-        font_size.add_child(
-            Container::new(
-                Dismiss::new(
-                    appearance
-                        .ui_builder()
-                        .text_input(view.font_size_editor.clone())
-                        .with_style(UiComponentStyles {
-                            width: Some(FONT_SIZE_INPUT_BOX_WIDTH),
-                            padding: Some(Coords {
-                                top: 7.,
-                                bottom: 7.,
-                                left: 12.,
-                                right: 12.,
-                            }),
-                            margin: Some(Coords {
-                                top: 2.,
-                                left: 2.,
-                                ..Default::default()
-                            }),
-                            background: Some(appearance.theme().surface_2().into()),
-                            ..Default::default()
-                        })
-                        .build()
-                        .finish(),
-                )
-                .on_dismiss(|ctx, _app| {
-                    ctx.dispatch_typed_action(AppearancePageAction::SetFontSize)
-                })
-                .finish(),
-            )
-            .with_padding_top(4.)
-            .finish(),
-        );
-        terminal_font_row.add_child(
-            Container::new(font_size.finish())
-                .with_margin_left(12.)
-                .finish(),
-        );
-
-        self.render_line_height_editor(view, appearance, &mut terminal_font_row);
-        terminal_font_row.finish()
+        Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_children([
+                font_row,
+                all_fonts_row,
+                font_weight_row,
+                font_size_row,
+                line_height_row,
+            ])
+            .finish()
     }
 }
 
@@ -4493,78 +4294,56 @@ impl SettingsWidget for NotebookFontSizeWidget {
         app: &AppContext,
     ) -> Box<dyn Element> {
         let font_settings = FontSettings::as_ref(app);
-        Container::new(
-            Flex::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(
-                    Shrinkable::new(
-                        1.0,
-                        Align::new(
-                            appearance
-                                .ui_builder()
-                                .span("Tamanho da fonte das anotações".to_string())
-                                .build()
-                                .with_margin_right(16.)
-                                .finish(),
-                        )
-                        .left()
-                        .finish(),
-                    )
-                    .finish(),
-                )
-                .with_child(
-                    appearance
-                        .ui_builder()
-                        .checkbox(self.checkbox_state.clone(), None)
-                        .check(*font_settings.match_notebook_to_monospace_font_size)
-                        .build()
-                        .on_click(move |ctx, _, _| {
-                            ctx.dispatch_typed_action(
-                                AppearancePageAction::ToggleMatchNotebookToMonospaceFontSize,
-                            )
-                        })
-                        .finish(),
-                )
-                .with_child(
-                    appearance
-                        .ui_builder()
-                        .span("Usar o tamanho da fonte do terminal".to_string())
-                        .build()
-                        .with_margin_left(2.)
-                        .with_margin_right(16.)
-                        .finish(),
-                )
-                .with_child(
-                    Container::new(
-                        Dismiss::new(
-                            appearance
-                                .ui_builder()
-                                .text_input(view.notebook_font_size_editor.clone())
-                                .with_style(UiComponentStyles {
-                                    width: Some(NOTEBOOK_FONT_SIZE_INPUT_BOX_WIDTH),
-                                    padding: Some(Coords {
-                                        top: 7.,
-                                        bottom: 7.,
-                                        left: 16.,
-                                        right: 16.,
-                                    }),
-                                    background: Some(appearance.theme().surface_2().into()),
-                                    ..Default::default()
-                                })
-                                .build()
-                                .finish(),
-                        )
-                        .on_dismiss(|ctx, _app| {
-                            ctx.dispatch_typed_action(AppearancePageAction::SetNotebookFontSize)
-                        })
-                        .finish(),
-                    )
-                    .finish(),
-                )
+        let size_editor = Dismiss::new(
+            appearance
+                .ui_builder()
+                .text_input(view.notebook_font_size_editor.clone())
+                .with_style(settings_input_style(
+                    NOTEBOOK_FONT_SIZE_INPUT_BOX_WIDTH,
+                    true,
+                    appearance,
+                ))
+                .build()
                 .finish(),
         )
-        .with_margin_bottom(10.)
-        .finish()
+        .on_dismiss(|ctx, _app| {
+            ctx.dispatch_typed_action(AppearancePageAction::SetNotebookFontSize)
+        })
+        .finish();
+        let match_terminal_checkbox = appearance
+            .ui_builder()
+            .checkbox(self.checkbox_state.clone(), None)
+            .check(*font_settings.match_notebook_to_monospace_font_size)
+            .build()
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(
+                    AppearancePageAction::ToggleMatchNotebookToMonospaceFontSize,
+                )
+            })
+            .finish();
+        build_toggle_element(
+            render_dropdown_item_label(
+                "Tamanho da fonte das anotações".to_string(),
+                None,
+                LocalOnlyIconState::Hidden,
+                None,
+                appearance,
+            ),
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Min)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(8.)
+                .with_child(match_terminal_checkbox)
+                .with_child(render_group_label(
+                    "Usar o tamanho do terminal",
+                    true,
+                    appearance,
+                ))
+                .with_child(size_editor)
+                .finish(),
+            appearance,
+            None,
+        )
     }
 }
 
@@ -4674,7 +4453,7 @@ impl SettingsWidget for LigaturesWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*ligature_rendering_enabled)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -4733,15 +4512,7 @@ impl SettingsWidget for CursorTypeWidget {
             ToggleState::Enabled,
             appearance,
             match is_vim_mode_enabled {
-                true => Flex::column()
-                    .with_child(
-                        appearance
-                            .ui_builder()
-                            .span("O formato do cursor é definido pelo modo Vim".to_string())
-                            .build()
-                            .finish(),
-                    )
-                    .finish(),
+                true => Empty::new().finish(),
                 false => appearance
                     .ui_builder()
                     .radio_buttons(
@@ -4772,7 +4543,8 @@ impl SettingsWidget for CursorTypeWidget {
                     .build()
                     .finish(),
             },
-            None,
+            is_vim_mode_enabled
+                .then(|| "O formato do cursor é definido pelo modo Vim.".to_string()),
         )
     }
 }
@@ -4810,7 +4582,7 @@ impl SettingsWidget for BlinkingCursorWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(cursor_blink.value() == &CursorBlink::Enabled)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -4888,7 +4660,7 @@ impl SettingsWidget for TabIndicatorWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*tab_settings.show_indicators)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -4933,7 +4705,7 @@ impl SettingsWidget for PreserveActiveTabColorWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*tab_settings.preserve_active_tab_color)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -4978,7 +4750,7 @@ impl SettingsWidget for VerticalTabsWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*tab_settings.use_vertical_tabs)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -5023,7 +4795,7 @@ impl SettingsWidget for ShowVerticalTabPanelInRestoredWindowsWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*tab_settings.show_vertical_tab_panel_in_restored_windows)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -5073,7 +4845,7 @@ impl SettingsWidget for HideTitleBarSearchBarInVerticalTabsWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*tab_settings.hide_title_bar_search_bar_in_vertical_tabs)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -5123,7 +4895,7 @@ impl SettingsWidget for UseLatestUserPromptAsConversationTitleInTabNamesWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(
                     *tab_settings
                         .use_latest_user_prompt_as_conversation_title_in_tab_names,
@@ -5168,11 +4940,17 @@ impl SettingsWidget for EditToolbarWidget {
             appearance,
         );
         let editor = Container::new(ChildView::new(&view.header_toolbar_inline_editor).finish())
-            .with_padding_bottom(HEADER_PADDING)
+            .with_padding_bottom(STACKED_ROW_PADDING_Y)
             .finish();
 
         Flex::column()
-            .with_child(Container::new(label).with_margin_bottom(4.).finish())
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(
+                Container::new(label)
+                    .with_padding_top(STACKED_ROW_PADDING_Y)
+                    .with_padding_bottom(8.)
+                    .finish(),
+            )
             .with_child(editor)
             .finish()
     }
@@ -5261,39 +5039,24 @@ impl SettingsWidget for DirectoryTabColorsWidget {
     ) -> Box<dyn Element> {
         let theme = appearance.theme();
 
-        let mut content = Flex::column().with_spacing(8.);
-        let header_text = Flex::column()
-            .with_spacing(4.)
-            .with_child(
-                Text::new(
-                    "Cores das abas por pasta",
-                    appearance.ui_font_family(),
-                    appearance.ui_font_size(),
-                )
-                .with_color(theme.active_ui_text_color().into())
-                .soft_wrap(false)
-                .finish(),
-            )
-            .with_child(
-                Text::new(
-                    "Define automaticamente a cor das abas conforme a pasta ou o repositório em uso.",
-                    appearance.ui_font_family(),
-                    appearance.ui_font_size(),
-                )
-                .with_color(theme.nonactive_ui_text_color().into())
-                .finish(),
-            )
-            .finish();
-        content.add_child(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Start)
-                .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
-                .with_child(Shrinkable::new(1., header_text).finish())
-                .with_child(ChildView::new(&self.add_picker).finish())
-                .finish(),
-        );
+        let mut content = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        content.add_child(build_toggle_element(
+            render_dropdown_item_label(
+                "Cores das abas por pasta".to_string(),
+                Some(
+                    "Define automaticamente a cor das abas conforme a pasta ou o repositório em uso."
+                        .to_string(),
+                ),
+                LocalOnlyIconState::Hidden,
+                None,
+                appearance,
+            ),
+            ChildView::new(&self.add_picker).finish(),
+            appearance,
+            None,
+        ));
 
+        let mut directory_rows = Vec::new();
         let home_dir =
             dirs::home_dir().and_then(|home_dir| home_dir.to_str().map(|s| s.to_owned()));
         for (idx, (dir_path, current_color)) in directory_tab_colors(app).into_iter().enumerate() {
@@ -5306,18 +5069,10 @@ impl SettingsWidget for DirectoryTabColorsWidget {
             };
 
             let friendly_path = user_friendly_path(&dir_path, home_dir.as_deref()).to_string();
-            let path_label = Shrinkable::new(
-                1.,
-                Text::new(
-                    friendly_path,
-                    appearance.ui_font_family(),
-                    appearance.ui_font_size(),
-                )
-                .with_color(theme.nonactive_ui_text_color().into())
+            let path_label = Text::new(friendly_path, appearance.ui_font_family(), 12.)
+                .with_color(t_main(theme).into_solid())
                 .soft_wrap(false)
-                .finish(),
-            )
-            .finish();
+                .finish();
 
             let mut dots_row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
 
@@ -5374,27 +5129,13 @@ impl SettingsWidget for DirectoryTabColorsWidget {
             }
             let right_controls = right_controls.finish();
 
-            let row = Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
-                .with_child(path_label)
-                .with_child(right_controls)
-                .finish();
-
-            content.add_child(
-                Container::new(row)
-                    .with_horizontal_padding(16.)
-                    .with_vertical_padding(8.)
-                    .with_background(theme.surface_1())
-                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
-                    .finish(),
-            );
+            directory_rows.push(render_group_row(path_label, right_controls));
         }
 
-        Container::new(content.finish())
-            .with_padding_bottom(HEADER_PADDING)
-            .finish()
+        if !directory_rows.is_empty() {
+            content.add_child(render_group(directory_rows, appearance));
+        }
+        content.finish()
     }
 }
 
@@ -5451,7 +5192,6 @@ impl SettingsWidget for AltScreenPaddingWidget {
         app: &AppContext,
     ) -> Box<dyn Element> {
         let terminal_settings = &TerminalSettings::as_ref(app);
-        let theme = appearance.theme();
         let mut column = Flex::column().with_child(render_body_item::<AppearancePageAction>(
             "Usar espaçamento personalizado em tela alternativa".into(),
             (ChannelState::channel() != Channel::Oss).then(|| AdditionalInfo {
@@ -5472,7 +5212,7 @@ impl SettingsWidget for AltScreenPaddingWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(matches!(
                     terminal_settings.alt_screen_padding.value(),
                     AltScreenPaddingMode::Custom { .. }
@@ -5493,47 +5233,20 @@ impl SettingsWidget for AltScreenPaddingWidget {
             AltScreenPaddingMode::Custom { .. }
         ) {
             let buffer_text = view.alt_screen_padding_editor.as_ref(app).buffer_text(app);
-            let border_color = match buffer_text.parse::<f32>() {
-                Ok(p) if p >= 0. => None,
-                _ => Some(themes::theme::Fill::error().into()),
-            };
-
-            let editor_style = UiComponentStyles {
-                width: Some(40.),
-                padding: Some(Coords::uniform(5.)),
-                background: Some(theme.surface_2().into()),
-                border_color,
-                ..Default::default()
-            };
-
-            let editor_row = Flex::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_child(
-                    Container::new(
-                        Align::new(
-                            Text::new(
-                                "Espaçamento uniforme (px)",
-                                appearance.ui_font_family(),
-                                appearance.ui_font_size(),
-                            )
-                            .with_color(theme.active_ui_text_color().into())
-                            .finish(),
-                        )
-                        .finish(),
-                    )
+            let valid = matches!(buffer_text.parse::<f32>(), Ok(p) if p >= 0.);
+            let editor_row = render_group_row(
+                render_group_label("Espaçamento uniforme (px)", true, appearance),
+                appearance
+                    .ui_builder()
+                    .text_input(view.alt_screen_padding_editor.clone())
+                    .with_style(settings_input_style(
+                        SMALL_NUMBER_EDITOR_WIDTH,
+                        valid,
+                        appearance,
+                    ))
+                    .build()
                     .finish(),
-                )
-                .with_child(
-                    appearance
-                        .ui_builder()
-                        .text_input(view.alt_screen_padding_editor.clone())
-                        .with_style(editor_style)
-                        .build()
-                        .finish(),
-                )
-                .finish();
+            );
 
             column.add_child(render_group([editor_row], appearance));
         }
@@ -5559,7 +5272,7 @@ impl SettingsWidget for ZoomLevelWidget {
         let current_zoom_level = *WindowSettings::as_ref(app).zoom_level.value();
         let changed_from_default = current_zoom_level != ZoomLevel::default_value();
 
-        let reset_button = build_reset_button(
+        let reset_button = inline_reset_button(
             appearance,
             view.zoom_reset_button_mouse_state.clone(),
             changed_from_default,

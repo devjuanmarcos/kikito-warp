@@ -5,10 +5,9 @@ use warp_core::ui::Icon;
 use warp_core::ui::theme::Fill;
 use warpui::elements::new_scrollable::{NewScrollable, ScrollableAppearance, SingleAxisConfig};
 use warpui::elements::{
-    Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, Element, Expanded, Flex,
-    DragBarSide, Hoverable, MainAxisAlignment, MainAxisSize, ParentElement, Resizable,
-    ScrollbarWidth, Shrinkable, Text,
-    Wrap,
+    Axis, Border, ConstrainedBox, Container, CrossAxisAlignment, DragBarSide, Element, Expanded,
+    Flex, Hoverable, MainAxisAlignment, MainAxisSize, ParentElement, Resizable, SavePosition,
+    ScrollbarWidth, Shrinkable, Text, Wrap,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
@@ -151,16 +150,24 @@ pub(super) fn render(
             Resizable::new(
                 source_control.panel.layout.changes_height.clone(),
                 ConstrainedBox::new(scrollable)
-                    .with_height(source_control.panel.layout.changes_height.lock().unwrap().size())
+                    .with_height(
+                        source_control
+                            .panel
+                            .layout
+                            .changes_height
+                            .lock()
+                            .unwrap()
+                            .size(),
+                    )
                     .finish(),
             )
-                .with_dragbar_side(DragBarSide::Bottom)
-                .on_resize(|ctx, _| ctx.notify())
-                .with_bounds_callback(Box::new(|window| {
-                    let maximum = (window.y() - 200.).max(80.);
-                    (80., maximum)
-                }))
-                .finish(),
+            .with_dragbar_side(DragBarSide::Bottom)
+            .on_resize(|ctx, _| ctx.notify())
+            .with_bounds_callback(Box::new(|window| {
+                let maximum = (window.y() - 200.).max(80.);
+                (80., maximum)
+            }))
+            .finish(),
         );
         let graph = NewScrollable::vertical(
             SingleAxisConfig::Clipped {
@@ -453,34 +460,38 @@ fn changes_section(
             appearance,
         ));
         right.add_child(
-            Hoverable::new(mouse_state("git-sync-menu", 0), |mouse| {
-                let theme = appearance.theme();
-                let over = mouse.is_mouse_over_element();
-                let mut button = Container::new(
-                    ConstrainedBox::new(sized_icon(
-                        Icon::DotsHorizontal,
-                        if over {
-                            theme.main_text_color(theme.surface_1())
-                        } else {
-                            theme.sub_text_color(theme.surface_1())
-                        },
-                        14.,
-                    ))
-                    .with_width(14.)
-                    .with_height(14.)
-                    .finish(),
-                )
-                .with_uniform_padding(3.)
-                .with_corner_radius(radius(4.));
-                if over {
-                    button = button.with_background(fg_overlay(theme, 10));
-                }
-                button.finish()
-            })
-            .with_cursor(Cursor::PointingHand)
-            .on_click(|ctx, _, position| {
-                ctx.dispatch_typed_action(WorkspaceAction::OpenLocalGitSyncMenu(position))
-            })
+            SavePosition::new(
+                Hoverable::new(mouse_state("git-sync-menu", 0), |mouse| {
+                    let theme = appearance.theme();
+                    let over = mouse.is_mouse_over_element();
+                    let mut button = Container::new(
+                        ConstrainedBox::new(sized_icon(
+                            Icon::DotsHorizontal,
+                            if over {
+                                theme.main_text_color(theme.surface_1())
+                            } else {
+                                theme.sub_text_color(theme.surface_1())
+                            },
+                            14.,
+                        ))
+                        .with_width(14.)
+                        .with_height(14.)
+                        .finish(),
+                    )
+                    .with_uniform_padding(3.)
+                    .with_corner_radius(radius(4.));
+                    if over {
+                        button = button.with_background(fg_overlay(theme, 10));
+                    }
+                    button.finish()
+                })
+                .with_cursor(Cursor::PointingHand)
+                .on_click(|ctx, _, position| {
+                    ctx.dispatch_typed_action(WorkspaceAction::OpenLocalGitSyncMenu(position))
+                })
+                .finish(),
+                super::REPOSITORY_MENU_POSITION_ID,
+            )
             .finish(),
         );
     }
@@ -508,9 +519,8 @@ fn changes_section(
             appearance,
         ));
     }
-    if let Some(
-        confirmation @ super::GitConfirmation::DeleteBranch(_),
-    ) = source_control.confirmation
+    if let Some(confirmation @ super::GitConfirmation::DeleteBranch(_)) =
+        source_control.confirmation
     {
         section.add_child(super::extras::confirmation_row(
             confirmation,
@@ -562,73 +572,101 @@ fn changes_section(
     let groups = change_groups(status);
     let [staged, unstaged, untracked, conflicted] = groups;
     let pending = source_control.operation_pending;
+    if !conflicted.files.is_empty() {
+        section.add_child(list_header(
+            "Merge Changes",
+            conflicted.files.len(),
+            Vec::new(),
+            ("git-merge-group", 0),
+            (
+                panel.merge_collapsed,
+                WorkspaceAction::ToggleLocalGitMergeGroup,
+            ),
+            appearance,
+        ));
+        if !panel.merge_collapsed {
+            for file in &conflicted.files {
+                section.add_child(file_row(
+                    file,
+                    &conflicted,
+                    true,
+                    pending,
+                    open_diff,
+                    appearance,
+                ));
+            }
+        }
+    }
     if !staged.files.is_empty() {
         section.add_child(list_header(
-            "Preparadas",
+            "Staged Changes",
             staged.files.len(),
-            Some((Icon::Minus, WorkspaceAction::UnstageAllLocalGit)).filter(|_| !pending),
+            if pending {
+                Vec::new()
+            } else {
+                vec![(Icon::Minus, WorkspaceAction::UnstageAllLocalGit)]
+            },
             ("git-unstage-all", 0),
+            (
+                panel.staged_collapsed,
+                WorkspaceAction::ToggleLocalGitStagedGroup,
+            ),
             appearance,
         ));
-        for file in &staged.files {
-            section.add_child(file_row(
-                file, &staged, false, pending, open_diff, appearance,
+        if !panel.staged_collapsed {
+            for file in &staged.files {
+                section.add_child(file_row(
+                    file, &staged, false, pending, open_diff, appearance,
+                ));
+            }
+        }
+    }
+    let changes_count = unstaged.files.len() + untracked.files.len();
+    if changes_count > 0 {
+        let mut changes = Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(list_header(
+                "Changes",
+                changes_count,
+                if pending {
+                    Vec::new()
+                } else {
+                    vec![
+                        (
+                            Icon::Retry,
+                            WorkspaceAction::RequestLocalGitConfirmation(
+                                super::GitConfirmation::DiscardAll,
+                            ),
+                        ),
+                        (Icon::Plus, WorkspaceAction::StageLocalGitWorkingTreeGroup),
+                    ]
+                },
+                ("git-stage-all", 0),
+                (
+                    panel.working_tree_collapsed,
+                    WorkspaceAction::ToggleLocalGitWorkingTreeGroup,
+                ),
+                appearance,
             ));
+        if !panel.working_tree_collapsed {
+            let mut files = unstaged
+                .files
+                .iter()
+                .map(|file| (file, &unstaged))
+                .chain(untracked.files.iter().map(|file| (file, &untracked)))
+                .collect::<Vec<_>>();
+            files.sort_by_cached_key(|(file, _)| file.path.to_lowercase());
+            for (file, group) in files {
+                changes.add_child(file_row(file, group, false, pending, open_diff, appearance));
+            }
         }
-    }
-    let changes_count = unstaged.files.len() + untracked.files.len() + conflicted.files.len();
-    let mut changes = Flex::column()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_child(list_header(
-            "Alterações",
-            changes_count,
-            Some((Icon::Plus, WorkspaceAction::StageAllLocalGit))
-                .filter(|_| !pending && changes_count > conflicted.files.len()),
-            ("git-stage-all", 0),
-            appearance,
-        ));
-    if !pending && unstaged.files.len() + untracked.files.len() > 0 {
-        changes.add_child(discard_all_row(appearance));
-    }
-    for file in &conflicted.files {
-        changes.add_child(file_row(
-            file,
-            &conflicted,
-            true,
-            pending,
-            open_diff,
-            appearance,
-        ));
-    }
-    for group in [&unstaged, &untracked] {
-        for file in &group.files {
-            changes.add_child(file_row(file, group, false, pending, open_diff, appearance));
-        }
-    }
-    if staged.files.is_empty() && changes_count == 0 {
-        changes.add_child(
-            Container::new(
-                Text::new_inline(
-                    "Nenhuma alteração. Árvore de trabalho limpa.",
-                    appearance.ui_font_family(),
-                    12.,
-                )
-                .with_color(theme.hint_text_color(background).into())
+        section.add_child(
+            Container::new(changes.finish())
+                .with_padding_bottom(8.)
                 .finish(),
-            )
-            .with_padding_left(14.)
-            .with_padding_right(14.)
-            .with_padding_top(4.)
-            .with_padding_bottom(4.)
-            .finish(),
         );
     }
-    section.add_child(
-        Container::new(changes.finish())
-            .with_padding_bottom(8.)
-            .finish(),
-    );
     if let Some(preview) = source_control.diff_preview {
         section.add_child(super::diff::render(preview, pending, appearance));
     }
@@ -639,8 +677,9 @@ fn changes_section(
 fn list_header(
     label: &'static str,
     count: usize,
-    bulk: Option<(Icon, WorkspaceAction)>,
+    bulk: Vec<(Icon, WorkspaceAction)>,
     key: (&'static str, i64),
+    fold: (bool, WorkspaceAction),
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
@@ -651,14 +690,42 @@ fn list_header(
         .with_child(
             Expanded::new(
                 1.,
-                Text::new_inline(label, appearance.ui_font_family(), 12.)
-                    .with_color(theme.main_text_color(background).into())
-                    .finish(),
+                Hoverable::new(mouse_state(key.0, key.1 - 1), |_| {
+                    Flex::row()
+                        .with_main_axis_size(MainAxisSize::Max)
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_spacing(4.)
+                        .with_child(sized_icon(
+                            if fold.0 {
+                                Icon::ChevronRight
+                            } else {
+                                Icon::ChevronDown
+                            },
+                            theme.main_text_color(background),
+                            12.,
+                        ))
+                        .with_child(
+                            Text::new_inline(label, appearance.ui_font_family(), 13.)
+                                .with_color(theme.main_text_color(background).into())
+                                .finish(),
+                        )
+                        .finish()
+                })
+                .with_cursor(Cursor::PointingHand)
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(fold.1.clone()))
+                .finish(),
             )
             .finish(),
         );
-    if let Some((icon, action)) = bulk {
-        row.add_child(icon_button(icon, None, false, action, key, appearance));
+    for (index, (icon, action)) in bulk.into_iter().enumerate() {
+        row.add_child(icon_button(
+            icon,
+            None,
+            false,
+            action,
+            (key.0, key.1 + index as i64),
+            appearance,
+        ));
     }
     row.add_child(
         Container::new(count_badge(count, appearance))
@@ -667,7 +734,7 @@ fn list_header(
     );
     ConstrainedBox::new(
         Container::new(row.finish())
-            .with_padding_left(14.)
+            .with_padding_left(6.)
             .with_padding_right(8.)
             .finish(),
     )
@@ -986,14 +1053,14 @@ enum RefKind {
     Tag,
 }
 
-struct RefLabel {
+pub(super) struct RefLabel {
     name: String,
     kind: RefKind,
     head: bool,
 }
 
 /// Splits `%D` decorations into pills, HEAD first; unknown names are treated as remote refs.
-fn ref_labels(commit: &LocalCommit, local_branches: &HashSet<&str>) -> Vec<RefLabel> {
+pub(super) fn ref_labels(commit: &LocalCommit, local_branches: &HashSet<&str>) -> Vec<RefLabel> {
     let mut labels: Vec<RefLabel> = commit
         .refs
         .iter()
@@ -1040,7 +1107,11 @@ fn with_alpha(color: ColorU, alpha: u8) -> Fill {
 }
 
 /// Kit `RefPill`: 16px, lane-tinted (accent for HEAD), icon by kind.
-fn ref_pill(label: &RefLabel, lane: ColorU, appearance: &Appearance) -> Box<dyn Element> {
+pub(super) fn ref_pill(
+    label: &RefLabel,
+    lane: ColorU,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
     let theme = appearance.theme();
     let (background, border, text) = if label.head {
         // The kit's `text-on-accent` is the theme foreground.
@@ -1167,6 +1238,7 @@ fn graph_row(
     }
     let hash = commit.hash.clone();
     let menu_hash = hash.clone();
+    let hover_hash = hash.clone();
     let line = Hoverable::new(
         mouse_state("git-graph-row", stable_key(&hash, LocalGitDiffKind::Staged)),
         move |mouse| {
@@ -1181,6 +1253,14 @@ fn graph_row(
                 .finish()
         },
     )
+    .with_hover_in_delay(std::time::Duration::from_millis(300))
+    .on_hover(move |hovered, ctx, _, _| {
+        ctx.dispatch_typed_action(if hovered {
+            WorkspaceAction::OpenLocalGitCommitHover(hover_hash.clone())
+        } else {
+            WorkspaceAction::DismissLocalGitCommitHover(hover_hash.clone())
+        });
+    })
     .with_cursor(Cursor::PointingHand)
     .on_click(move |ctx, _, _| {
         ctx.dispatch_typed_action(WorkspaceAction::ToggleLocalGitCommitDetails(hash.clone()))
@@ -1194,6 +1274,9 @@ fn graph_row(
             });
             warpui::elements::DispatchEventResult::StopPropagation
         })
+        .finish();
+    let line = SavePosition::new(line, &super::hover::position_id(&commit.hash))
+        .for_single_frame()
         .finish();
     if expanded.is_none() {
         return line;
@@ -1600,45 +1683,5 @@ pub(super) fn count_badge(count: usize, appearance: &Appearance) -> Box<dyn Elem
     )
     .with_width(badge_width)
     .with_height(16.)
-    .finish()
-}
-
-/// "Descartar tudo" under the changes header (VS Code shows it on the group's hover).
-fn discard_all_row(appearance: &Appearance) -> Box<dyn Element> {
-    let theme = appearance.theme();
-    let state = mouse_state("git-discard-all", 0);
-    Hoverable::new(state, move |mouse| {
-        let color = if mouse.is_mouse_over_element() {
-            theme.main_text_color(theme.surface_1())
-        } else {
-            theme.hint_text_color(theme.surface_1())
-        };
-        Container::new(
-            Flex::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(4.)
-                .with_child(sized_icon(Icon::Retry, color, 11.))
-                .with_child(
-                    Text::new_inline(
-                        "Descartar todas as alterações",
-                        appearance.ui_font_family(),
-                        11.,
-                    )
-                    .with_color(color.into())
-                    .finish(),
-                )
-                .finish(),
-        )
-        .with_padding_left(14.)
-        .with_padding_top(2.)
-        .with_padding_bottom(4.)
-        .finish()
-    })
-    .with_cursor(Cursor::PointingHand)
-    .on_click(|ctx, _, _| {
-        ctx.dispatch_typed_action(WorkspaceAction::RequestLocalGitConfirmation(
-            super::GitConfirmation::DiscardAll,
-        ))
-    })
     .finish()
 }

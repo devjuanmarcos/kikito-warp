@@ -67,7 +67,7 @@ use crate::terminal::shared_session::manager::{Manager, ManagerEvent};
 use crate::terminal::shared_session::role_change_modal::RoleChangeOpenSource;
 use crate::terminal::shared_session::{SharedSessionStatus, join_link};
 use crate::terminal::view::Event;
-use crate::terminal::{TerminalManager, TerminalView};
+use crate::terminal::{ShellLaunchData, TerminalManager, TerminalView};
 use crate::view_components::ToastFlavor;
 use crate::workspace::sync_inputs::SyncedInputState;
 use crate::workspace::{PaneViewLocator, WorkspaceRegistry};
@@ -100,6 +100,16 @@ pub struct TerminalPane {
     /// by the `PaneStack`, since the terminal manager is the associated data for
     /// the backing pane view.
     view: ViewHandle<TerminalPaneView>,
+
+    /// Launch details from the snapshot this pane was restored from. They're saved whenever the
+    /// live values are unavailable, notably before the restored shell has started and
+    /// bootstrapped (e.g. while it waits in the startup queue), so such snapshots don't lose them.
+    restored_launch: Option<RestoredTerminalLaunch>,
+}
+
+struct RestoredTerminalLaunch {
+    cwd: Option<String>,
+    shell_launch_data: Option<ShellLaunchData>,
 }
 
 /// Returns the host terminal's `SharedSessionSource`, or `None` if it is
@@ -171,7 +181,20 @@ impl TerminalPane {
             uuid,
             pane_configuration,
             view,
+            restored_launch: None,
         }
+    }
+
+    /// Records the launch details of the snapshot this pane was restored from.
+    pub(in crate::pane_group) fn set_restored_launch(
+        &mut self,
+        cwd: Option<String>,
+        shell_launch_data: Option<ShellLaunchData>,
+    ) {
+        self.restored_launch = Some(RestoredTerminalLaunch {
+            cwd,
+            shell_launch_data,
+        });
     }
 
     /// The [`PaneView<TerminalView>`] for this pane.
@@ -542,10 +565,18 @@ impl PaneContent for TerminalPane {
 
             LeafContents::Terminal(TerminalPaneSnapshot {
                 uuid: self.uuid.clone(),
-                cwd: view.pwd_if_local(app),
+                cwd: view.pwd_if_local(app).or_else(|| {
+                    self.restored_launch
+                        .as_ref()
+                        .and_then(|launch| launch.cwd.clone())
+                }),
                 is_active,
                 is_read_only: view.model.lock().is_read_only(),
-                shell_launch_data: view.shell_launch_data_if_local(app),
+                shell_launch_data: view.shell_launch_data_if_local(app).or_else(|| {
+                    self.restored_launch
+                        .as_ref()
+                        .and_then(|launch| launch.shell_launch_data.clone())
+                }),
                 input_config: Some(current_input_config),
                 llm_model_override,
                 active_profile_id,
@@ -984,10 +1015,12 @@ fn handle_terminal_view_event(
                 let model = session.read(ctx, |view, _| view.model.clone());
 
                 group.terminal_with_open_share_block_modal = Some(terminal_pane_id);
-                group.share_block_modal.update(ctx, |share_modal, ctx| {
-                    share_modal.open_with_model_update(model, *block_id, ctx);
-                    ctx.notify();
-                });
+                group
+                    .share_block_modal(ctx)
+                    .update(ctx, |share_modal, ctx| {
+                        share_modal.open_with_model_update(model, *block_id, ctx);
+                        ctx.notify();
+                    });
                 ctx.notify();
             }
             Event::SendNotification(notification) => {

@@ -25,6 +25,7 @@ use warpui::{AppContext, Entity, ModelContext, ModelHandle, SingletonEntity, Vie
 
 use super::event_loop::EventLoop;
 use super::shell::{ShellStarter, ShellStarterSource};
+use super::shell_startup_queue::ShellStartupQueue;
 use super::spawner::{PtySpawnHooks, PtySpawnMode};
 #[cfg(unix)]
 use super::terminal_attributes::TerminalAttributesPoller;
@@ -46,11 +47,11 @@ use crate::settings::{DebugSettings, PrivacySettings, SshSettings};
 use crate::terminal::available_shells::{AvailableShell, AvailableShells};
 use crate::terminal::color::List as ColorList;
 use crate::terminal::event_listener::ChannelEventListener;
+#[cfg(windows)]
+use crate::terminal::local_tty::RecoverableSession;
 #[cfg(unix)]
 use crate::terminal::local_tty::terminal_attributes::Event as TerminalAttributesPollerEvent;
 use crate::terminal::local_tty::{Pty, PtyOptions};
-#[cfg(windows)]
-use crate::terminal::local_tty::RecoverableSession;
 use crate::terminal::model::session::{Sessions, SessionsEvent};
 #[cfg(unix)]
 use crate::terminal::model::terminal_model::BlockIndex;
@@ -286,6 +287,7 @@ impl<S> TerminalManager<S> {
             chosen_shell,
             BlockSpacing::for_gui(ctx),
             SshRemoteServerSupport::Enabled,
+            true, /* queue_startup */
             ctx,
             create_surface,
             |manager| Box::new(manager),
@@ -327,6 +329,7 @@ impl<S> TerminalManager<S> {
             chosen_shell,
             block_spacing,
             SshRemoteServerSupport::Disabled,
+            false, /* queue_startup */
             ctx,
             create_surface,
             |manager| Box::new(TuiTerminalManager(manager)),
@@ -346,6 +349,7 @@ impl<S> TerminalManager<S> {
         chosen_shell: Option<AvailableShell>,
         block_spacing: BlockSpacing,
         ssh_remote_server_support: SshRemoteServerSupport,
+        queue_startup: bool,
         ctx: &mut AppContext,
         create_surface: impl FnOnce(
             TerminalSurfaceInit,
@@ -552,22 +556,54 @@ impl<S> TerminalManager<S> {
                 move |terminal_manager: &mut Box<dyn TerminalManagerTrait>,
                       shell_starter_source,
                       ctx| {
-                    let Some(terminal_manager) =
-                        TerminalManagerTrait::as_any_mut(terminal_manager.as_mut())
-                            .downcast_mut::<Self>()
-                    else {
+                    let start = move |terminal_manager: &mut Box<dyn TerminalManagerTrait>,
+                                      ctx: &mut ModelContext<Box<dyn TerminalManagerTrait>>| {
+                        let Some(terminal_manager) =
+                            TerminalManagerTrait::as_any_mut(terminal_manager.as_mut())
+                                .downcast_mut::<Self>()
+                        else {
+                            return;
+                        };
+
+                        on_shell_determined(
+                            terminal_manager,
+                            startup_directory,
+                            env_vars,
+                            user_default_shell_unsupported_banner_model_handle,
+                            shell_startup_resources,
+                            shell_starter_source,
+                            ctx,
+                        );
+                    };
+
+                    let surface = TerminalManagerTrait::as_any(terminal_manager.as_ref())
+                        .downcast_ref::<Self>()
+                        .map(|terminal_manager| terminal_manager.view.clone());
+                    let Some(surface) = surface.filter(|_| {
+                        queue_startup && ctx.has_singleton_model::<ShellStartupQueue>()
+                    }) else {
+                        start(terminal_manager, ctx);
                         return;
                     };
 
-                    on_shell_determined(
-                        terminal_manager,
-                        startup_directory,
-                        env_vars,
-                        user_default_shell_unsupported_banner_model_handle,
-                        shell_startup_resources,
-                        shell_starter_source,
-                        ctx,
-                    )
+                    let window_id = surface.window_id(ctx);
+                    let manager = ctx.handle();
+                    let manager_for_liveness = manager.clone();
+                    ShellStartupQueue::handle(ctx).update(ctx, |queue, ctx| {
+                        queue.enqueue(
+                            window_id,
+                            surface.id(),
+                            Box::new(move |ctx: &AppContext| {
+                                manager_for_liveness.upgrade(ctx).is_some()
+                            }),
+                            Box::new(move |ctx: &mut AppContext| {
+                                if let Some(manager) = manager.upgrade(ctx) {
+                                    manager.update(ctx, start);
+                                }
+                            }),
+                            ctx,
+                        );
+                    });
                 },
             );
 
@@ -858,10 +894,17 @@ fn on_shell_determined<S: TerminalSurface>(
 
     #[cfg(windows)]
     let recovery_key = if std::env::var_os("KIKITO_RECOVERY_EXPERIMENTAL").is_some() {
-        match env_vars.get(std::ffi::OsStr::new("WARP_TERMINAL_SESSION_UUID")).and_then(|value| value.to_str()) {
+        match env_vars
+            .get(std::ffi::OsStr::new("WARP_TERMINAL_SESSION_UUID"))
+            .and_then(|value| value.to_str())
+        {
             Some(key) => Some(key.to_owned()),
             None => {
-                on_pty_start_failed(manager, anyhow::anyhow!("terminal recovery requires a pane identifier"), ctx);
+                on_pty_start_failed(
+                    manager,
+                    anyhow::anyhow!("terminal recovery requires a pane identifier"),
+                    ctx,
+                );
                 return;
             }
         }
@@ -869,7 +912,11 @@ fn on_shell_determined<S: TerminalSurface>(
         None
     };
     #[cfg(windows)]
-    let saved_session = match recovery_key.as_deref().map(RecoverableSession::load).transpose() {
+    let saved_session = match recovery_key
+        .as_deref()
+        .map(RecoverableSession::load)
+        .transpose()
+    {
         Ok(session) => session.flatten(),
         Err(error) => {
             on_pty_start_failed(manager, error.into(), ctx);
@@ -877,8 +924,13 @@ fn on_shell_determined<S: TerminalSurface>(
         }
     };
     #[cfg(windows)]
-    let shell_starter = saved_session.as_ref().map(|session| session.shell_starter().clone())
-        .or_else(|| shell_starter_source.map(|source| get_shell_starter_internal(source, bg_executor, auth_state)));
+    let shell_starter = saved_session
+        .as_ref()
+        .map(|session| session.shell_starter().clone())
+        .or_else(|| {
+            shell_starter_source
+                .map(|source| get_shell_starter_internal(source, bg_executor, auth_state))
+        });
     #[cfg(not(windows))]
     let shell_starter = shell_starter_source
         .map(|source| get_shell_starter_internal(source, bg_executor, auth_state));
@@ -972,14 +1024,17 @@ fn on_shell_determined<S: TerminalSurface>(
     #[cfg(windows)]
     let event_loop_tx = manager.event_loop_tx.clone();
     #[cfg(windows)]
-    let needs_init_script = recovery_session.as_ref().is_none_or(RecoverableSession::needs_start);
+    let needs_init_script = recovery_session
+        .as_ref()
+        .is_none_or(RecoverableSession::needs_start);
     #[cfg(not(windows))]
     let needs_init_script = true;
     let init_result = if needs_init_script {
         manager.enqueue_init_script(&shell_starter, generated_session_id)
     } else {
         Ok(())
-    }.context("Failed to write shell init script to the pty");
+    }
+    .context("Failed to write shell init script to the pty");
     if let Err(error) = init_result {
         #[cfg(windows)]
         if let Some(session) = &recovery_session {
@@ -992,17 +1047,29 @@ fn on_shell_determined<S: TerminalSurface>(
     #[cfg(windows)]
     if let Some(mut session) = recovery_session.take() {
         let (options, _) = TerminalManager::<S>::pty_options(
-            startup_directory, shell_starter, env_vars, model, ctx,
+            startup_directory,
+            shell_starter,
+            env_vars,
+            model,
+            ctx,
         );
         ctx.spawn(
             async move { session.open(options, event_loop_tx) },
             move |manager: &mut Box<dyn TerminalManagerTrait>, result, ctx| {
-                let Some(manager) = TerminalManagerTrait::as_any_mut(manager.as_mut()).downcast_mut::<TerminalManager<S>>() else {
+                let Some(manager) = TerminalManagerTrait::as_any_mut(manager.as_mut())
+                    .downcast_mut::<TerminalManager<S>>()
+                else {
                     return;
                 };
                 match result {
                     Ok(pty) if ctx.is_window_open(manager.view.window_id(ctx)) => {
-                        finish_pty_startup(manager, pty, shell_startup_resources, shell_launch_data, ctx);
+                        finish_pty_startup(
+                            manager,
+                            pty,
+                            shell_startup_resources,
+                            shell_launch_data,
+                            ctx,
+                        );
                     }
                     Ok(_) => {}
                     Err(error) => on_pty_start_failed(manager, error.into(), ctx),
@@ -1028,7 +1095,13 @@ fn on_shell_determined<S: TerminalSurface>(
         }
     };
 
-    finish_pty_startup(manager, pty, shell_startup_resources, shell_launch_data, ctx);
+    finish_pty_startup(
+        manager,
+        pty,
+        shell_startup_resources,
+        shell_launch_data,
+        ctx,
+    );
 }
 
 fn on_pty_start_failed<S: TerminalSurface>(
@@ -1039,7 +1112,9 @@ fn on_pty_start_failed<S: TerminalSurface>(
     <S as Entity>::Event: PtyIntentEvent,
 {
     report_error!(&error);
-    manager.view.update(ctx, |surface, ctx| surface.on_pty_spawn_failed(error, ctx));
+    manager
+        .view
+        .update(ctx, |surface, ctx| surface.on_pty_spawn_failed(error, ctx));
     manager.model().lock().exit(ExitReason::PtySpawnFailed);
 }
 
@@ -1052,7 +1127,12 @@ fn finish_pty_startup<S: TerminalSurface>(
 ) where
     <S as Entity>::Event: PtyIntentEvent,
 {
-    let ShellStartupResources { event_loop_rx, channel_event_proxy, #[cfg(unix)] model_events } = resources;
+    let ShellStartupResources {
+        event_loop_rx,
+        channel_event_proxy,
+        #[cfg(unix)]
+        model_events,
+    } = resources;
     let model = manager.model();
 
     let pid = pty.get_pid();
@@ -1151,7 +1231,8 @@ impl<S> TerminalManager<S> {
         #[cfg(windows)] event_loop_tx: mio_channel::Sender<Message>,
         ctx: &mut AppContext,
     ) -> anyhow::Result<Pty> {
-        let (options, hooks) = Self::pty_options(startup_directory, shell_starter, env_vars, model, ctx);
+        let (options, hooks) =
+            Self::pty_options(startup_directory, shell_starter, env_vars, model, ctx);
         Pty::new(
             options,
             &hooks,

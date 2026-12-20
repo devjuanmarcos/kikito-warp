@@ -13,6 +13,7 @@ use claude::ClaudeCodePluginManager;
 use codex::CodexPluginManager;
 use gemini::GeminiPluginManager;
 use opencode::OpenCodePluginManager;
+use warp_core::channel::Channel;
 
 use crate::features::FeatureFlag;
 use crate::terminal::CLIAgent;
@@ -200,12 +201,12 @@ pub(crate) trait CliAgentPluginManager: Send + Sync {
 
     /// Toast message shown after a successful auto-install.
     fn install_success_message(&self) -> &'static str {
-        "Plugin do Warp instalado. Reinicie a sessão para ativá-lo."
+        "Plugin do Kikito instalado. Reinicie a sessão para ativá-lo."
     }
 
     /// Toast message shown after a successful auto-update.
     fn update_success_message(&self) -> &'static str {
-        "Plugin do Warp atualizado. Reinicie a sessão para ativá-lo."
+        "Plugin do Kikito atualizado. Reinicie a sessão para ativá-lo."
     }
 
     /// Manual installation instructions for the modal UI.
@@ -233,6 +234,20 @@ pub(crate) trait CliAgentPluginManager: Send + Sync {
     /// platform plugin or need distinct update behavior.
     async fn update_platform_plugin(&self) -> Result<(), PluginInstallError> {
         self.install_platform_plugin().await
+    }
+}
+
+/// Whether builds on `channel` offer to install or update the Warp notification plugin.
+pub(crate) fn offers_plugin_install(channel: Channel) -> bool {
+    match channel {
+        // The open-source build (Kikito) does not ship or update the upstream Warp plugin, so
+        // its install/update chip would nag users with a plugin this build does not maintain.
+        Channel::Oss => false,
+        Channel::Stable
+        | Channel::Preview
+        | Channel::Dev
+        | Channel::Local
+        | Channel::Integration => true,
     }
 }
 

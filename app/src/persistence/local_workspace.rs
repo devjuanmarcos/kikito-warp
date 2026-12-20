@@ -348,6 +348,14 @@ pub(super) fn apply(
             Ok(())
         }),
         LocalWorkspaceOperation::DeleteOrganization(id) => connection.transaction(|connection| {
+            #[cfg(feature = "project-browser")]
+            {
+                let projects = local_workspace_projects::table
+                    .filter(local_workspace_projects::organization_id.eq(id))
+                    .select(local_workspace_projects::id)
+                    .load::<i32>(connection)?;
+                remove_browser_projects(connection, projects)?;
+            }
             let selected_organization = local_workspace_state::table
                 .find(1)
                 .select(local_workspace_state::selected_organization_id)
@@ -384,6 +392,8 @@ pub(super) fn apply(
             Ok(())
         }),
         LocalWorkspaceOperation::DeleteProject(id) => connection.transaction(|connection| {
+            #[cfg(feature = "project-browser")]
+            remove_browser_projects(connection, [id])?;
             let deleted =
                 diesel::delete(local_workspace_projects::table.find(id)).execute(connection)?;
             if deleted != 1 {
@@ -392,6 +402,24 @@ pub(super) fn apply(
             Ok(())
         }),
     }
+}
+
+#[cfg(feature = "project-browser")]
+fn remove_browser_projects(
+    connection: &mut SqliteConnection,
+    ids: impl IntoIterator<Item = i32>,
+) -> Result<()> {
+    let projects = ids
+        .into_iter()
+        .map(|id| {
+            u64::try_from(id)
+                .ok()
+                .and_then(project_browser::ProjectId::new)
+                .ok_or_else(|| anyhow::anyhow!("invalid workspace project identity"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    persistence::project_browser::remove_projects(connection, projects)?;
+    Ok(())
 }
 
 fn validate_organization_visuals(accent_color: &str, image_data: Option<&[u8]>) -> Result<()> {

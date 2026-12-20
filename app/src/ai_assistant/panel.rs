@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -128,6 +129,11 @@ pub struct AIAssistantPanelView {
 
     resizable_state_handle: ResizableStateHandle,
     mouse_state_handles: MouseStateHandles,
+
+    /// Whether the once-a-minute refresh timer is pending.
+    tick_scheduled: bool,
+    /// Set by every render so the refresh timer can stop once the panel is no longer shown.
+    rendered_since_tick: Cell<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -250,9 +256,10 @@ impl AIAssistantPanelView {
 
             resizable_state_handle,
             mouse_state_handles: Default::default(),
+            tick_scheduled: false,
+            rendered_since_tick: Cell::new(false),
         };
 
-        panel.tick(ctx);
         panel.on_active_session_change(active_session_model, ctx);
         panel
     }
@@ -273,16 +280,30 @@ impl AIAssistantPanelView {
         });
     }
 
-    // Every minute, we re-render to make the next refresh time tick.
-    fn tick(&self, ctx: &mut ViewContext<Self>) {
+    /// Starts the once-a-minute re-render that keeps the next refresh time current. The panel
+    /// is built eagerly but rarely shown, so the timer only runs while it keeps being rendered.
+    fn ensure_ticking(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.tick_scheduled {
+            return;
+        }
+        self.tick_scheduled = true;
+        self.rendered_since_tick.set(true);
+        Self::schedule_tick(ctx);
+    }
+
+    fn schedule_tick(ctx: &mut ViewContext<Self>) {
         ctx.spawn(
             async move { Timer::after(Duration::from_secs(60)).await },
             |view, _, ctx| {
+                if !view.rendered_since_tick.replace(false) {
+                    view.tick_scheduled = false;
+                    return;
+                }
                 view.transcript_view.update(ctx, |_, ctx| {
                     ctx.notify();
                 });
                 ctx.notify();
-                view.tick(ctx);
+                Self::schedule_tick(ctx);
             },
         );
     }
@@ -1077,6 +1098,7 @@ impl View for AIAssistantPanelView {
     }
 
     fn on_focus(&mut self, focus_ctx: &FocusContext, ctx: &mut ViewContext<Self>) {
+        self.ensure_ticking(ctx);
         if focus_ctx.is_self_focused() {
             match &self.focus_state {
                 PanelFocusState::Editor => {
@@ -1092,6 +1114,7 @@ impl View for AIAssistantPanelView {
     }
 
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
+        self.rendered_since_tick.set(true);
         let appearance = Appearance::as_ref(app);
         let mut panel = Flex::column().with_main_axis_size(MainAxisSize::Max);
 

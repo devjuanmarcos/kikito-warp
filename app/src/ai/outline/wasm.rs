@@ -25,7 +25,11 @@ impl RepoOutlines {
     pub fn is_directory_indexed(&self, _directory: &Path) -> bool {
         false
     }
+
+    pub fn observe_active_sessions(&mut self, _ctx: &mut ModelContext<Self>) {}
 }
+
+pub fn ensure_indexed_for_path(_path: &Path, _ctx: &mut warpui::AppContext) {}
 
 impl Entity for RepoOutlines {
     type Event = ();

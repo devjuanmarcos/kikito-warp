@@ -27,10 +27,13 @@ fn main() -> Result<()> {
     println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
     println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_FAMILY");
 
+    ensure_build_output_inside_workspace()?;
+
     let target_os = env::var("CARGO_CFG_TARGET_OS")?;
     let target_family = env::var("CARGO_CFG_TARGET_FAMILY")?;
 
     add_features(&target_family, &target_os);
+    embed_release_build_metadata();
 
     if target_os == "macos" && target_family != "wasm" {
         println!("cargo:rustc-link-lib=framework=MetalKit");
@@ -226,6 +229,75 @@ fn get_build_profile_name() -> String {
         .expect("could not get profile name")
         .to_string_lossy()
         .into_owned()
+}
+
+/// Embeds the commit (`KIKITO_GIT_COMMIT`, suffixed with `-dirty` when tracked files have
+/// uncommitted changes) and its commit date (`KIKITO_BUILD_DATE`, `YYYY-MM-DD`) shown on the About
+/// page. Explicit values of those variables win. Otherwise git is only queried for builds that
+/// carry a `GIT_RELEASE_TAG`, so everyday builds are not recompiled on every commit.
+fn embed_release_build_metadata() {
+    println!("cargo:rerun-if-env-changed=GIT_RELEASE_TAG");
+    println!("cargo:rerun-if-env-changed=KIKITO_GIT_COMMIT");
+    println!("cargo:rerun-if-env-changed=KIKITO_BUILD_DATE");
+
+    let is_release_build = env::var("GIT_RELEASE_TAG").is_ok_and(|tag| !tag.trim().is_empty());
+    let override_value = |name: &str| env::var(name).ok().filter(|value| !value.trim().is_empty());
+
+    if is_release_build {
+        rerun_when_git_head_moves();
+    }
+
+    let commit = override_value("KIKITO_GIT_COMMIT").or_else(|| {
+        is_release_build
+            .then(git_commit_with_dirty_marker)
+            .flatten()
+    });
+    let date = override_value("KIKITO_BUILD_DATE").or_else(|| {
+        is_release_build
+            .then(|| git_output(&["log", "-1", "--format=%cs", "HEAD"]))
+            .flatten()
+    });
+
+    if let Some(commit) = commit {
+        println!("cargo:rustc-env=KIKITO_GIT_COMMIT={}", commit.trim());
+    }
+    if let Some(date) = date {
+        println!("cargo:rustc-env=KIKITO_BUILD_DATE={}", date.trim());
+    }
+}
+
+fn git_output(args: &[&str]) -> Option<String> {
+    let output = Command::new("git").args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8(output.stdout).ok()?;
+    let trimmed = stdout.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn git_commit_with_dirty_marker() -> Option<String> {
+    let commit = git_output(&["rev-parse", "--short", "HEAD"])?;
+    let is_dirty = git_output(&["status", "--porcelain", "--untracked-files=no"]).is_some();
+    Some(if is_dirty {
+        format!("{commit}-dirty")
+    } else {
+        commit
+    })
+}
+
+fn rerun_when_git_head_moves() {
+    let mut watched = vec![git_output(&["rev-parse", "--git-path", "HEAD"])];
+    if let Some(head_ref) = git_output(&["symbolic-ref", "-q", "HEAD"]) {
+        watched.push(git_output(&["rev-parse", "--git-path", &head_ref]));
+    }
+    watched.push(git_output(&["rev-parse", "--git-path", "packed-refs"]));
+    // Cargo reruns the build script on every build when a watched path does not exist.
+    for path in watched.into_iter().flatten() {
+        if Path::new(&path).exists() {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
 }
 
 fn add_features(target_family: &str, target_os: &str) {
@@ -549,4 +621,29 @@ END
     embed_resource::compile(resource_file_path, embed_resource::NONE)
         .manifest_required()
         .unwrap_or_else(|err| panic!("Unable to embed resource file: {err:#}"));
+}
+
+/// Build output (`CARGO_TARGET_DIR`) must stay inside the workspace: builds redirected to other
+/// folders were left behind across the disk and never cleaned up. Set
+/// `KIKITO_ALLOW_EXTERNAL_TARGET=1` to opt out deliberately.
+fn ensure_build_output_inside_workspace() -> Result<()> {
+    println!("cargo:rerun-if-env-changed=KIKITO_ALLOW_EXTERNAL_TARGET");
+    if env::var_os("KIKITO_ALLOW_EXTERNAL_TARGET").is_some_and(|value| value == "1") {
+        return Ok(());
+    }
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
+    let workspace = manifest_dir
+        .parent()
+        .unwrap_or(&manifest_dir)
+        .canonicalize()?;
+    let out_dir = PathBuf::from(env::var("OUT_DIR")?).canonicalize()?;
+    anyhow::ensure!(
+        out_dir.starts_with(&workspace),
+        "a saída do build ({}) está fora do projeto ({}). Remova CARGO_TARGET_DIR ou aponte-o \
+         para uma pasta dentro do projeto, como {}.",
+        out_dir.display(),
+        workspace.display(),
+        workspace.join("target").display()
+    );
+    Ok(())
 }

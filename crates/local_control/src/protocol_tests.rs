@@ -163,8 +163,8 @@ fn malformed_and_removed_action_names_are_not_deserialized() {
 }
 
 #[test]
-fn catalog_has_exactly_84_retained_actions() {
-    assert_eq!(ActionKind::ALL.len(), 84);
+fn catalog_has_exactly_85_retained_actions() {
+    assert_eq!(ActionKind::ALL.len(), 85);
 }
 
 #[test]
@@ -189,6 +189,10 @@ fn direct_surface_actions_have_stable_names() {
     assert_eq!(
         ActionKind::SurfaceGlobalSearchOpen.as_str(),
         "surface.global_search.open"
+    );
+    assert_eq!(
+        ActionKind::SurfaceBrowserOpen.as_str(),
+        "surface.browser.open"
     );
     assert_eq!(
         ActionKind::SurfaceConversationListOpen.as_str(),
@@ -224,4 +228,23 @@ fn implemented_catalog_contains_all_retained_actions() {
         .map(|metadata| metadata.kind)
         .collect::<Vec<_>>();
     assert_eq!(actions, ActionKind::ALL);
+}
+
+#[test]
+fn browser_open_params_accept_query_only_and_terminal_session() {
+    let query_only: BrowserOpenParams =
+        serde_json::from_value(serde_json::json!({ "query": "example.com" })).unwrap();
+    assert_eq!(query_only.query.as_deref(), Some("example.com"));
+    assert_eq!(query_only.terminal_session, None);
+
+    let session = "6f1c2c1e-6d4b-4f0b-9b52-3a7e2f0f9a10";
+    let owned: BrowserOpenParams = serde_json::from_value(
+        serde_json::json!({ "query": "example.com", "terminal_session": session }),
+    )
+    .unwrap();
+    assert_eq!(owned.terminal_session.as_deref(), Some(session));
+
+    assert!(
+        serde_json::from_value::<BrowserOpenParams>(serde_json::json!({ "url": "x" })).is_err()
+    );
 }

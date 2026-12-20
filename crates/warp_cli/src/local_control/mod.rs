@@ -448,6 +448,10 @@ pub enum SurfaceCommand {
     /// Open agent management.
     #[command(subcommand)]
     AgentManagement(SurfaceOpenCommand),
+
+    /// Open the project browser, optionally with a new tab for a URL or search.
+    #[command(subcommand)]
+    Browser(SurfaceQueryCommand),
 }
 
 #[derive(Debug, Clone, Subcommand)]

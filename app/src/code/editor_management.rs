@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 use ai::skills::SkillReference;
@@ -100,6 +99,12 @@ impl CodeEditorStatus {
 
 #[derive(Debug, Hash, Eq, PartialEq, Clone, Serialize, Deserialize)]
 pub enum CodeSource {
+    #[cfg(not(target_family = "wasm"))]
+    GitDiff {
+        repository: PathBuf,
+        path: PathBuf,
+        comparison: crate::local_git::GitDiffComparison,
+    },
     /// A new code pane not attached to an existing file.
     New {
         /// When the new file is saved, open the file picker to this directory.
@@ -132,6 +137,8 @@ pub enum CodeSource {
 impl CodeSource {
     pub fn default_directory(&self) -> Option<&PathBuf> {
         match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::GitDiff { .. } => None,
             Self::New {
                 default_directory, ..
             } => default_directory.as_ref(),
@@ -147,6 +154,8 @@ impl CodeSource {
 
     pub fn path(&self) -> Option<PathBuf> {
         match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::GitDiff { .. } => None,
             Self::New { .. } | Self::AIAction { .. } => None,
             Self::FileTree { location, .. } | Self::CommandPalette { location, .. } => {
                 match location {
@@ -176,6 +185,8 @@ impl CodeSource {
     /// a file — local or remote.
     pub fn location(&self) -> Option<LocalOrRemotePath> {
         match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::GitDiff { .. } => None,
             Self::New { .. } | Self::AIAction { .. } => None,
             Self::FileTree { location } | Self::CommandPalette { location } => {
                 Some(location.clone())
@@ -215,6 +226,8 @@ impl CodeSource {
     /// Returns the variant name as a string for telemetry purposes.
     pub fn telemetry_source_name(&self) -> &'static str {
         match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::GitDiff { .. } => "git_diff",
             Self::New { .. } => "new",
             Self::Link { .. } => "link",
             Self::AIAction { .. } => "ai_action",
@@ -237,6 +250,10 @@ impl CodeSource {
     /// `AIAction` is ephemeral (tied to a live conversation) and should not
     /// be restored.
     pub fn is_restorable(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        if matches!(self, Self::GitDiff { .. }) {
+            return false;
+        }
         !matches!(
             self,
             Self::AIAction { .. }
@@ -275,10 +292,20 @@ pub enum CodeManagerEvent {
 /// 2) Allow other sources to listen for events emitted when code pane is closed.
 #[derive(Default)]
 pub struct CodeManager {
-    source_to_pane_data: HashMap<CodeSource, CodePaneData>,
+    source_to_pane_data: HashMap<CodeSource, Vec<CodePaneData>>,
 }
 
 impl CodeManager {
+    pub(crate) fn locator_for_source(
+        &self,
+        source: &CodeSource,
+        window_id: WindowId,
+    ) -> Option<PaneViewLocator> {
+        self.source_to_pane_data
+            .get(&source.omit_line_col())
+            .and_then(|panes| panes.iter().find(|data| data.window_id == window_id))
+            .map(|data| data.locator)
+    }
     /// Register a new pane in the code manager.
     pub fn register_pane(
         &mut self,
@@ -287,23 +314,36 @@ impl CodeManager {
         pane_id: PaneId,
         source: CodeSource,
     ) {
-        let entry = self.source_to_pane_data.entry(source.omit_line_col());
-        if let Entry::Vacant(entry) = entry {
-            entry.insert(CodePaneData {
-                window_id,
-                locator: PaneViewLocator {
-                    pane_group_id,
-                    pane_id,
-                },
-            });
+        let panes = self
+            .source_to_pane_data
+            .entry(source.omit_line_col())
+            .or_default();
+        let data = CodePaneData {
+            window_id,
+            locator: PaneViewLocator {
+                pane_group_id,
+                pane_id,
+            },
+        };
+        if let Some(existing) = panes
+            .iter_mut()
+            .find(|pane| pane.locator.pane_id == pane_id)
+        {
+            *existing = data;
         } else {
-            log::warn!("Ignoring duplicate code pane registration");
+            panes.push(data);
         }
     }
 
     /// De-register an open code pane when it's removed from a pane group.
-    pub fn deregister_pane(&mut self, source: &CodeSource) {
-        self.source_to_pane_data.remove(&source.omit_line_col());
+    pub fn deregister_pane(&mut self, source: &CodeSource, pane_id: PaneId) {
+        let source = source.omit_line_col();
+        if let Some(panes) = self.source_to_pane_data.get_mut(&source) {
+            panes.retain(|pane| pane.locator.pane_id != pane_id);
+            if panes.is_empty() {
+                self.source_to_pane_data.remove(&source);
+            }
+        }
     }
 
     /// Returns the locator for a code pane that already has the given `LocalOrRemotePath`
@@ -315,11 +355,10 @@ impl CodeManager {
     ) -> Option<PaneViewLocator> {
         self.source_to_pane_data
             .iter()
-            .find(|(source, data)| {
-                data.locator.pane_group_id == pane_group_id
-                    && source.location().as_ref() == Some(location)
-            })
-            .map(|(_, data)| data.locator)
+            .filter(|(source, _)| source.location().as_ref() == Some(location))
+            .flat_map(|(_, panes)| panes)
+            .find(|data| data.locator.pane_group_id == pane_group_id)
+            .map(|data| data.locator)
     }
 
     // Allow dead_code here for wasm compilation
@@ -342,3 +381,7 @@ impl Entity for CodeManager {
 }
 
 impl SingletonEntity for CodeManager {}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[path = "editor_management_tests.rs"]
+mod tests;

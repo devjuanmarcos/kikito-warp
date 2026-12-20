@@ -17,6 +17,7 @@ use winreg::{RegKey, RegValue};
 
 use crate::focus_env::{FOCUS_URL_ENV, TERMINAL_SESSION_UUID_ENV};
 use crate::local_tty::PtyOptions;
+use crate::local_tty::inherited_env::is_inherited_claude_code_session_var;
 use crate::local_tty::shell::{ShellStarter, extra_path_entries, ssh_socket_dir};
 
 const HONOR_PS1_NAME: &str = "WARP_HONOR_PS1";
@@ -42,6 +43,7 @@ struct EnvEntry {
 pub(super) fn get_shell_environment_variables(options: &PtyOptions) -> Vec<u16> {
     // We map based on lowercase keys to account for case-insensitivity of env vars on Windows.
     let mut env: BTreeMap<OsString, EnvEntry> = std::env::vars_os()
+        .filter(|(key, _)| !is_inherited_claude_code_session_var(key))
         .map(|(key, value)| {
             (
                 map_key(key.clone()),

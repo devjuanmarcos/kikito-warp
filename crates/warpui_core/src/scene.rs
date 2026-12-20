@@ -35,6 +35,7 @@ pub struct Layer {
     pub glyphs: Vec<Glyph>,
     pub icons: Vec<Icon>,
     pub click_through: bool,
+    pub native_surface_bounds: Option<RectF>,
 }
 
 /// Clip bounds to use for a layer.
@@ -462,6 +463,15 @@ impl Scene {
             ZIndex::Normal(_) => self.push_normal_layer(layer),
             ZIndex::Overlay(_) => self.push_overlay_layer(layer),
         }
+    }
+
+    /// Clears the UI backing surface behind native content, preserving inherited clipping.
+    pub fn start_native_surface_layer(&mut self, bounds: RectF) {
+        Self::validate_rect(&bounds, None);
+        self.start_layer(ClipBounds::BoundedByActiveLayerAnd(bounds));
+        let layer = self.active_layer();
+        layer.native_surface_bounds = Some(bounds);
+        layer.record_hit_rect(bounds);
     }
 
     pub(crate) fn start_overlay_layer(&mut self, bounds: ClipBounds) {

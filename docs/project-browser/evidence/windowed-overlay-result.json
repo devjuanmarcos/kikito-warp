@@ -1,0 +1,25 @@
+{
+  "status": "overlay-occluded",
+  "pixels": {
+    "reference": [
+      255,
+      0,
+      255
+    ],
+    "width": 1280,
+    "pageReference": [
+      0,
+      200,
+      0
+    ],
+    "overPage": [
+      0,
+      200,
+      0
+    ],
+    "scale": 1,
+    "height": 800
+  },
+  "artifacts": "D:\\DEVJUANMARCOS\\PROJETOS\\KIKITO WARP\\target\\project-browser-composition/run-crNHLU",
+  "scope": "Physical host overlay visibility only; input, DPI variants, IME and accessibility remain unverified."
+}

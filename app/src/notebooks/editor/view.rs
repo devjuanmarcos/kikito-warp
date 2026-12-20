@@ -426,7 +426,8 @@ pub fn init(app: &mut AppContext) {
         .with_key_binding("meta-b"),
         EditableBinding::new("editor_view:up", "Move cursor up", EditorViewAction::MoveUp)
             .with_context_predicate(text_entry.clone())
-            .with_key_binding("ctrl-p"),
+            // On Windows and Linux `ctrl-p` opens the workspace's "Ir para projeto" modal.
+            .with_mac_key_binding("ctrl-p"),
         EditableBinding::new(
             "editor_view:down",
             "Move cursor down",

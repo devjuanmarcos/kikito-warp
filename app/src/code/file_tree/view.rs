@@ -249,6 +249,10 @@ pub struct FileTreeView {
     repository_metadata_model: ModelHandle<RepoMetadataModel>,
     #[cfg(feature = "local_fs")]
     is_active: bool,
+    /// Whether the last displayed root should be expanded once the tree becomes active, because
+    /// it changed while the tree was inactive and its contents weren't loaded.
+    #[cfg(feature = "local_fs")]
+    expand_last_directory_on_activate: bool,
     /// Identifier of the currently selected item
     selected_item: Option<FileTreeIdentifier>,
     /// State for the UniformList
@@ -363,7 +367,8 @@ impl FileTreeView {
                 .filter(|p| !self.root_directories.get(p).is_some_and(|r| r.is_remote()))
                 .cloned()
                 .collect();
-            self.update_directory_contents(&local_dirs, false, ctx);
+            let expand_last_directory = std::mem::take(&mut self.expand_last_directory_on_activate);
+            self.update_directory_contents(&local_dirs, expand_last_directory, ctx);
 
             // Catch up on remote roots already in root_directories whose
             // content may have changed while inactive. We only refresh
@@ -710,6 +715,8 @@ impl FileTreeView {
             repository_metadata_model,
             #[cfg(feature = "local_fs")]
             is_active: false,
+            #[cfg(feature = "local_fs")]
+            expand_last_directory_on_activate: false,
             selected_item: None,
             list_state: UniformListState::new(),
             scroll_state: ScrollStateHandle::default(),
@@ -1068,14 +1075,24 @@ impl FileTreeView {
         // `set_remote_root_directories` and must not be passed to
         // `update_directory_contents` which would overwrite their
         // remote-backed entry with an empty local lazy-loaded one.
+        // While inactive, loading contents would clone each repo's whole tree on every directory
+        // change for a panel nobody sees; activation loads them instead.
         #[cfg(feature = "local_fs")]
-        {
+        if self.is_active {
             let local_displayed: Vec<_> = new_displayed
                 .iter()
                 .filter(|p| !self.root_directories.get(p).is_some_and(|r| r.is_remote()))
                 .cloned()
                 .collect();
             self.update_directory_contents(&local_displayed, new_last_directory, ctx);
+        } else {
+            // Placeholder entries keep the folder expansions applied below until activation.
+            for root_path in &new_displayed {
+                self.root_directories
+                    .entry(root_path.clone())
+                    .or_insert_with(|| Self::empty_root_directory(root_path));
+            }
+            self.expand_last_directory_on_activate |= new_last_directory;
         }
 
         // Auto-expand the ancestor chain down to each absorbed descendant.
@@ -1293,13 +1310,7 @@ impl FileTreeView {
         for root_path in paths {
             self.root_directories
                 .entry(root_path.clone())
-                .or_insert_with(|| RootDirectory {
-                    entry: Self::create_empty_entry(root_path),
-                    expanded_folders: HashSet::new(),
-                    items: Vec::new(),
-                    item_states: HashMap::new(),
-                    remote_host_id: None,
-                });
+                .or_insert_with(|| Self::empty_root_directory(root_path));
             let root_local = root_path.to_local_path_lossy();
             if let Some(repo_root) = DetectedRepositories::as_ref(ctx)
                 .get_root_for_path(&LocalOrRemotePath::Local(root_local))
@@ -1368,6 +1379,17 @@ impl FileTreeView {
 
         self.rebuild_flattened_items();
         ctx.notify();
+    }
+
+    #[cfg(feature = "local_fs")]
+    fn empty_root_directory(root_path: &StandardizedPath) -> RootDirectory {
+        RootDirectory {
+            entry: Self::create_empty_entry(root_path),
+            expanded_folders: HashSet::new(),
+            items: Vec::new(),
+            item_states: HashMap::new(),
+            remote_host_id: None,
+        }
     }
 
     fn ensure_loaded_path(

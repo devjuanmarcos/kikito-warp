@@ -47,6 +47,9 @@ impl ImportedConfigModel {
         use itertools::Itertools;
         use strum::IntoEnumIterator;
         self.started = true;
+        if !TerminalType::iter().any(|terminal_type| is_terminal_type_searchable(&terminal_type)) {
+            return;
+        }
 
         let loaded_system_fonts = warpui::fonts::Cache::handle(ctx)
             .update(ctx, |font_cache, ctx| font_cache.all_system_fonts(ctx));
@@ -56,12 +59,7 @@ impl ImportedConfigModel {
                 .map(|(_family_id, font_info)| font_info)
                 .collect_vec();
             let fonts_ref = Arc::new(fonts);
-            for terminal_type in TerminalType::iter() {
-                if terminal_type == TerminalType::Alacritty
-                    && !FeatureFlag::AlacrittySettingsImport.is_enabled()
-                {
-                    continue;
-                }
+            for terminal_type in TerminalType::iter().filter(is_terminal_type_searchable) {
                 let fonts_ref_clone = Arc::clone(&fonts_ref);
                 ctx.spawn(
                     async move {
@@ -77,6 +75,17 @@ impl ImportedConfigModel {
 
     pub fn is_started(&self) -> bool {
         self.started
+    }
+
+    /// Starts searching for settings to import unless a search already ran.
+    #[cfg(feature = "local_fs")]
+    pub fn ensure_search_started(&mut self, ctx: &mut ModelContext<Self>) {
+        if !self.started
+            && warp_core::channel::ChannelState::channel()
+                != warp_core::channel::Channel::Integration
+        {
+            self.search_for_settings_to_import(ctx);
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -242,14 +251,16 @@ impl ImportedConfigModel {
 
     pub fn finished_searching_for_settings(&self) -> bool {
         TerminalType::iter()
-            .filter(|terminal_type| {
-                if !FeatureFlag::AlacrittySettingsImport.is_enabled() {
-                    *terminal_type != TerminalType::Alacritty
-                } else {
-                    true
-                }
-            })
+            .filter(is_terminal_type_searchable)
             .all(|terminal| self.parsed_terminals.contains_key(&terminal))
+    }
+}
+
+fn is_terminal_type_searchable(terminal_type: &TerminalType) -> bool {
+    match terminal_type {
+        TerminalType::Alacritty => FeatureFlag::AlacrittySettingsImport.is_enabled(),
+        #[cfg(target_os = "macos")]
+        TerminalType::ITerm => true,
     }
 }
 

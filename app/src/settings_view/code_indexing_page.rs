@@ -283,10 +283,9 @@ impl CodeIndexingPageView {
         );
 
         // Subscribe to PersistedWorkspaceEvent to handle suggested server detection
-        // and installation status updates. We don't scan for suggested servers
-        // here — PersistedWorkspace::new() already kicks off detection at startup
-        // and emits AvailableServersDetected for each workspace, which the
-        // subscription below handles.
+        // and installation status updates. The startup scan for suggested servers is
+        // deferred until this page is selected (see `on_page_selected`), and emits
+        // AvailableServersDetected for each workspace, which the subscription below handles.
         let persisted = PersistedWorkspace::handle(ctx);
 
         ctx.subscribe_to_model(&persisted, move |me, _model, event, ctx| match event {
@@ -2316,6 +2315,8 @@ impl SettingsPageMeta for CodeIndexingPageView {
             TeamUpdateManager::handle(ctx)
                 .update(ctx, |manager, ctx| manager.refresh_workspace_metadata(ctx)),
         );
+        #[cfg(feature = "local_fs")]
+        PersistedWorkspace::handle(ctx).update(ctx, |model, ctx| model.run_deferred_lsp_scans(ctx));
     }
 
     fn scroll_to_widget(&mut self, widget_id: &'static str) {

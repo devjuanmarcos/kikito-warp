@@ -1,5 +1,6 @@
 #[cfg(not(test))]
 use std::env::var_os;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use itertools::Itertools;
@@ -35,22 +36,27 @@ const KEYBINDINGS_FILE_NAME: &str = "keybindings.yaml";
 /// Load all stored custom keybindings into the UI framework so that they are used
 #[cfg(not(test))]
 pub fn load_custom_keybindings(app: &mut AppContext) {
-    if let Some(keybindings) = read_custom_keybindings() {
-        for (name, trigger) in keybindings.0 {
-            let keybinding_type = UserDefinedKeybinding::try_from(trigger.clone());
+    let keybindings = match read_custom_keybindings_from(&keybinding_file_path()) {
+        Ok(keybindings) => keybindings,
+        Err(e) => {
+            log::warn!("Unable to load custom keybindings: {e:#}");
+            return;
+        }
+    };
+    for (name, trigger) in keybindings.0 {
+        let keybinding_type = UserDefinedKeybinding::try_from(trigger.clone());
 
-            match keybinding_type {
-                Ok(UserDefinedKeybinding::Removed) => {
-                    app.set_custom_trigger(name, Trigger::Empty);
-                }
-                Ok(UserDefinedKeybinding::Keystrokes(keystrokes)) => {
-                    app.set_custom_trigger(name, Trigger::Keystrokes(keystrokes.to_vec()));
-                }
-                Err(e) => {
-                    log::warn!(
-                        "Tried to load an unparsable keybinding of {trigger:?} for action: {name}. error: {e}"
-                    );
-                }
+        match keybinding_type {
+            Ok(UserDefinedKeybinding::Removed) => {
+                app.set_custom_trigger(name, Trigger::Empty);
+            }
+            Ok(UserDefinedKeybinding::Keystrokes(keystrokes)) => {
+                app.set_custom_trigger(name, Trigger::Keystrokes(keystrokes.to_vec()));
+            }
+            Err(e) => {
+                log::warn!(
+                    "Tried to load an unparsable keybinding of {trigger:?} for action: {name}. error: {e}"
+                );
             }
         }
     }
@@ -68,10 +74,9 @@ pub fn write_custom_keybinding(name: String, keybinding: UserDefinedKeybinding) 
         return;
     }
 
-    let mut map = read_custom_keybindings().unwrap_or_default();
-
-    map.0.insert(name, keybinding.into());
-    save_custom_keybindings(map);
+    update_custom_keybindings(|map| {
+        map.0.insert(name, keybinding.into());
+    });
 }
 
 /// Remove a custom keybinding from disk.
@@ -86,34 +91,24 @@ where
         return;
     }
 
-    let mut map = read_custom_keybindings().unwrap_or_default();
-
-    map.0.remove(name.as_ref());
-    save_custom_keybindings(map);
+    update_custom_keybindings(|map| {
+        map.0.remove(name.as_ref());
+    });
 }
 
-pub fn keybinding_file_path() -> std::path::PathBuf {
+pub fn keybinding_file_path() -> PathBuf {
     warp_core::paths::config_local_dir().join(KEYBINDINGS_FILE_NAME)
 }
 
-/// Save the custom keybindings map to disk.
+/// Applies `update` to the custom keybindings stored on disk and saves the result.
 #[cfg(not(test))]
 // Allow unused variables when no local filesystem exists as the arg is unused.
 #[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
-fn save_custom_keybindings(map: CustomKeybindings) {
+fn update_custom_keybindings(update: impl FnOnce(&mut CustomKeybindings)) {
     cfg_if::cfg_if! {
         if #[cfg(feature = "local_fs")] {
-            let file = match crate::util::file::create_file(keybinding_file_path()) {
-                Ok(f) => f,
-                Err(e) => {
-                    log::warn!("Unable to open file for storing custom keybindings: {e}");
-                    return;
-                }
-            };
-            let writer = std::io::BufWriter::new(file);
-
-            if let Err(e) = serde_yaml::to_writer(writer, &map) {
-                log::warn!("Unable to serialize custom keybindings to file: {e}");
+            if let Err(e) = update_custom_keybindings_file(&keybinding_file_path(), update) {
+                log::error!("Custom keybindings were not saved: {e:#}");
             }
         } else {
             log::warn!("TODO(wasm): need to implement keybindings support");
@@ -121,21 +116,81 @@ fn save_custom_keybindings(map: CustomKeybindings) {
     }
 }
 
-/// Read the stored custom keybindings from disk into a map of Editable Binding Name -> Trigger
+/// Reads the keybindings file at `path`, applies `update`, and writes the result back.
 ///
-/// Returns `None` if the file can't be read or the deserialization fails
-#[cfg(not(test))]
-fn read_custom_keybindings() -> Option<CustomKeybindings> {
-    let file = std::fs::File::open(keybinding_file_path()).ok()?;
-    let reader = std::io::BufReader::new(file);
+/// Returns an error without touching the file when it exists but cannot be read or parsed. Before
+/// rewriting an existing file, a copy is kept at [`backup_path`].
+#[cfg(any(test, feature = "local_fs"))]
+fn update_custom_keybindings_file(
+    path: &Path,
+    update: impl FnOnce(&mut CustomKeybindings),
+) -> anyhow::Result<()> {
+    // Refusing to write here is what keeps a hand-edited file with a syntax error from being
+    // replaced by a file containing only the newly edited binding.
+    let mut map = read_custom_keybindings_from(path)?;
+    update(&mut map);
+    // Serialize before touching the file so a serialization failure can't truncate it.
+    let serialized =
+        serde_yaml::to_string(&map).context("Unable to serialize custom keybindings")?;
 
-    match serde_yaml::from_reader(reader) {
-        Ok(map) => Some(map),
-        Err(e) => {
-            log::warn!("Unable to deserialize stored keybindings: {e}");
-            None
+    if path.exists() {
+        let backup = backup_path(path);
+        if let Err(e) = std::fs::copy(path, &backup) {
+            log::warn!(
+                "Unable to back up custom keybindings to {}: {e}",
+                backup.display()
+            );
         }
+    } else if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("Unable to create {}", parent.display()))?;
     }
+
+    std::fs::write(path, serialized)
+        .with_context(|| format!("Unable to write custom keybindings to {}", path.display()))
+}
+
+/// The path at which the previous contents of the keybindings file at `path` are kept.
+#[cfg(any(test, feature = "local_fs"))]
+fn backup_path(path: &Path) -> PathBuf {
+    let mut backup = path.as_os_str().to_owned();
+    backup.push(".bak");
+    PathBuf::from(backup)
+}
+
+/// Read the stored custom keybindings at `path` into a map of Editable Binding Name -> Trigger.
+///
+/// A missing file, or one without any YAML content, yields an empty map. Returns an error if the
+/// file exists but can't be read or deserialized.
+fn read_custom_keybindings_from(path: &Path) -> anyhow::Result<CustomKeybindings> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(CustomKeybindings::default());
+        }
+        Err(e) => {
+            return Err(anyhow::Error::new(e).context(format!("Unable to read {}", path.display())));
+        }
+    };
+
+    // serde_yaml rejects documents without content instead of treating them as an empty map.
+    if has_no_yaml_content(&contents) {
+        return Ok(CustomKeybindings::default());
+    }
+
+    serde_yaml::from_str(&contents).with_context(|| {
+        format!(
+            "Unable to deserialize stored keybindings in {}",
+            path.display()
+        )
+    })
+}
+
+fn has_no_yaml_content(contents: &str) -> bool {
+    contents
+        .lines()
+        .map(str::trim)
+        .all(|line| line.is_empty() || line.starts_with('#') || line == "---" || line == "...")
 }
 
 // For tests, we don't want to read or write from the filesystem.
@@ -165,7 +220,6 @@ where
 /// "editor:delete_all_left": cmd-shift-A
 /// "editor:delete_all_right": cmd-shift-D escape
 #[derive(Serialize, Deserialize, Default)]
-#[cfg(not(test))]
 struct CustomKeybindings(std::collections::HashMap<String, PersistedTrigger>);
 
 /// The normalized version of a keystroke or series of keystrokes that is written into the

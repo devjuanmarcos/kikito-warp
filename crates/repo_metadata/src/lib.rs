@@ -33,6 +33,7 @@ pub enum RepoMetadataError {
     RepositoryIndexingFailed,
 }
 // Re-export the modules
+mod auto_index;
 pub mod entry;
 pub mod file_tree_store;
 pub mod file_tree_update;
@@ -47,6 +48,7 @@ mod telemetry;
 pub mod watcher;
 pub mod wrapper_model;
 
+pub use auto_index::is_non_code_folder;
 pub use entry::{
     BuildTreeError, DirectoryEntry, Entry, FileId, FileMetadata, gitignores_for_directory,
     matches_gitignores, should_ignore_git_path,

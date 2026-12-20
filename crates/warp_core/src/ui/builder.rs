@@ -666,6 +666,37 @@ impl UiBuilder {
         .with_thumb_hover_border(10.)
     }
 
+    /// Settings switch: 32×18 track with a 14px thumb inset by 2px, colored from the theme.
+    pub fn kikito_switch(&self, mouse_state: SwitchStateHandle) -> Switch {
+        let theme = &self.warp_theme;
+        let neutral = |percent| {
+            Fill::Solid(theme.background().into_solid())
+                .blend(&theme.foreground().with_opacity(percent))
+        };
+        let track = |background: Fill, thumb: Option<Fill>| UiComponentStyles {
+            background: Some(background.into()),
+            foreground: thumb.map(Into::into),
+            ..Default::default()
+        };
+
+        Switch::new(
+            mouse_state,
+            track(neutral(20), None),
+            Some(track(neutral(25), None)),
+            Some(track(theme.accent(), None)),
+            Some(track(
+                neutral(10),
+                Some(theme.foreground().with_opacity(40)),
+            )),
+        )
+        .with_track(32., 18., 2.)
+        .with_thumb_colors(
+            theme.foreground().with_opacity(90).into(),
+            theme.background().into(),
+        )
+        .without_thumb_shadow()
+    }
+
     pub fn checkbox(&self, mouse_state: MouseStateHandle, size: Option<f32>) -> Checkbox {
         let checkbox_size = size.or(Some(12.));
 

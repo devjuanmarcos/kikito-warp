@@ -5,6 +5,7 @@ use warpui::elements::{
     Border, ConstrainedBox, Container, CrossAxisAlignment, DispatchEventResult, DragAxis, Element,
     EventHandler, Expanded, Flex, Hoverable, MainAxisSize, ParentElement, Shrinkable, Text,
 };
+use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
 
@@ -16,6 +17,7 @@ use super::ws_style::{
     with_tooltip,
 };
 use crate::appearance::Appearance;
+use crate::features::FeatureFlag;
 use crate::local_workspace::model::{DragItem, ProjectId, WorkspaceModel};
 use crate::workspace::action::NewSessionMenuAnchor;
 use crate::workspace::action::WorkspaceAction;
@@ -23,12 +25,10 @@ use warpui::elements::SavePosition;
 use warpui::geometry::vector::Vector2F;
 
 const BAR_HEIGHT: f32 = 34.;
-pub(crate) const TABS_LAYOUT_BUTTON_POSITION_ID: &str = "local_workspace:tabs_layout_button";
 const CLOSE_SLOT: f32 = 16.;
 const TAB_HEIGHT: f32 = 26.;
 const TAB_MIN_WIDTH: f32 = 72.;
 const TAB_MAX_WIDTH: f32 = 220.;
-const SEARCH_WIDTH: f32 = 240.;
 /// Space the native window controls occupy at the top-right of the client area.
 pub(super) const WINDOW_CONTROLS_INSET: f32 = 138.;
 /// Width of the notifications and settings buttons left of the window controls.
@@ -41,7 +41,9 @@ pub(super) fn render(
     project_id: ProjectId,
     available_workspace_tabs: &[String],
     tab_titles: &HashMap<String, String>,
+    browser_workspace_tabs: &[String],
     source_control_open: bool,
+    containers_open: bool,
     tabs_in_sidebar: bool,
     mut rename_editor: Option<(i32, Box<dyn Element>)>,
     git_changes: usize,
@@ -81,7 +83,15 @@ pub(super) fn render(
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(6.);
-        content.add_child(sized_icon(Icon::Terminal, sub_text, 12.));
+        let icon = if browser_workspace_tabs
+            .iter()
+            .any(|id| id == workspace_tab_id)
+        {
+            Icon::Globe
+        } else {
+            Icon::Terminal
+        };
+        content.add_child(sized_icon(icon, sub_text, 12.));
         let label = match rename_editor.take_if(|(renaming, _)| *renaming == tab_id) {
             Some((_, editor)) => warpui::elements::Clipped::new(editor).finish(),
             None => Text::new_inline(title, appearance.ui_font_family(), 12.)
@@ -214,22 +224,39 @@ pub(super) fn render(
         );
     }
 
-    let organization_name = model
-        .organization(project.organization_id)
-        .map(|organization| organization.name.as_str())
-        .unwrap_or_default();
-    let search = search_pill(
-        appearance,
-        bar_background,
-        format!("{} · {organization_name}", project.name),
-    );
-
     let mut bar = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(8.);
     bar.add_child(Expanded::new(1., tabs.finish()).finish());
-    bar.add_child(search);
+    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    bar.add_child(header_button(
+        appearance,
+        Icon::Globe,
+        ("tab-browser", 0),
+        "Navegador",
+        |ctx, _| ctx.dispatch_typed_action(WorkspaceAction::OpenLocalBrowser),
+    ));
+    if FeatureFlag::KikitoApiClient.is_enabled() {
+        bar.add_child(header_button(
+            appearance,
+            Icon::Code2,
+            ("tab-api-client", 0),
+            "API",
+            |ctx, _| ctx.dispatch_typed_action(WorkspaceAction::OpenLocalApiClient),
+        ));
+    }
+    if FeatureFlag::KikitoContainers.is_enabled() {
+        bar.add_child(naked_icon_button(
+            appearance,
+            Icon::Docker,
+            theme.foreground(),
+            containers_open.then(|| fg_overlay(theme, 10)),
+            WorkspaceAction::ToggleLocalWorkspaceContainers,
+            ("tab-containers", 0),
+            Some(("Containers", TooltipSide::BelowRight)),
+        ));
+    }
     let git_button = naked_icon_button(
         appearance,
         Icon::GitBranch,
@@ -269,27 +296,11 @@ pub(super) fn render(
     } else {
         bar.add_child(git_button);
     }
-    bar.add_child(
-        SavePosition::new(
-            header_button(
-                appearance,
-                Icon::LayoutAlt01,
-                ("tab-layout", 0),
-                "Layout das abas",
-                |ctx, _| {
-                    ctx.dispatch_typed_action(WorkspaceAction::OpenLocalWorkspaceTabsLayoutMenu)
-                },
-            ),
-            TABS_LAYOUT_BUTTON_POSITION_ID,
-        )
-        .finish(),
-    );
 
     Some(bar_frame(appearance, bar.finish()))
 }
 
-/// Header shown above a view without a project (an empty organization): its title on the left
-/// and the palette search on the right.
+/// Header shown above a view without a project (an empty organization), with its title.
 pub(super) fn render_title_bar(appearance: &Appearance, title: &str) -> Box<dyn Element> {
     let theme = appearance.theme();
     let bar_background = theme.surface_1();
@@ -312,28 +323,31 @@ pub(super) fn render_title_bar(appearance: &Appearance, title: &str) -> Box<dyn 
         )
         .finish(),
     );
-    bar.add_child(search_pill(
-        appearance,
-        bar_background,
-        "Buscar projetos e abas...".to_owned(),
-    ));
     bar_frame(appearance, bar.finish())
 }
 
 /// Header of the settings screen: a button that closes it (the settings pane shows its own title).
 pub(super) fn render_settings_bar(appearance: &Appearance) -> Box<dyn Element> {
+    let theme = appearance.theme();
     let mut bar = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(8.);
-    bar.add_child(Expanded::new(1., Flex::row().finish()).finish());
-    bar.add_child(header_button(
-        appearance,
-        Icon::X,
-        ("settings-close", 0),
-        "Fechar configurações",
-        |ctx, _| ctx.dispatch_typed_action(WorkspaceAction::CloseActiveTab),
-    ));
+    bar.add_child(
+        Expanded::new(
+            1.,
+            Container::new(
+                Text::new_inline("Configurações".to_owned(), appearance.ui_font_family(), 12.)
+                    .with_style(Properties::default().weight(Weight::Semibold))
+                    .with_color(theme.main_text_color(theme.surface_1()).into())
+                    .soft_wrap(false)
+                    .finish(),
+            )
+            .with_padding_left(4.)
+            .finish(),
+        )
+        .finish(),
+    );
     bar_frame(appearance, bar.finish())
 }
 
@@ -349,53 +363,6 @@ fn bar_frame(appearance: &Appearance, bar: Box<dyn Element>) -> Box<dyn Element>
             .finish(),
     )
     .with_height(BAR_HEIGHT)
-    .finish()
-}
-
-/// Palette entry point styled as a 24px search field; clicking it opens Home.
-fn search_pill(
-    appearance: &Appearance,
-    bar_background: warp_core::ui::theme::Fill,
-    label: String,
-) -> Box<dyn Element> {
-    let theme = appearance.theme();
-    let mut search = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(8.);
-    search.add_child(sized_icon(
-        Icon::Search,
-        theme.hint_text_color(bar_background),
-        14.,
-    ));
-    search.add_child(
-        Shrinkable::new(
-            1.,
-            Text::new_inline(label, appearance.ui_font_family(), 12.)
-                .with_color(theme.hint_text_color(bar_background).into())
-                .soft_wrap(false)
-                .with_clip(ClipConfig::ellipsis())
-                .finish(),
-        )
-        .finish(),
-    );
-    EventHandler::new(
-        ConstrainedBox::new(
-            Container::new(search.finish())
-                .with_padding_left(10.)
-                .with_padding_right(10.)
-                .with_background(fg_overlay(theme, 5))
-                .with_corner_radius(radius(4.))
-                .finish(),
-        )
-        .with_height(24.)
-        .with_width(SEARCH_WIDTH)
-        .finish(),
-    )
-    .on_left_mouse_up(move |ctx, _, _| {
-        ctx.dispatch_typed_action(WorkspaceAction::SelectLocalWorkspaceHome);
-        DispatchEventResult::StopPropagation
-    })
     .finish()
 }
 

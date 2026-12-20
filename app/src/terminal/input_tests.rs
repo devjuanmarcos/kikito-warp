@@ -481,10 +481,16 @@ pub async fn add_window_with_bootstrapped_terminal_and_window_id(
             .expect("Could not create a shell starter source");
     let shell_type = shell_starter_source.shell_type();
 
-    let session_info = session_info
+    let mut session_info = session_info
         .unwrap_or_else(SessionInfo::new_for_test)
         .with_session_type(BootstrapSessionType::Local)
         .with_shell_type(shell_type);
+    // Without an explicit histfile the session reads the machine's real shell history (on
+    // Windows, the user's PSReadLine file), which makes history assertions depend on the host.
+    if session_info.histfile.is_none() {
+        let missing_histfile = std::env::temp_dir().join("warp-test-nonexistent-histfile");
+        session_info = session_info.with_histfile(Some(missing_histfile.display().to_string()));
+    }
     let history_file_commands = history_file_commands.unwrap_or_default();
 
     let (window_id, terminal) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
@@ -3095,7 +3101,7 @@ fn ghost_text_shows_queue_hint_during_agent_requested_lrc() {
             input.agent_mode_hint_text(ctx)
         });
         assert!(
-            hint.starts_with("Queue a follow up for the running agent"),
+            hint.starts_with("Enfileire uma mensagem para o agente em execução"),
             "expected queue hint, got {hint:?}"
         );
     });

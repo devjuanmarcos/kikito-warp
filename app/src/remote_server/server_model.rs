@@ -3766,6 +3766,11 @@ impl ServerModel {
             }
         });
 
+        // Connected clients rely on the daemon's pushes, so keep refreshing.
+        let model_id = ctx.model_id();
+        handle.update(ctx, |model, ctx| {
+            model.set_consumer_on_screen(model_id, true, ctx);
+        });
         self.github_repo_models.insert(repo_path.clone(), handle);
     }
 

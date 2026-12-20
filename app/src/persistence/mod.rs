@@ -256,7 +256,9 @@ impl SnapshotSender {
         drop(state);
         match self.sender.try_send(ModelEvent::SnapshotWake) {
             Ok(()) | Err(TrySendError::Full(_)) => Ok(()),
-            Err(TrySendError::Disconnected(_)) => Err(anyhow::anyhow!("SQLite writer is unavailable")),
+            Err(TrySendError::Disconnected(_)) => {
+                Err(anyhow::anyhow!("SQLite writer is unavailable"))
+            }
         }
     }
 
@@ -353,25 +355,63 @@ pub struct PersistenceWriter {
     snapshot_sender: Option<SnapshotSender>,
 }
 
+/// Blocks until the writer applies the operation; prefer [`queue_local_workspace_operation`] on
+/// paths that must not stall the UI thread.
 #[cfg(feature = "local_fs")]
 pub fn apply_local_workspace_operation(
     sender: &SyncSender<ModelEvent>,
     operation: LocalWorkspaceOperation,
 ) -> Result<(), String> {
-    let (response_tx, response_rx) = std::sync::mpsc::sync_channel(0);
+    futures::executor::block_on(queue_local_workspace_operation(sender, operation)?)
+}
+
+/// Enqueues the operation without waiting for the writer. Fails immediately when the queue is full
+/// or the writer is gone; otherwise the returned future resolves once the writer applied it.
+#[cfg(feature = "local_fs")]
+pub fn queue_local_workspace_operation(
+    sender: &SyncSender<ModelEvent>,
+    operation: LocalWorkspaceOperation,
+) -> Result<impl Future<Output = Result<(), String>> + use<>, String> {
+    let (response, receiver) = futures::channel::oneshot::channel();
     sender
         .try_send(ModelEvent::LocalWorkspace {
             operation,
-            response: response_tx,
+            response,
         })
         .map_err(|error| error.to_string())?;
-    response_rx.recv().map_err(|error| error.to_string())?
+    Ok(async move {
+        receiver
+            .await
+            .map_err(|_| "Local workspace writer stopped before acknowledgement".to_owned())?
+    })
+}
+
+/// Enqueues immediately; the returned future waits for acknowledgement without borrowing the GUI.
+#[cfg(all(feature = "local_fs", feature = "project-browser"))]
+pub fn save_project_browser(
+    sender: &SyncSender<ModelEvent>,
+    snapshot: project_browser::BrowserSnapshot,
+) -> impl Future<Output = Result<(), String>> + use<> {
+    let (response, receiver) = futures::channel::oneshot::channel();
+    let queued = sender
+        .try_send(ModelEvent::SaveProjectBrowser { snapshot, response })
+        .map_err(|_| "Browser persistence queue is unavailable".to_owned());
+    async move {
+        queued?;
+        receiver
+            .await
+            .map_err(|_| "Browser persistence writer stopped before acknowledgement".to_owned())?
+    }
 }
 
 impl PersistenceWriter {
     pub fn new(handle: Option<WriterHandles>) -> Self {
         let (thread_handle, model_event_sender, snapshot_sender) = match handle {
-            Some(handle) => (Some(handle.handle), Some(handle.sender), Some(handle.snapshot_sender)),
+            Some(handle) => (
+                Some(handle.handle),
+                Some(handle.sender),
+                Some(handle.snapshot_sender),
+            ),
             None => (None, None, None),
         };
         Self {
@@ -431,6 +471,8 @@ impl SingletonEntity for PersistenceWriter {}
 ///
 /// For now, to address the global scoping here, we clear all persisted data on logout.
 pub struct PersistedData {
+    #[cfg(feature = "project-browser")]
+    pub project_browser: Option<Result<project_browser::BrowserSnapshot, String>>,
     /// Session restoration data. `None` when the launch mode's
     /// [`PersistedDataScope`] excludes it entirely (the daemon).
     pub app_state: Option<AppState>,
@@ -494,9 +536,14 @@ pub struct FinishedCommandMetadata {
 
 #[derive(Debug)]
 pub enum ModelEvent {
+    #[cfg(feature = "project-browser")]
+    SaveProjectBrowser {
+        snapshot: project_browser::BrowserSnapshot,
+        response: futures::channel::oneshot::Sender<Result<(), String>>,
+    },
     LocalWorkspace {
         operation: LocalWorkspaceOperation,
-        response: SyncSender<Result<(), String>>,
+        response: futures::channel::oneshot::Sender<Result<(), String>>,
     },
     SaveBlock(BlockCompleted),
     DeleteBlocks(Vec<u8>),
@@ -570,7 +617,9 @@ pub enum ModelEvent {
     // does not continue writing to the DB after the user has logged out and the DB is deleted.
     PauseAndRemoveDatabase,
     #[cfg(feature = "local_fs")]
-    ReconstructAndResume { generation: u64 },
+    ReconstructAndResume {
+        generation: u64,
+    },
     InsertObjectAction {
         object_action: ObjectAction,
     },

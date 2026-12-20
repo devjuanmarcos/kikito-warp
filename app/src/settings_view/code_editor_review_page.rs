@@ -391,7 +391,7 @@ impl SettingsWidget for AutoOpenCodeReviewPaneCodeWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*general_settings.auto_open_code_review_pane_on_first_agent_change)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -433,7 +433,7 @@ impl SettingsWidget for CodeReviewPanelToggleWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*tab_settings.show_code_review_button)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -476,7 +476,7 @@ impl SettingsWidget for CodeReviewDiffStatsToggleWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*tab_settings.show_code_review_diff_stats)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -518,7 +518,7 @@ impl SettingsWidget for ProjectExplorerToggleWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*code_settings.show_project_explorer)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -561,7 +561,7 @@ impl SettingsWidget for GlobalSearchToggleWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*code_settings.show_global_search)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -601,7 +601,7 @@ impl SettingsWidget for ShowHiddenFilesToggleWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*code_settings.show_hidden_files)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -643,7 +643,7 @@ impl SettingsWidget for FormatOnSaveToggleWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*code_settings.format_on_save)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -686,7 +686,7 @@ impl SettingsWidget for AutoSaveToggleWidget {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.switch_state.clone())
+                .kikito_switch(self.switch_state.clone())
                 .check(*code_settings.auto_save)
                 .build()
                 .on_click(move |ctx, _, _| {

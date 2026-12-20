@@ -345,6 +345,12 @@ impl platform::Delegate for AppDelegate {
     }
 
     fn open_file_path(&self, path: &Path) {
+        // The OS resolves an empty or relative path against the app's working directory, which
+        // is `C:\Windows\System32` when Windows launches the app, so it would open that folder.
+        if !path.is_absolute() {
+            log::warn!("Not opening a file path that is empty or relative");
+            return;
+        }
         cfg_if::cfg_if! {
             if #[cfg(any(target_os = "linux", target_os = "freebsd"))] {
                 let _ = command::blocking::Command::new("xdg-open")

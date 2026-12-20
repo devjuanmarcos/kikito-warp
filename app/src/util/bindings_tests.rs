@@ -3,7 +3,10 @@ use warpui::keymap::{EditableBinding, Keystroke, Trigger};
 use warpui::platform::OperatingSystem;
 
 use crate::terminal;
-use crate::util::bindings::{keybinding_name_to_display_string, trigger_to_keystroke};
+use crate::util::bindings::{
+    CustomAction, is_pty_non_compliant_binding_allowed, keybinding_name_to_display_string,
+    trigger_to_keystroke,
+};
 use crate::workspace::WorkspaceAction;
 
 #[test]
@@ -190,4 +193,27 @@ fn test_markdown_display_mode_toggle_is_rebound_in_both_directions() {
             assert_eq!(vec![custom.clone(), custom], toggle_keystrokes(ctx));
         });
     });
+}
+
+#[test]
+fn test_disable_sync_terminal_inputs_custom_action_has_keystroke() {
+    let trigger = Trigger::Custom(CustomAction::DisableSyncTerminalInputs.into());
+
+    assert_eq!(
+        trigger_to_keystroke(&trigger),
+        Keystroke::parse("alt-cmdorctrl-shift-I").ok()
+    );
+}
+
+#[test]
+fn test_project_switcher_may_take_ctrl_p_from_the_pty() {
+    let ctrl_p = Keystroke::parse("ctrl-p").unwrap();
+    assert!(is_pty_non_compliant_binding_allowed(
+        "workspace:go_to_project",
+        &ctrl_p
+    ));
+    assert!(!is_pty_non_compliant_binding_allowed(
+        "editor_view:up",
+        &ctrl_p
+    ));
 }

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::{SyncSender, TrySendError};
 
 use ai::index::full_source_code_embedding::manager::{
     CodebaseIndexManager, CodebaseIndexManagerEvent,
@@ -164,9 +164,16 @@ impl Workspace {
 pub struct PersistedWorkspace {
     workspaces: HashMap<PathBuf, Workspace>,
     model_event_sender: Option<SyncSender<ModelEvent>>,
+    /// Codebase context enablement last applied to the index manager; enablement events also
+    /// fire on unrelated changes such as focusing another terminal.
+    last_codebase_context_enabled: Option<bool>,
     /// Global installation status per LSP server type.
     #[cfg(feature = "local_fs")]
     lsp_installation_status: HashMap<LSPServerType, LSPInstallationStatus>,
+    /// Workspaces known at startup whose LSP suggestion scan is deferred until a code footer or
+    /// the code settings page needs it; the scan spawns a login shell and probes binaries.
+    #[cfg(feature = "local_fs")]
+    deferred_lsp_scan_paths: HashSet<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -210,8 +217,11 @@ impl PersistedWorkspace {
         Self {
             workspaces: HashMap::new(),
             model_event_sender: None,
+            last_codebase_context_enabled: None,
             #[cfg(feature = "local_fs")]
             lsp_installation_status: HashMap::new(),
+            #[cfg(feature = "local_fs")]
+            deferred_lsp_scan_paths: HashSet::new(),
         }
     }
 
@@ -332,29 +342,37 @@ impl PersistedWorkspace {
         #[cfg(feature = "local_fs")]
         let startup_workspace_paths: Vec<PathBuf> = metadata.keys().cloned().collect();
 
-        #[allow(unused_mut)]
-        let mut result = Self {
-            workspaces: metadata,
-            model_event_sender,
-            #[cfg(feature = "local_fs")]
-            lsp_installation_status: HashMap::new(),
-        };
-
-        // Kick off LSP suggestion scanning for all existing workspaces so that
-        // the available-server state is fresh by the time any footer is created.
-        // We pass skip_cached=true so workspaces with persisted entries are still
-        // re-scanned to discover newly relevant server types.
+        // Startup workspaces are re-scanned even when they have persisted entries, to discover
+        // newly relevant server types, but only once something displays the results.
         #[cfg(feature = "local_fs")]
-        if !cfg!(any(
+        let deferred_lsp_scan_paths = if cfg!(any(
             test,
             feature = "fast_dev",
             feature = "integration_tests"
-        )) && !startup_workspace_paths.is_empty()
-        {
-            result.detect_available_servers_for_workspaces(startup_workspace_paths, true, ctx);
-        }
+        )) {
+            HashSet::new()
+        } else {
+            startup_workspace_paths.into_iter().collect()
+        };
 
-        result
+        Self {
+            workspaces: metadata,
+            model_event_sender,
+            last_codebase_context_enabled: None,
+            #[cfg(feature = "local_fs")]
+            lsp_installation_status: HashMap::new(),
+            #[cfg(feature = "local_fs")]
+            deferred_lsp_scan_paths,
+        }
+    }
+
+    /// Runs the deferred startup LSP suggestion scan for every workspace still waiting on it.
+    #[cfg(feature = "local_fs")]
+    pub fn run_deferred_lsp_scans(&mut self, ctx: &mut ModelContext<Self>) {
+        let paths: Vec<PathBuf> = self.deferred_lsp_scan_paths.drain().collect();
+        if !paths.is_empty() {
+            self.detect_available_servers_for_workspaces(paths, true, ctx);
+        }
     }
 
     /// Given a repo path, enables the specified LSP server. If the workspace doesn't exist, it will be created.
@@ -528,7 +546,9 @@ impl PersistedWorkspace {
         // When skip_cached is true (initial startup), always scan to pick up new server types.
         let mut paths_to_scan = Vec::new();
         for workspace_path in workspace_paths {
+            let startup_scan_pending = self.deferred_lsp_scan_paths.remove(&workspace_path);
             if !skip_cached
+                && !startup_scan_pending
                 && let Some(workspace) = self.workspaces.get(&workspace_path)
                 && !workspace.language_servers.is_empty()
             {
@@ -627,21 +647,25 @@ impl PersistedWorkspace {
     }
 
     fn on_settings_changed(&mut self, ctx: &mut ModelContext<Self>) {
-        Self::maybe_enable_codebase_indexing(ctx);
+        let codebase_context_enabled = UserWorkspaces::as_ref(ctx).is_codebase_context_enabled(ctx);
+        if self.last_codebase_context_enabled == Some(codebase_context_enabled) {
+            return;
+        }
+        self.maybe_enable_codebase_indexing(ctx);
     }
 
-    pub fn on_user_changed(&self, ctx: &mut ModelContext<Self>) {
-        Self::maybe_enable_codebase_indexing(ctx);
+    pub fn on_user_changed(&mut self, ctx: &mut ModelContext<Self>) {
+        self.maybe_enable_codebase_indexing(ctx);
     }
 
     /// Enables or disables codebase indexing according to the setting.
-    fn maybe_enable_codebase_indexing(ctx: &mut ModelContext<Self>) {
+    fn maybe_enable_codebase_indexing(&mut self, ctx: &mut ModelContext<Self>) {
+        let codebase_context_enabled = UserWorkspaces::as_ref(ctx).is_codebase_context_enabled(ctx);
         CodebaseIndexManager::handle(ctx).update(ctx, |manager, ctx| {
             if !manager.is_indexing_enabled() {
                 return;
             }
-            let codebase_context_enabled =
-                UserWorkspaces::as_ref(ctx).is_codebase_context_enabled(ctx);
+            self.last_codebase_context_enabled = Some(codebase_context_enabled);
             if codebase_context_enabled {
                 Self::enable_codebase_indexing(manager, ctx);
             } else {
@@ -872,6 +896,9 @@ impl PersistedWorkspace {
         indices_to_remove: Arc<Vec<PathBuf>>,
         _ctx: &mut ModelContext<Self>,
     ) {
+        if indices_to_remove.is_empty() {
+            return;
+        }
         log::info!("Cleaning up index metadata from SQLite");
 
         let indices_to_remove = indices_to_remove.as_ref();
@@ -916,15 +943,39 @@ impl PersistedWorkspace {
         });
     }
 
+    /// Queues the events without blocking the UI thread. When the writer queue is full, the
+    /// remaining events are handed to a helper thread that waits for room, preserving their order.
     fn save_to_db(&self, events: impl IntoIterator<Item = ModelEvent>) {
-        let model_event_sender = self.model_event_sender.clone();
-        if let Some(model_event_sender) = &model_event_sender {
-            for event in events {
-                report_if_error!(
-                    model_event_sender
-                        .send(event)
-                        .with_context(|| "Unable to save codebase index metadata to sqlite")
-                );
+        let Some(model_event_sender) = self.model_event_sender.clone() else {
+            return;
+        };
+        let mut events = events.into_iter();
+        loop {
+            let Some(event) = events.next() else {
+                return;
+            };
+            match model_event_sender.try_send(event) {
+                Ok(()) => {}
+                Err(TrySendError::Full(event)) => {
+                    let backlog: Vec<ModelEvent> = std::iter::once(event).chain(events).collect();
+                    let spawned = std::thread::Builder::new()
+                        .name("Index metadata persistence".into())
+                        .spawn(move || {
+                            for event in backlog {
+                                report_if_error!(model_event_sender.send(event).with_context(
+                                    || "Unable to save codebase index metadata to sqlite"
+                                ));
+                            }
+                        });
+                    report_if_error!(
+                        spawned.with_context(|| "Unable to queue codebase index metadata writes")
+                    );
+                    return;
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    log::warn!("Unable to save codebase index metadata: SQLite writer is gone");
+                    return;
+                }
             }
         }
     }

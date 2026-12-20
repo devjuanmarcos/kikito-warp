@@ -36,10 +36,11 @@ pub enum LocalControlMode {
     Enabled,
 }
 
-/// Channel-based default: local control is on for internal dogfood builds and
-/// off for public channels, where users must opt in through Settings > Scripting.
+/// Channel-based default: local control is on for internal dogfood builds and the Kikito (OSS)
+/// build, whose MCP server depends on it, and off for public channels, where users must opt in
+/// through Settings > Scripting.
 fn default_mode_for_channel(channel: Channel) -> LocalControlMode {
-    if channel.is_dogfood() {
+    if channel.is_dogfood() || channel == Channel::Oss {
         LocalControlMode::Enabled
     } else {
         LocalControlMode::Disabled

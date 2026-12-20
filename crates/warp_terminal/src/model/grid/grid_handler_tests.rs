@@ -2755,6 +2755,32 @@ fn test_hyperlink_at_point_spans_contiguous_cells() {
 }
 
 #[test]
+fn test_osc8_hyperlink_with_id_param_resolves_to_its_uri() {
+    let _flag = warp_core::features::FeatureFlag::OscHyperlinks.override_enabled(true);
+    let mut grid = GridHandler::new_for_test(3, 40);
+
+    crate::model::ansi::Processor::new().parse_bytes(
+        &mut grid,
+        b"go: \x1b]8;id=abc;https://x.y/z\x1b\\x.y/z\x1b]8;;\x1b\\ end",
+        &mut std::io::sink(),
+    );
+
+    assert_eq!(
+        grid.hyperlink_at_point(Point::new(0, 6)),
+        Some(Link {
+            range: Point::new(0, 4)..=Point::new(0, 8),
+            is_empty: false,
+        })
+    );
+    assert_eq!(
+        grid.hyperlink_uri_at_point(Point::new(0, 6)),
+        Some("https://x.y/z")
+    );
+    assert_eq!(grid.hyperlink_uri_at_point(Point::new(0, 1)), None);
+    assert_eq!(grid.hyperlink_uri_at_point(Point::new(0, 10)), None);
+}
+
+#[test]
 fn test_adjacent_hyperlinks_with_different_uris_do_not_merge() {
     let _flag = warp_core::features::FeatureFlag::OscHyperlinks.override_enabled(true);
     let mut grid = GridHandler::new_for_test(5, 20);

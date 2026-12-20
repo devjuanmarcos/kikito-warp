@@ -176,3 +176,58 @@ fn test_weak_view_handle_fails_after_last_strong_handle_dropped_in_event_callbac
         });
     });
 }
+
+/// A dropped subscriber's callbacks must be released right away, not when the emitter next fires.
+/// Otherwise every handle those callbacks captured stays alive for as long as a quiet emitter
+/// (often a singleton) does.
+#[test]
+fn test_dropped_subscriber_releases_handles_captured_by_its_callbacks() {
+    struct Emitter;
+
+    impl Entity for Emitter {
+        type Event = ();
+    }
+
+    struct Captured;
+
+    impl Entity for Captured {
+        type Event = ();
+    }
+
+    struct Subscriber;
+
+    impl Entity for Subscriber {
+        type Event = ();
+    }
+
+    App::test((), |mut app| async move {
+        let emitter = app.add_model(|_| Emitter);
+        let captured_weak = {
+            let captured = app.add_model(|_| Captured);
+            let captured_weak = captured.downgrade();
+            let subscriber = app.add_model(|ctx| {
+                let in_subscription = captured.clone();
+                ctx.subscribe_to_model(&emitter, move |_: &mut Subscriber, _, _, _| {
+                    let _ = &in_subscription;
+                });
+                let in_observation = captured.clone();
+                ctx.observe(&emitter, move |_: &mut Subscriber, _, _| {
+                    let _ = &in_observation;
+                });
+                Subscriber
+            });
+            drop(subscriber);
+            captured_weak
+        };
+
+        app.update(|_| ());
+
+        app.read(|ctx| {
+            assert!(
+                captured_weak.upgrade(ctx).is_none(),
+                "handles captured by a dropped subscriber's callbacks should be released"
+            );
+        });
+        drop(emitter);
+    });
+}

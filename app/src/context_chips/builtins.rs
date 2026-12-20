@@ -1,10 +1,16 @@
 //! Context chips built into Warp
 
 use chrono::Local;
+use itertools::Itertools as _;
+use warp_completer::completer::CommandOutput;
 use warp_util::path::user_friendly_path;
 
 use super::ChipValue;
-use super::context_chip::{GeneratorContext, ShellCommand, ShellCommandGenerator};
+use super::context_chip::{
+    DirectProgram, DirectProgramFormat, DirectProgramOutput, GeneratorContext, ShellCommand,
+    ShellCommandGenerator,
+};
+use super::git_branch_on_click::WORKTREE_LIST_SEPARATOR;
 use crate::terminal::shell::ShellType;
 
 #[cfg(test)]
@@ -141,6 +147,17 @@ pub fn shell_git_branch() -> ShellCommandGenerator {
     ]);
 
     ShellCommandGenerator::new(command, Some(vec!["git".to_owned()]))
+        .with_cmd_exe_command(
+            "git --no-optional-locks symbolic-ref --short HEAD 2>nul ||          git --no-optional-locks rev-parse --short HEAD 2>nul",
+        )
+        .with_direct_program(DirectProgram::new(
+            "git",
+            [
+                ["--no-optional-locks", "symbolic-ref", "--short", "HEAD"],
+                ["--no-optional-locks", "rev-parse", "--short", "HEAD"],
+            ],
+            DirectProgramOutput::FirstSuccess,
+        ))
 }
 
 pub fn shell_other_git_branches() -> ShellCommandGenerator {
@@ -160,7 +177,21 @@ pub fn shell_other_git_branches() -> ShellCommandGenerator {
         (ShellType::Fish, SH_COMMAND.to_string()),
     ]);
 
-    ShellCommandGenerator::new(command, Some(vec!["git".to_owned()]))
+    ShellCommandGenerator::new(command, Some(vec!["git".to_owned()])).with_direct_program(
+        DirectProgram::new(
+            "git",
+            [
+                vec![
+                    "--no-optional-locks",
+                    "branch",
+                    "--no-color",
+                    "--sort=-committerdate",
+                ],
+                vec!["--no-optional-locks", "worktree", "list", "--porcelain"],
+            ],
+            DirectProgramOutput::JoinedWith(format!("{WORKTREE_LIST_SEPARATOR}\n")),
+        ),
+    )
 }
 
 pub fn shell_git_branch_status() -> ShellCommandGenerator {
@@ -223,7 +254,75 @@ pub fn shell_git_branch_status() -> ShellCommandGenerator {
         (ShellType::Fish, SH_COMMAND.to_string()),
     ]);
 
-    ShellCommandGenerator::new(command, Some(vec!["git".to_owned()]))
+    ShellCommandGenerator::new(command, Some(vec!["git".to_owned()])).with_direct_program(
+        DirectProgram::new(
+            "git",
+            [
+                vec!["--no-optional-locks", "symbolic-ref", "--short", "HEAD"],
+                vec!["--no-optional-locks", "rev-parse", "--short", "HEAD"],
+                vec![
+                    "--no-optional-locks",
+                    "rev-list",
+                    "--left-right",
+                    "--cherry-mark",
+                    "--count",
+                    "HEAD...@{u}",
+                ],
+            ],
+            DirectProgramOutput::Combined(DirectProgramFormat::GitBranchStatus),
+        ),
+    )
+}
+
+/// Formats the outputs of `symbolic-ref`, `rev-parse` and `rev-list` the way the shell variants of
+/// [`shell_git_branch_status`] print them.
+pub(super) fn format_git_branch_status(outputs: &[CommandOutput]) -> Option<String> {
+    let [symbolic_ref, short_sha, counts] = outputs else {
+        return None;
+    };
+    let branch = [symbolic_ref, short_sha]
+        .into_iter()
+        .filter(|output| output.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .find(|branch| !branch.is_empty())?;
+    let status = counts
+        .success()
+        .then(|| git_upstream_status(&String::from_utf8_lossy(&counts.stdout)))
+        .flatten();
+    Some(match status {
+        Some(status) => format!(
+            "{branch} • {status}
+"
+        ),
+        None => format!(
+            "{branch}
+"
+        ),
+    })
+}
+
+/// Ahead/behind arrows from `git rev-list --left-right --cherry-mark --count` output.
+fn git_upstream_status(counts: &str) -> Option<String> {
+    let mut parts = counts.split_whitespace().map(str::parse::<u64>);
+    let ahead = parts.next()?.ok()?;
+    let behind = parts.next()?.ok()?;
+    let equivalent = parts.next().and_then(Result::ok).unwrap_or(0);
+    if ahead == 0 && behind == 0 && equivalent > 0 {
+        return Some("⇅".to_owned());
+    }
+    let display = |count: u64| {
+        if count > 999 {
+            "999+".to_owned()
+        } else {
+            count.to_string()
+        }
+    };
+    let status = [(ahead, '↑'), (behind, '↓')]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, arrow)| format!("{arrow}{}", display(count)))
+        .join(" ");
+    (!status.is_empty()).then_some(status)
 }
 
 /// Generator function to get summary of git diff (num files changed and num lines changed).
@@ -244,13 +343,35 @@ pub fn shell_git_line_changes() -> ShellCommandGenerator {
     ]);
 
     ShellCommandGenerator::new(command, Some(vec!["git".to_owned()]))
+        .with_cmd_exe_command(
+            "git --no-optional-locks -c diff.autoRefreshIndex=false diff --shortstat HEAD",
+        )
+        .with_direct_program(DirectProgram::new(
+            "git",
+            [[
+                "--no-optional-locks",
+                "-c",
+                "diff.autoRefreshIndex=false",
+                "diff",
+                "--shortstat",
+                "HEAD",
+            ]],
+            DirectProgramOutput::FirstSuccess,
+        ))
 }
 
 pub fn kubernetes_current_context() -> ShellCommandGenerator {
+    const COMMAND: &str = "kubectl config current-context";
     ShellCommandGenerator::new(
-        ShellCommand::portable("kubectl config current-context"),
+        ShellCommand::portable(COMMAND),
         Some(vec!["kubectl".to_owned()]),
     )
+    .with_cmd_exe_command(COMMAND)
+    .with_direct_program(DirectProgram::new(
+        "kubectl",
+        [["config", "current-context"]],
+        DirectProgramOutput::FirstSuccess,
+    ))
 }
 
 /// Generator function that shows the current svn "branch".

@@ -5,6 +5,8 @@ use async_channel::Sender;
 pub use cloud_object_client::ObjectUpdateMessage;
 use futures_util::stream::AbortHandle;
 use instant::Instant;
+use warp_core::channel::{Channel, ChannelState};
+use warp_core::features::FeatureFlag;
 use warp_errors::report_error;
 use warpui::r#async::Timer;
 use warpui::{Entity, ModelContext, ModelHandle, RequestState, SingletonEntity};
@@ -70,6 +72,12 @@ pub struct Listener {
     /// Abort handle for a pending delayed refresh spawned after a long reconnection. Tracked so
     /// that it can be cancelled if the websocket disconnects again before the refresh fires.
     pending_refresh_abort_handle: Option<AbortHandle>,
+}
+
+/// The OSS channel only syncs Warp Drive objects when [`FeatureFlag::CloudObjects`] is on, so
+/// it must not hold a websocket open otherwise.
+fn cloud_objects_sync_enabled() -> bool {
+    ChannelState::channel() != Channel::Oss || FeatureFlag::CloudObjects.is_enabled()
 }
 
 impl Listener {
@@ -233,6 +241,9 @@ impl Listener {
     }
 
     fn start_listener(&mut self, ctx: &mut ModelContext<Self>) {
+        if !cloud_objects_sync_enabled() {
+            return;
+        }
         if !self.should_subscribe_to_updates {
             self.should_subscribe_to_updates = true;
             self.get_warp_drive_updates(ctx);

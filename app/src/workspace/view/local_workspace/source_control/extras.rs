@@ -416,7 +416,7 @@ pub(super) fn commit_actions(commit: &LocalCommit, appearance: &Appearance) -> B
         .with_child(tool_button(
             Icon::Pencil,
             "Copiar mensagem",
-            WorkspaceAction::CopyLocalGitText(commit.subject.clone()),
+            WorkspaceAction::CopyLocalGitCommitMessage(hash.clone()),
             ("git-commit-copy-message", key),
             appearance,
         ))

@@ -277,10 +277,13 @@ impl SyncOutputState {
         matches!(self, Self::Active { .. })
     }
 
-    fn activate(&mut self) -> bool {
+    /// Starts (or extends) a synchronized update. `spare_buffer` is reused for the update's
+    /// bytes when it already has enough capacity, so frequent updates don't reallocate.
+    fn activate(&mut self, spare_buffer: &mut Vec<u8>) -> bool {
         match self {
             Self::Inactive => {
-                let mut buffer = Vec::new();
+                let mut buffer = std::mem::take(spare_buffer);
+                buffer.clear();
                 if buffer
                     .try_reserve_exact(SYNC_OUTPUT_MAX_BUFFER_SIZE.as_u64() as usize)
                     .is_err()
@@ -372,6 +375,15 @@ struct ProcessorState {
     dcs_data: DcsData,
     apc_data: Vec<u8>,
     sync_output: SyncOutputState,
+    /// The buffer of the last finished synchronized update, kept for reuse by the next one.
+    sync_output_spare_buffer: Vec<u8>,
+}
+
+impl ProcessorState {
+    fn activate_sync_output(&mut self) -> bool {
+        self.sync_output
+            .activate(&mut self.sync_output_spare_buffer)
+    }
 }
 
 /// The processor wraps a [`VteParser`] to ultimately call methods on a Handler.
@@ -388,6 +400,7 @@ impl Default for Processor {
                 dcs_data: DcsData::default(),
                 apc_data: vec![],
                 sync_output: SyncOutputState::Inactive,
+                sync_output_spare_buffer: Vec::new(),
             },
             parser: VteParser::new(),
         }
@@ -485,7 +498,7 @@ impl Processor {
             // Note: we remove these bytes so that they don't end up enabling a
             // new sync update when they're actually processed.
             buffer.truncate(offset);
-            self.state.sync_output.activate();
+            self.state.activate_sync_output();
         } else if end == b"\x1b[?2026l" {
             // No need to actually process the 'Unset Mode' escape sequence.
             buffer.truncate(offset);
@@ -520,6 +533,8 @@ impl Processor {
         // the 'Set Mode' escape sequence because we could have terminated the update due
         // to a timeout (in which case we won't have that escape sequence).
         handler.unset_mode(Mode::SyncOutput);
+
+        self.state.sync_output_spare_buffer = buffer;
     }
 
     /// Returns the number of bytes buffered as part of the
@@ -1384,7 +1399,7 @@ where
                 for param in params_iter.map(|param| param[0]) {
                     match Mode::from_primitive(intermediate, param) {
                         Some(mode) => {
-                            if mode != Mode::SyncOutput || self.state.sync_output.activate() {
+                            if mode != Mode::SyncOutput || self.state.activate_sync_output() {
                                 handler.set_mode(mode);
                             }
                         }

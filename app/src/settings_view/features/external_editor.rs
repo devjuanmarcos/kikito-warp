@@ -341,7 +341,7 @@ impl View for ExternalEditorView {
                 appearance,
                 appearance
                     .ui_builder()
-                    .switch(self.tabbed_editor_view_mouse_state.clone())
+                    .kikito_switch(self.tabbed_editor_view_mouse_state.clone())
                     .check(
                         *EditorSettings::as_ref(app)
                             .prefer_tabbed_editor_view
@@ -370,7 +370,7 @@ impl View for ExternalEditorView {
             appearance,
             appearance
                 .ui_builder()
-                .switch(self.prefer_markdown_viewer_switch.clone())
+                .kikito_switch(self.prefer_markdown_viewer_switch.clone())
                 .check(*EditorSettings::as_ref(app).prefer_markdown_viewer.value())
                 .build()
                 .on_click(|ctx, _, _| {

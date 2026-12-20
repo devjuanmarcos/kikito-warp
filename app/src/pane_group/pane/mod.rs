@@ -10,6 +10,10 @@
 //! used to render a [`PaneView`] which internally renders the pane, including the [`BackingView`].
 pub(super) mod ai_document_pane;
 pub(super) mod ai_fact_pane;
+#[cfg(not(target_family = "wasm"))]
+pub(super) mod api_client_pane;
+#[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+pub(super) mod browser_pane;
 pub(super) mod code_diff_pane;
 pub(super) mod code_diff_pane_model;
 pub(super) mod code_pane;
@@ -20,6 +24,8 @@ pub(super) mod execution_profile_editor_pane;
 pub(super) mod file_pane;
 pub(super) mod get_started_pane;
 pub(super) mod get_started_view;
+#[cfg(not(target_family = "wasm"))]
+pub(super) mod git_diff_pane;
 #[cfg(not(target_family = "wasm"))]
 pub(super) mod local_harness_launch;
 pub(super) mod network_log_pane;
@@ -50,6 +56,8 @@ use crate::ai::execution_profiles::editor::ExecutionProfileEditorView;
 use crate::ai::facts::AIFactView;
 #[cfg(feature = "local_fs")]
 use crate::code::buffer_location::LocalOrRemotePath;
+#[cfg(not(target_family = "wasm"))]
+use crate::code::git_diff_view::GitDiffView;
 use crate::code::view::CodeView;
 use crate::drive::sharing::ShareableObject;
 use crate::env_vars::view::env_var_collection::EnvVarCollectionView;
@@ -136,6 +144,10 @@ pub(crate) enum IPaneType {
     File,
     Code,
     CodeDiff,
+    #[cfg(not(target_family = "wasm"))]
+    GitDiff,
+    Browser,
+    ApiClient,
     EnvVarCollection,
     EnvironmentManagement,
     Workflow,
@@ -160,6 +172,10 @@ impl Display for IPaneType {
             IPaneType::File => write!(f, "File"),
             IPaneType::Code => write!(f, "Code"),
             IPaneType::CodeDiff => write!(f, "Code Diff"),
+            #[cfg(not(target_family = "wasm"))]
+            IPaneType::GitDiff => write!(f, "Git Diff"),
+            IPaneType::Browser => write!(f, "Browser"),
+            IPaneType::ApiClient => write!(f, "API Client"),
             IPaneType::EnvVarCollection => write!(f, "Environment Variable Collection"),
             IPaneType::EnvironmentManagement => write!(f, "Environment Management"),
             IPaneType::Workflow => write!(f, "Workflow"),
@@ -178,6 +194,43 @@ impl Display for IPaneType {
 }
 
 impl PaneId {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn from_git_diff_pane_ctx(ctx: &ViewContext<PaneView<GitDiffView>>) -> Self {
+        Self::new_from_ctx(IPaneType::GitDiff, ctx)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn from_git_diff_pane_view(view: &ViewHandle<PaneView<GitDiffView>>) -> Self {
+        Self::new(IPaneType::GitDiff, view)
+    }
+
+    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    pub(crate) fn from_browser_pane_ctx(
+        ctx: &ViewContext<PaneView<crate::browser::view::BrowserView>>,
+    ) -> Self {
+        Self::new_from_ctx(IPaneType::Browser, ctx)
+    }
+
+    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    pub(crate) fn from_browser_pane_view(
+        view: &ViewHandle<PaneView<crate::browser::view::BrowserView>>,
+    ) -> Self {
+        Self::new(IPaneType::Browser, view)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn from_api_client_pane_ctx(
+        ctx: &ViewContext<PaneView<crate::api_client::ApiClientView>>,
+    ) -> Self {
+        Self::new_from_ctx(IPaneType::ApiClient, ctx)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn from_api_client_pane_view(
+        view: &ViewHandle<PaneView<crate::api_client::ApiClientView>>,
+    ) -> Self {
+        Self::new(IPaneType::ApiClient, view)
+    }
     fn new<T: BackingView>(pane_type: IPaneType, pane_view: &ViewHandle<PaneView<T>>) -> Self {
         Self(IPaneId {
             pane_type,
@@ -429,6 +482,10 @@ impl PaneId {
     }
 
     pub fn is_code_diff_pane(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        if matches!(self.0.pane_type, IPaneType::GitDiff) {
+            return true;
+        }
         matches!(self.0.pane_type, IPaneType::CodeDiff)
     }
 
@@ -465,6 +522,28 @@ impl PaneId {
             IPaneType::CodeDiff => {
                 ChildView::<PaneView<CodeDiffView>>::with_id(self.0.pane_view_id).finish()
             }
+            #[cfg(not(target_family = "wasm"))]
+            IPaneType::GitDiff => {
+                ChildView::<PaneView<GitDiffView>>::with_id(self.0.pane_view_id).finish()
+            }
+            #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+            IPaneType::Browser => {
+                ChildView::<PaneView<crate::browser::view::BrowserView>>::with_id(
+                    self.0.pane_view_id,
+                )
+                .finish()
+            }
+            #[cfg(not(all(windows, feature = "local_fs", feature = "project-browser")))]
+            IPaneType::Browser => warpui::elements::Empty::new().finish(),
+            #[cfg(not(target_family = "wasm"))]
+            IPaneType::ApiClient => {
+                ChildView::<PaneView<crate::api_client::ApiClientView>>::with_id(
+                    self.0.pane_view_id,
+                )
+                .finish()
+            }
+            #[cfg(target_family = "wasm")]
+            IPaneType::ApiClient => warpui::elements::Empty::new().finish(),
             IPaneType::EnvVarCollection => {
                 ChildView::<PaneView<EnvVarCollectionView>>::with_id(self.0.pane_view_id).finish()
             }

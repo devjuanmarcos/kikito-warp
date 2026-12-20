@@ -1083,8 +1083,11 @@ impl<V: EditorView> Element for RichTextElement<V> {
                 return;
             }
         };
-        if self.display_options.editable {
+        // Blinking schedules a full-window repaint, so only editors with user focus may blink.
+        if self.display_options.editable && self.display_options.focused {
             self.update_blink_state(ctx);
+        } else {
+            self.display_state.reset_cursor_blink_timer();
         }
 
         let element_size = self

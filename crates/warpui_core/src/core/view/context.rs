@@ -467,6 +467,20 @@ impl<'a, T: Entity> ViewContext<'a, T> {
             });
     }
 
+    /// Returns whether this view was painted in its window's most recently built scene. See
+    /// [`AppContext::was_view_painted_in_last_frame`].
+    pub fn was_painted_in_last_frame(&self) -> bool {
+        self.app
+            .was_view_painted_in_last_frame(self.window_id, self.view_id)
+    }
+
+    /// Like [`Self::notify`], but deferred until the next scene that paints this view, so views
+    /// that aren't currently on screen don't trigger a window redraw.
+    pub fn notify_when_painted(&mut self) {
+        self.app
+            .notify_view_when_painted(self.window_id, self.view_id);
+    }
+
     /// Requests permissions to send desktop notifications. The `on_completion callback` can be invoked to
     /// propagate the outcome of the request (accepted/denied/other) back to the app.
     ///

@@ -25,6 +25,7 @@ use super::{
 use crate::ai::cloud_agent_settings::CloudAgentSettings;
 use crate::appearance;
 use crate::banner::BannerState;
+use crate::browser_settings::BrowserSettings;
 use crate::drive::settings::WarpDriveSettings;
 use crate::resource_center::TipsCompleted;
 use crate::search::command_search::settings::CommandSearchSettings;
@@ -42,6 +43,7 @@ use crate::undo_close::UndoCloseSettings;
 use crate::window_settings::{WindowSettings, stage_legacy_background_backdrop};
 use crate::workflows::aliases::WorkflowAliases;
 use crate::workspace::tab_settings::TabSettings;
+use crate::workspace::view::SourceControlSettings;
 
 pub struct UserDefaultsOnStartup {
     pub should_restore_session: bool,
@@ -95,6 +97,9 @@ pub fn register_all_settings(ctx: &mut AppContext) {
     WarpifySettings::register(ctx);
     AltScreenReporting::register(ctx);
     UndoCloseSettings::register(ctx);
+    SourceControlSettings::register(ctx);
+    BrowserSettings::register(ctx);
+    crate::containers::ContainersSettings::register(ctx);
     SshSettings::register(ctx);
     VimBannerSettings::register(ctx);
     SharedObjectLimitBannerSettings::register(ctx);

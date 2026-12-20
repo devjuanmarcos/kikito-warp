@@ -175,11 +175,23 @@ where
                     };
                 }
                 Message::Resize(size) => self.pty.on_resize(&size),
-                Message::ChildExited => return ChannelResult::TerminateLoop { child_exited: true, close_pty: false },
+                Message::ChildExited => {
+                    return ChannelResult::TerminateLoop {
+                        child_exited: true,
+                        close_pty: false,
+                    };
+                }
                 #[cfg(windows)]
-                Message::PtyDisconnected => return ChannelResult::TerminateLoop { child_exited: false, close_pty: false },
+                Message::PtyDisconnected => {
+                    return ChannelResult::TerminateLoop {
+                        child_exited: false,
+                        close_pty: false,
+                    };
+                }
                 #[cfg(windows)]
-                Message::RecoveryOutputLost(bytes) => self.event_listener.send_terminal_event(crate::event::Event::RecoveryOutputLost(bytes)),
+                Message::RecoveryOutputLost(bytes) => self
+                    .event_listener
+                    .send_terminal_event(crate::event::Event::RecoveryOutputLost(bytes)),
             }
         }
 
@@ -216,6 +228,9 @@ where
         // reading from the PTY for a given event. Currently, the buf
         // has size [`MAX_READ`].
         loop {
+            // Whether the PTY has no more data available right now, so retrying the read instead
+            // of waiting for the terminal lock would just spin.
+            let mut pty_drained = false;
             match self.pty.reader().read(&mut buf[bytes_in_buffer..]) {
                 Ok(0) if bytes_in_buffer == 0 => {
                     // If we get 0 here with an empty buffer (guaranteed if
@@ -226,6 +241,7 @@ where
                     // to the event loop.
                     break;
                 }
+                Ok(0) => pty_drained = true,
                 // Otherwise, track how many additional bytes we read and move
                 // on to byte processing.
                 Ok(got) => bytes_in_buffer += got,
@@ -233,6 +249,7 @@ where
                     ErrorKind::Interrupted | ErrorKind::WouldBlock => {
                         if err.kind() == ErrorKind::WouldBlock {
                             *can_read = false;
+                            pty_drained = true;
                         }
                         if bytes_in_buffer == 0 {
                             break;
@@ -245,8 +262,11 @@ where
             let terminal = match &mut terminal {
                 Some(terminal) => terminal,
                 None => terminal.insert(match self.terminal.try_lock() {
-                    // If we've filled up the buffer, block on locking the terminal.
-                    None if bytes_in_buffer >= READ_BUFFER_SIZE => self.terminal.lock(),
+                    // If we've filled up the buffer or there is nothing more to read, block on
+                    // locking the terminal.
+                    None if pty_drained || bytes_in_buffer >= READ_BUFFER_SIZE => {
+                        self.terminal.lock()
+                    }
                     // Otherwise, if we failed to acquire the lock, try to read more
                     // data into the buffer.
                     None => continue,
@@ -262,7 +282,8 @@ where
                 &buf[..bytes_in_buffer],
                 &mut terminal_response_sequences,
             );
-            if !terminal_response_sequences.is_empty() {
+            let has_responses = !terminal_response_sequences.is_empty();
+            if has_responses {
                 state
                     .write_list
                     .push_back(Cow::Owned(terminal_response_sequences));
@@ -271,7 +292,11 @@ where
             bytes_processed += bytes_in_buffer;
             bytes_in_buffer = 0;
 
-            if bytes_processed >= MAX_LOCKED_READ {
+            // Return to the event loop so query replies (DA1, DSR, OSC 10/11, ...) are written
+            // right away instead of after up to `MAX_LOCKED_READ` more bytes; TUIs like Claude
+            // Code block their startup on these replies. `can_read` is untouched, so reading
+            // resumes immediately after the write.
+            if has_responses || bytes_processed >= MAX_LOCKED_READ {
                 break;
             }
 

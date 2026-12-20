@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash as _, Hasher as _};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
 use futures::{FutureExt as _, pin_mut};
@@ -17,9 +17,9 @@ use warpui::{
 };
 
 use super::context_chip::{
-    ChipAvailability, ChipFingerprintInput, ChipRuntimeCapabilities, ContextChip, Environment,
-    ExternalCommandsAvailability, GeneratorContext, PromptGenerator, RefreshConfig,
-    ShellCommandGenerator,
+    ChipAvailability, ChipFingerprintInput, ChipRuntimeCapabilities, DirectProgram,
+    DirectProgramOutput, Environment, ExternalCommandsAvailability, GeneratorContext,
+    PromptGenerator, RefreshConfig, ShellCommandGenerator,
 };
 use super::logging::{ChipCommandLogEntry, PromptChipExecutionPhase, PromptChipLogger};
 use super::prompt::Prompt;
@@ -50,6 +50,39 @@ mod tests;
 const PROMPT_DEBOUNCE_PERIOD: Duration = Duration::from_millis(50);
 const PROMPT_DEBOUNCE_PERIOD_KEY: &str = "PromptDebouncePeriod";
 type ChipFingerprint = u64;
+
+/// How long a terminal must stay on screen before its chips refresh, so cycling through tabs
+/// doesn't start chip commands in every tab passed over.
+const SHOWN_REFRESH_DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// Chip commands running at once across all prompts. Each one is a process (a shell and a
+/// console host on Windows), and refreshing many tabs at once otherwise saturates the machine.
+const MAX_CONCURRENT_CHIP_COMMANDS: usize = 3;
+
+static CHIP_COMMAND_PERMITS: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
+    LazyLock::new(|| {
+        let (sender, receiver) = async_channel::bounded(MAX_CONCURRENT_CHIP_COMMANDS);
+        for _ in 0..MAX_CONCURRENT_CHIP_COMMANDS {
+            let _ = sender.try_send(());
+        }
+        (sender, receiver)
+    });
+
+/// One of the [`MAX_CONCURRENT_CHIP_COMMANDS`] slots, returned when dropped.
+struct ChipCommandPermit;
+
+impl ChipCommandPermit {
+    async fn acquire() -> Self {
+        let _ = CHIP_COMMAND_PERMITS.1.recv().await;
+        Self
+    }
+}
+
+impl Drop for ChipCommandPermit {
+    fn drop(&mut self) {
+        let _ = CHIP_COMMAND_PERMITS.0.try_send(());
+    }
+}
 
 /// The lifecycle state of a chip's value computation within a [`CurrentPrompt`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -177,6 +210,13 @@ pub struct CurrentPrompt {
     /// parameter, which bundles this with the model events subscription so the two can't
     /// disagree.
     terminal_model: Option<Weak<FairMutex<TerminalModel>>>,
+
+    /// Whether the terminal showing this prompt is on screen. Chips don't run while it isn't;
+    /// they refresh shortly after it is shown again.
+    on_screen: bool,
+    /// Set when the context changed while off screen, so the chips must rerun once shown.
+    stale_while_hidden: bool,
+    shown_refresh_handle: Option<SpawnedFutureHandle>,
 }
 
 /// Context about the current terminal session, needed to update the prompt.
@@ -205,6 +245,9 @@ struct ShellCommandExecutionContext {
     current_dir_path: Option<String>,
     environment_variables: Option<HashMap<String, String>>,
     shell_type: crate::terminal::shell::ShellType,
+    execute_command_options: ExecuteCommandOptions,
+    /// Runs in place of `command` when set.
+    direct_program: Option<DirectProgram>,
 }
 
 impl CurrentPrompt {
@@ -231,7 +274,13 @@ impl CurrentPrompt {
             Self::handle_session_settings_changed,
         );
         ctx.subscribe_to_model(&sessions, |me, _, event, ctx| {
-            if let SessionsEvent::EnvironmentVariablesUpdated { .. } = event {
+            if let SessionsEvent::EnvironmentVariablesUpdated { session_id } = event
+                && me
+                    .latest_context
+                    .as_ref()
+                    .and_then(|context| context.active_block_metadata.session_id())
+                    == Some(*session_id)
+            {
                 me.update_states_with_new_context(ctx);
             }
         });
@@ -274,6 +323,73 @@ impl CurrentPrompt {
             git_repo_status: None,
             github_repo_model: None,
             terminal_model,
+            on_screen: true,
+            stale_while_hidden: false,
+            shown_refresh_handle: None,
+        }
+    }
+
+    /// Stops running chips while the terminal is off screen, and refreshes them shortly after it
+    /// is shown again.
+    pub fn set_on_screen(&mut self, on_screen: bool, ctx: &mut ModelContext<Self>) {
+        if self.on_screen == on_screen {
+            return;
+        }
+        self.on_screen = on_screen;
+        if let Some(handle) = self.shown_refresh_handle.take() {
+            handle.abort();
+        }
+        if !on_screen {
+            for state in self.states.values_mut() {
+                if let Some(refresh_handle) = state.refresh_handle.take() {
+                    refresh_handle.abort();
+                }
+            }
+            return;
+        }
+        self.shown_refresh_handle = Some(ctx.spawn(
+            async { Timer::after(SHOWN_REFRESH_DEBOUNCE).await },
+            |me, _, ctx| {
+                me.shown_refresh_handle = None;
+                me.refresh_after_shown(ctx);
+            },
+        ));
+    }
+
+    /// Reruns the chips whose context changed while off screen, or else restarts the periodic
+    /// ones, which were paused.
+    fn refresh_after_shown(&mut self, ctx: &mut ModelContext<Self>) {
+        if !self.on_screen {
+            return;
+        }
+        if std::mem::take(&mut self.stale_while_hidden) {
+            self.update_states_with_new_context(ctx);
+            return;
+        }
+        if !self.active(ctx) {
+            return;
+        }
+        for chip_kind in self.chips_to_run(ctx) {
+            if self.is_updated_externally(&chip_kind) {
+                continue;
+            }
+            let Some(chip) = chip_kind.to_chip() else {
+                continue;
+            };
+            if !matches!(chip.refresh_config(), RefreshConfig::Periodically { .. }) {
+                continue;
+            }
+            if !self.states.contains_key(&chip_kind) {
+                self.states
+                    .insert(chip_kind.clone(), ChipState::new(&chip_kind));
+            }
+            self.fetch_chip_value_at_interval(
+                &chip_kind,
+                None,
+                chip.on_click_generator().cloned(),
+                true,
+                ctx,
+            );
         }
     }
 
@@ -452,12 +568,11 @@ impl CurrentPrompt {
     fn build_chip_fingerprint(
         &self,
         chip_kind: &ContextChipKind,
-        chip: &ContextChip,
+        inputs: &[ChipFingerprintInput],
         required_executables: &[String],
         context: &GeneratorContext,
         capabilities: &ChipRuntimeCapabilities,
     ) -> Option<ChipFingerprint> {
-        let inputs = chip.runtime_policy().fingerprint_inputs();
         if inputs.is_empty() {
             return None;
         }
@@ -610,7 +725,18 @@ impl CurrentPrompt {
 
         let session = session?;
         let shell_type = session.shell().shell_type();
-        let command = cmd.command().for_shell(shell_type).map(str::to_owned)?;
+        let (command, execute_command_options) = match cmd.cmd_exe_command() {
+            Some(cmd_exe_command) if session.can_run_commands_through_cmd_exe() => (
+                cmd_exe_command.to_owned(),
+                ExecuteCommandOptions {
+                    run_command_in_same_shell_as_session: false,
+                },
+            ),
+            _ => (
+                cmd.command().for_shell(shell_type).map(str::to_owned)?,
+                ExecuteCommandOptions::default(),
+            ),
+        };
 
         let current_dir_path = latest_context
             .active_block_metadata
@@ -622,12 +748,23 @@ impl CurrentPrompt {
             env_vars.insert("PATH".to_string(), path_var);
         }
 
+        let direct_program = cmd
+            .direct_program()
+            .filter(|_| session.runs_commands_as_local_processes())
+            .cloned();
+        let command = match &direct_program {
+            Some(direct_program) => direct_program.display(),
+            None => command,
+        };
+
         Some(ShellCommandExecutionContext {
             session,
             command,
             current_dir_path,
             environment_variables,
             shell_type,
+            execute_command_options,
+            direct_program,
         })
     }
 
@@ -638,21 +775,40 @@ impl CurrentPrompt {
     /// local and in-band executors (for example `kill_on_drop` / `on_cancel`), but we intentionally
     /// do not call `session.cancel_active_commands()` because it is session-global and would cancel
     /// unrelated generator commands as well.
+    ///
+    /// Waits for a [`ChipCommandPermit`] first; the timeout only covers running the command.
     async fn execute_session_command_with_timeout(
-        session: Arc<Session>,
-        command: String,
-        current_dir_path: Option<String>,
-        environment_variables: Option<HashMap<String, String>>,
+        exec_ctx: &ShellCommandExecutionContext,
         timeout: Option<Duration>,
     ) -> (Option<warp_completer::completer::CommandOutput>, bool) {
-        let command_future = session
-            .execute_command(
-                &command,
-                current_dir_path.as_deref(),
-                environment_variables,
-                ExecuteCommandOptions::default(),
-            )
-            .fuse();
+        let _permit = ChipCommandPermit::acquire().await;
+        let current_dir_path = exec_ctx.current_dir_path.as_deref();
+        let environment_variables = exec_ctx.environment_variables.clone();
+        let command_future = async {
+            match &exec_ctx.direct_program {
+                Some(direct_program) => {
+                    Self::execute_direct_program(
+                        &exec_ctx.session,
+                        direct_program,
+                        current_dir_path,
+                        environment_variables,
+                    )
+                    .await
+                }
+                None => {
+                    exec_ctx
+                        .session
+                        .execute_command(
+                            &exec_ctx.command,
+                            current_dir_path,
+                            environment_variables,
+                            exec_ctx.execute_command_options,
+                        )
+                        .await
+                }
+            }
+        }
+        .fuse();
         let timeout_future = match timeout {
             Some(duration) => Timer::after(duration),
             None => Timer::never(),
@@ -665,6 +821,83 @@ impl CurrentPrompt {
             result = command_future => (result.ok(), false),
             _ = timeout_future => (None, true),
         }
+    }
+
+    /// Whether the working directory of a local session is known and neither it nor any ancestor
+    /// contains `marker`.
+    fn local_working_directory_lacks_ancestor_dir(&self, marker: &str, ctx: &AppContext) -> bool {
+        self.with_current_generator_context(ctx, |generator_context| {
+            let is_local = generator_context
+                .active_session
+                .is_some_and(|session| session.runs_commands_as_local_processes());
+            let Some(working_directory) = generator_context
+                .active_block_metadata
+                .current_working_directory()
+                .filter(|_| is_local)
+            else {
+                return false;
+            };
+            !std::path::Path::new(working_directory)
+                .ancestors()
+                .any(|directory| directory.join(marker).is_dir())
+        })
+        .unwrap_or(false)
+    }
+
+    async fn execute_direct_program(
+        session: &Session,
+        direct_program: &DirectProgram,
+        current_dir_path: Option<&str>,
+        environment_variables: Option<HashMap<String, String>>,
+    ) -> anyhow::Result<warp_completer::completer::CommandOutput> {
+        let mut result: Option<warp_completer::completer::CommandOutput> = None;
+        let mut combined = Vec::new();
+        for args in direct_program.invocations() {
+            let output = session
+                .execute_program(
+                    direct_program.program(),
+                    args,
+                    current_dir_path,
+                    environment_variables.clone(),
+                )
+                .await
+                .ok_or_else(|| anyhow::anyhow!("session doesn't run local processes"))??;
+            match direct_program.output() {
+                DirectProgramOutput::FirstSuccess => {
+                    let succeeded = output.success();
+                    result = Some(output);
+                    if succeeded {
+                        break;
+                    }
+                }
+                DirectProgramOutput::JoinedWith(separator) => {
+                    if !output.success() {
+                        return Ok(output);
+                    }
+                    match &mut result {
+                        Some(joined) => {
+                            joined.stdout.extend_from_slice(separator.as_bytes());
+                            joined.stdout.extend_from_slice(&output.stdout);
+                        }
+                        None => result = Some(output),
+                    }
+                }
+                DirectProgramOutput::Combined(_) => combined.push(output),
+            }
+        }
+        if let DirectProgramOutput::Combined(format) = direct_program.output() {
+            let stdout = format.format(&combined);
+            let index = combined
+                .iter()
+                .position(|output| output.success() == stdout.is_some())
+                .ok_or_else(|| anyhow::anyhow!("direct program produced no usable output"))?;
+            let mut output = combined.swap_remove(index);
+            if let Some(stdout) = stdout {
+                output.stdout = stdout.into_bytes();
+            }
+            return Ok(output);
+        }
+        result.ok_or_else(|| anyhow::anyhow!("direct program has no invocations"))
     }
 
     fn filter_git_branch_on_click_values(
@@ -695,7 +928,7 @@ impl CurrentPrompt {
             .runtime_policy()
             .fingerprint_inputs()
             .contains(&ChipFingerprintInput::ExternalCommandsState);
-        let (availability, fingerprint) = self
+        let (availability, fingerprint, failure_retry_fingerprint) = self
             .with_current_generator_context(ctx, |generator_context| {
                 let capabilities = self.chip_runtime_capabilities_for_session(
                     generator_context.active_session,
@@ -706,14 +939,26 @@ impl CurrentPrompt {
                     chip.availability(&capabilities),
                     self.build_chip_fingerprint(
                         chip_kind,
-                        &chip,
+                        chip.runtime_policy().fingerprint_inputs(),
+                        required_executables,
+                        generator_context,
+                        &capabilities,
+                    ),
+                    self.build_chip_fingerprint(
+                        chip_kind,
+                        chip.runtime_policy().failure_retry_inputs(),
                         required_executables,
                         generator_context,
                         &capabilities,
                     ),
                 )
             })
-            .unwrap_or((ChipAvailability::Enabled, None));
+            .unwrap_or((ChipAvailability::Enabled, None, None));
+        let failure_fingerprint = if chip.runtime_policy().suppress_on_failure() {
+            fingerprint
+        } else {
+            failure_retry_fingerprint
+        };
         self.set_chip_availability(chip_kind, availability.clone());
         if !availability.is_enabled() {
             if let Some(state) = self.states.get_mut(chip_kind) {
@@ -729,6 +974,14 @@ impl CurrentPrompt {
             self.set_chip_update_status(chip_kind, ChipUpdateStatus::Disabled);
             return;
         }
+        if let Some(marker) = chip.runtime_policy().required_ancestor_dir()
+            && self.local_working_directory_lacks_ancestor_dir(marker, ctx)
+        {
+            self.update_chip_value(chip_kind, None);
+            self.update_on_click_value(chip_kind, None);
+            self.set_chip_update_status(chip_kind, ChipUpdateStatus::Ready);
+            return;
+        }
         if self.maybe_skip_fetch_due_to_matching_fingerprint(
             chip_kind,
             fingerprint,
@@ -737,11 +990,16 @@ impl CurrentPrompt {
             return;
         }
 
-        if chip.runtime_policy().suppress_on_failure()
-            && let Some(state) = self.states.get(chip_kind)
-            && let Some(current_fp) = &fingerprint
-            && state.last_failure_fingerprint.as_ref() == Some(current_fp)
-        {
+        let failure_is_cached = failure_fingerprint.is_some_and(|current_fp| {
+            self.states
+                .get(chip_kind)
+                .is_some_and(|state| state.last_failure_fingerprint == Some(current_fp))
+        });
+        // A shell failure says nothing about contextual initial-value generators (for example the
+        // git branch reported by precmd), so only `suppress_on_failure` chips skip those.
+        let failure_applies_to_generator = chip.runtime_policy().suppress_on_failure()
+            || matches!(generator, PromptGenerator::ShellCommand(_));
+        if failure_is_cached && failure_applies_to_generator {
             self.update_chip_value(chip_kind, None);
             self.update_on_click_value(chip_kind, None);
             self.set_chip_update_status(chip_kind, ChipUpdateStatus::Cached);
@@ -750,7 +1008,9 @@ impl CurrentPrompt {
         match generator {
             PromptGenerator::ShellCommand(cmd) => {
                 let Some(exec_ctx) = self.prepare_shell_command_context(cmd, ctx) else {
-                    log::warn!("Generator for {chip_kind:?}: could not prepare execution context");
+                    // Expected while restored sessions are still bootstrapping, when this fires
+                    // for every chip on every context update.
+                    log::debug!("Generator for {chip_kind:?}: could not prepare execution context");
                     self.update_chip_value(chip_kind, None);
                     self.update_on_click_value(chip_kind, None);
                     self.set_chip_update_status(chip_kind, ChipUpdateStatus::Error);
@@ -769,21 +1029,15 @@ impl CurrentPrompt {
                 state.update_status = ChipUpdateStatus::Loading;
 
                 let timeout = chip.runtime_policy().shell_command_timeout();
-                let suppress_on_failure = chip.runtime_policy().suppress_on_failure();
+                let suppress_on_failure = failure_fingerprint.is_some();
                 let allow_empty_value = chip.allow_empty_value();
                 let chip_title = chip.title().to_owned();
-                let current_fingerprint = fingerprint;
+                let current_fingerprint = failure_fingerprint;
                 let logger = self.prompt_chip_logger.clone();
                 let handle = ctx.spawn(
                     async move {
-                        let (value, timed_out) = Self::execute_session_command_with_timeout(
-                            exec_ctx.session.clone(),
-                            exec_ctx.command.clone(),
-                            exec_ctx.current_dir_path.clone(),
-                            exec_ctx.environment_variables.clone(),
-                            timeout,
-                        )
-                        .await;
+                        let (value, timed_out) =
+                            Self::execute_session_command_with_timeout(&exec_ctx, timeout).await;
                         (value, timed_out, chip_kind, exec_ctx, chip_title)
                     },
                     move |me, (value, timed_out, chip_kind, exec_ctx, chip_title), _| {
@@ -862,7 +1116,9 @@ impl CurrentPrompt {
             }
         }
 
-        if let Some(on_click_gen) = on_click_generator {
+        if let Some(on_click_gen) = on_click_generator
+            && !failure_is_cached
+        {
             self.refresh_on_click_values(chip_kind, on_click_gen, ctx);
         }
     }
@@ -874,6 +1130,10 @@ impl CurrentPrompt {
         chip_kind: ContextChipKind,
         ctx: &mut ModelContext<Self>,
     ) {
+        if !self.on_screen {
+            self.stale_while_hidden = true;
+            return;
+        }
         if let Some(chip) = chip_kind.to_chip()
             && let Some(on_click_gen) = chip.on_click_generator().cloned()
         {
@@ -924,14 +1184,8 @@ impl CurrentPrompt {
         let logger = self.prompt_chip_logger.clone();
         let handle = ctx.spawn(
             async move {
-                let (value, timed_out) = Self::execute_session_command_with_timeout(
-                    exec_ctx.session.clone(),
-                    exec_ctx.command.clone(),
-                    exec_ctx.current_dir_path.clone(),
-                    exec_ctx.environment_variables.clone(),
-                    timeout,
-                )
-                .await;
+                let (value, timed_out) =
+                    Self::execute_session_command_with_timeout(&exec_ctx, timeout).await;
                 (value, timed_out, chip_kind, exec_ctx, chip_title)
             },
             move |me, (on_click_value, timed_out, chip_kind, exec_ctx, chip_title), _ctx| {
@@ -1000,6 +1254,9 @@ impl CurrentPrompt {
                 allow_fingerprint_skip,
                 ctx,
             );
+            if !self.on_screen {
+                return;
+            }
             let interval = *interval;
             let chip_kind_clone = chip_kind.clone();
             let future = ctx.spawn(
@@ -1008,7 +1265,9 @@ impl CurrentPrompt {
                     chip_kind_clone
                 },
                 |me, chip_kind, ctx| {
-                    me.fetch_chip_value_at_interval(&chip_kind, None, None, true, ctx);
+                    if me.on_screen {
+                        me.fetch_chip_value_at_interval(&chip_kind, None, None, true, ctx);
+                    }
                 },
             );
 
@@ -1187,6 +1446,10 @@ impl CurrentPrompt {
     /// existing states map with new information.
     /// This is called when the context gets updated (ie. a new block metadata is received).
     fn update_states_with_new_context(&mut self, ctx: &mut ModelContext<Self>) {
+        if !self.on_screen {
+            self.stale_while_hidden = true;
+            return;
+        }
         // 1. Terminating existing spawned operations.
         self.clear_chips();
 
@@ -1200,6 +1463,10 @@ impl CurrentPrompt {
     fn update_states_with_new_context_and_session(&mut self, ctx: &mut ModelContext<Self>) {
         // 1. Terminating existing spawned operations.
         self.clear_chips_and_cache();
+        if !self.on_screen {
+            self.stale_while_hidden = true;
+            return;
+        }
 
         // 2. Running chips with new context
         self.run_chips(self.chips_to_run(ctx), ctx);

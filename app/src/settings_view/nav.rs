@@ -1,5 +1,12 @@
 use pathfinder_geometry::vector::vec2f;
-use warpui::elements::{Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle};
+use warp_core::ui::theme::Fill;
+use warpui::elements::{
+    Border, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Element, Expanded, Flex,
+    Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Radius, Text,
+};
+use warpui::fonts::{Properties, Weight};
+use warpui::platform::Cursor;
+use warpui::text_layout::ClipConfig;
 use warpui::ui_components::button::{ButtonVariant, TextAndIcon, TextAndIconAlignment};
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 
@@ -125,10 +132,111 @@ impl SettingsUmbrella {
     }
 }
 
-/// A sidebar navigation item: either a direct page link or a collapsible umbrella.
+/// A sidebar navigation item: a direct page link, a collapsible umbrella or a group label.
 pub enum SettingsNavItem {
     /// A top-level page that is rendered directly in the sidebar.
     Page(SettingsSection),
     /// A collapsible group header whose children are subpage sections.
     Umbrella(SettingsUmbrella),
+    /// A non-interactive label above the pages that follow it.
+    Group(&'static str),
+}
+
+const NAV_ITEM_HEIGHT: f32 = 30.;
+const NAV_ICON_SIZE: f32 = 14.;
+const NAV_FONT_SIZE: f32 = 12.;
+
+/// Group label above a run of pages (`.snav-group`: 10px uppercase hint, padding 12 16 4).
+pub fn render_nav_group(label: &str, appearance: &Appearance) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    Container::new(
+        Text::new_inline(label.to_uppercase(), appearance.ui_font_family(), 10.)
+            .with_color(theme.foreground().with_opacity(40).into())
+            .soft_wrap(false)
+            .finish(),
+    )
+    .with_padding_top(12.)
+    .with_padding_bottom(4.)
+    .with_padding_left(16.)
+    .with_padding_right(16.)
+    .finish()
+}
+
+/// Sidebar page row (`.navitem`): 30px, icon 14, label 12; the active row is filled, outlined and
+/// semibold. `badge` sits flush right (a search match count or a short tag).
+pub fn render_nav_item(
+    section: SettingsSection,
+    badge: Option<String>,
+    active: bool,
+    mouse: MouseStateHandle,
+    appearance: &Appearance,
+) -> Hoverable {
+    let theme = appearance.theme();
+    let family = appearance.ui_font_family();
+    let main = theme.foreground().with_opacity(90);
+    let sub = theme.foreground().with_opacity(60);
+    let hint = theme.foreground().with_opacity(40);
+    let active_fill = theme.foreground().with_opacity(10);
+    let active_border = theme.foreground().with_opacity(15);
+    let hover_fill = theme.foreground().with_opacity(5);
+    let icon = section.icon();
+    let label = section.to_string();
+    Hoverable::new(mouse, move |mouse| {
+        let color = if active { main } else { sub };
+        let mut text = Text::new_inline(label.clone(), family, NAV_FONT_SIZE)
+            .with_color(color.into())
+            .soft_wrap(false)
+            .with_clip(ClipConfig::ellipsis());
+        if active {
+            text = text.with_style(Properties::default().weight(Weight::Semibold));
+        }
+        let mut row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(10.)
+            .with_child(
+                ConstrainedBox::new(icon.to_warpui_icon(color).finish())
+                    .with_width(NAV_ICON_SIZE)
+                    .with_height(NAV_ICON_SIZE)
+                    .finish(),
+            )
+            .with_child(Expanded::new(1., text.finish()).finish());
+        if let Some(badge) = &badge {
+            row.add_child(
+                Text::new_inline(badge.clone(), family, 10.)
+                    .with_color(hint.into())
+                    .soft_wrap(false)
+                    .finish(),
+            );
+        }
+        let (background, border) = if active {
+            (Some(active_fill), active_border)
+        } else if mouse.is_mouse_over_element() {
+            (
+                Some(hover_fill),
+                Fill::Solid(pathfinder_color::ColorU::transparent_black()),
+            )
+        } else {
+            (
+                None,
+                Fill::Solid(pathfinder_color::ColorU::transparent_black()),
+            )
+        };
+        let mut body = Container::new(
+            ConstrainedBox::new(row.finish())
+                .with_height(NAV_ITEM_HEIGHT - 2.)
+                .finish(),
+        )
+        .with_padding_left(10.)
+        .with_padding_right(10.)
+        .with_margin_left(8.)
+        .with_margin_right(8.)
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+        .with_border(Border::all(1.).with_border_fill(border));
+        if let Some(background) = background {
+            body = body.with_background(background);
+        }
+        body.finish()
+    })
+    .with_cursor(Cursor::PointingHand)
 }

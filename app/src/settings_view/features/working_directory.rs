@@ -1,18 +1,27 @@
 use itertools::Itertools;
 use warp_errors::report_if_error;
-use warpui::elements::{Container, CrossAxisAlignment, Flex, ParentElement, Shrinkable};
+use warpui::elements::{
+    ConstrainedBox, Container, CrossAxisAlignment, Flex, MainAxisSize, ParentElement,
+};
 use warpui::presenter::ChildView;
-use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
+use warpui::ui_components::components::UiComponent;
 use warpui::{Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle};
 
 use crate::appearance::Appearance;
 use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
 use crate::send_telemetry_from_ctx;
 use crate::server::telemetry::TelemetryEvent;
-use crate::settings_view::features_page::render_group;
+use crate::settings_view::features_page::{
+    SETTINGS_SELECT_WIDTH, render_group, render_group_label, render_group_row, settings_input_style,
+};
+use crate::settings_view::kt_style::apply_kikito_select_style;
 use crate::terminal::session_settings::*;
-use crate::view_components::dropdown::TOP_MENU_BAR_HEIGHT;
 use crate::view_components::{Dropdown, DropdownItem};
+
+/// Width of the custom-path editor shown next to a working directory select.
+const PATH_EDITOR_WIDTH: f32 = 200.;
+/// Width of the per-source options shown under the top-level select in advanced mode.
+const ADVANCED_SECTION_WIDTH: f32 = 520.;
 
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::enum_variant_names)]
@@ -126,13 +135,12 @@ impl View for WorkingDirectoryView {
 
     fn render(&self, app: &warpui::AppContext) -> Box<dyn warpui::Element> {
         let appearance = Appearance::as_ref(app);
-        let ui_builder = appearance.ui_builder();
 
         let settings = SessionSettings::as_ref(app);
         let config = &settings.working_directory_config;
 
-        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        column.add_child(render_row(
+        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::End);
+        column.add_child(render_controls(
             &self.working_directory_dropdown,
             &self.working_directory_editor,
             config.global.mode == WorkingDirectoryMode::CustomDir && !config.advanced_mode,
@@ -140,40 +148,43 @@ impl View for WorkingDirectoryView {
         ));
 
         if config.advanced_mode {
-            let items = Flex::column()
-                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .with_children([
-                    ui_builder.label("Nova janela").build().finish(),
-                    render_row(
-                        &self.new_window_working_directory_dropdown,
-                        &self.new_window_working_directory_editor,
-                        config.new_window.mode == WorkingDirectoryMode::CustomDir,
+            let rows = [
+                (
+                    "Nova janela",
+                    &self.new_window_working_directory_dropdown,
+                    &self.new_window_working_directory_editor,
+                    config.new_window.mode,
+                ),
+                (
+                    "Nova aba",
+                    &self.new_tab_working_directory_dropdown,
+                    &self.new_tab_working_directory_editor,
+                    config.new_tab.mode,
+                ),
+                (
+                    "Dividir painel",
+                    &self.split_pane_working_directory_dropdown,
+                    &self.split_pane_working_directory_editor,
+                    config.split_pane.mode,
+                ),
+            ]
+            .map(|(label, dropdown, editor, mode)| {
+                render_group_row(
+                    render_group_label(label, true, appearance),
+                    render_controls(
+                        dropdown,
+                        editor,
+                        mode == WorkingDirectoryMode::CustomDir,
                         appearance,
                     ),
-                    ui_builder.label("Nova aba").build().finish(),
-                    render_row(
-                        &self.new_tab_working_directory_dropdown,
-                        &self.new_tab_working_directory_editor,
-                        config.new_tab.mode == WorkingDirectoryMode::CustomDir,
-                        appearance,
-                    ),
-                    ui_builder.label("Dividir painel").build().finish(),
-                    render_row(
-                        &self.split_pane_working_directory_dropdown,
-                        &self.split_pane_working_directory_editor,
-                        config.split_pane.mode == WorkingDirectoryMode::CustomDir,
-                        appearance,
-                    ),
-                ])
-                .finish();
+                )
+            });
             column.add_child(
-                Container::new(render_group(
-                    [Container::new(items)
-                        .with_margin_top(4.)
-                        .with_margin_bottom(2.)
-                        .finish()],
-                    appearance,
-                ))
+                Container::new(
+                    ConstrainedBox::new(render_group(rows, appearance))
+                        .with_width(ADVANCED_SECTION_WIDTH)
+                        .finish(),
+                )
                 .with_margin_top(8.)
                 .finish(),
             );
@@ -252,41 +263,28 @@ impl TypedActionView for WorkingDirectoryView {
     }
 }
 
-/// Render a single row, containing a dropdown view and editor.
-///
-/// `show_editor` controls whether the editor is currently visible.
-fn render_row(
+/// Renders a select and, when `show_editor` is true, the custom path editor before it.
+fn render_controls(
     dropdown: &ViewHandle<Dropdown<WorkingDirectoryAction>>,
     editor: &ViewHandle<EditorView>,
     show_editor: bool,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
-    let mut row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
-
-    row.add_child(ChildView::new(dropdown).finish());
+    let mut row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.);
     if show_editor {
         row.add_child(
-            Shrinkable::new(
-                1.,
-                appearance
-                    .ui_builder()
-                    .text_input(editor.clone())
-                    .with_style(UiComponentStyles {
-                        height: Some(TOP_MENU_BAR_HEIGHT),
-                        font_color: Some(pathfinder_color::ColorU::black()),
-                        font_size: Some(appearance.ui_font_size()),
-                        padding: Some(Coords::uniform(7.)),
-                        margin: Some(Coords::default().left(8.).right(8.)),
-                        background: Some(appearance.theme().surface_2().into()),
-                        ..Default::default()
-                    })
-                    .build()
-                    .finish(),
-            )
-            .finish(),
+            appearance
+                .ui_builder()
+                .text_input(editor.clone())
+                .with_style(settings_input_style(PATH_EDITOR_WIDTH, true, appearance))
+                .build()
+                .finish(),
         );
     }
-
+    row.add_child(ChildView::new(dropdown).finish());
     row.finish()
 }
 
@@ -314,7 +312,7 @@ fn init_top_level_dropdown(
     ));
     let advanced_item_index = items.len() - 1;
     dropdown.set_items(items, ctx);
-    dropdown.set_top_bar_max_width(200.);
+    apply_kikito_select_style(dropdown, SETTINGS_SELECT_WIDTH, ctx);
 
     let config = &SessionSettings::as_ref(ctx).working_directory_config;
     if config.advanced_mode {
@@ -344,7 +342,7 @@ fn init_per_source_dropdown(
     })
     .collect_vec();
     dropdown.set_items(items, ctx);
-    dropdown.set_top_bar_max_width(200.);
+    apply_kikito_select_style(dropdown, SETTINGS_SELECT_WIDTH, ctx);
 
     let config = &SessionSettings::as_ref(ctx).working_directory_config;
     let source_config = match source {

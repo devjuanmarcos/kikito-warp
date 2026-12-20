@@ -93,29 +93,26 @@ fn match_data_countable_zero_is_not_truthy() {
 
 #[test]
 fn subpage_display_names_are_correct() {
-    assert_eq!(SettingsSection::WarpAgent.to_string(), "Warp Agent");
-    assert_eq!(SettingsSection::AgentProfiles.to_string(), "Profiles");
-    assert_eq!(SettingsSection::AgentMCPServers.to_string(), "MCP servers");
-    assert_eq!(SettingsSection::Knowledge.to_string(), "Knowledge");
+    assert_eq!(SettingsSection::WarpAgent.to_string(), "Agente de IA");
+    assert_eq!(SettingsSection::AgentProfiles.to_string(), "Perfis");
     assert_eq!(
-        SettingsSection::ThirdPartyCLIAgents.to_string(),
-        "Third party CLI agents"
+        SettingsSection::AgentMCPServers.to_string(),
+        "Servidores MCP"
     );
+    assert_eq!(SettingsSection::Knowledge.to_string(), "Conhecimento");
+    assert_eq!(SettingsSection::ThirdPartyCLIAgents.to_string(), "Agentes");
     assert_eq!(
         SettingsSection::CodeIndexing.to_string(),
-        "Indexing and projects"
+        "Indexação e projetos"
     );
     assert_eq!(
         SettingsSection::EditorAndCodeReview.to_string(),
-        "Editor and Code Review"
+        "Editor de código"
     );
-    assert_eq!(
-        SettingsSection::CloudEnvironments.to_string(),
-        "Environments"
-    );
+    assert_eq!(SettingsSection::CloudEnvironments.to_string(), "Ambientes");
     assert_eq!(
         SettingsSection::WarpCloudAgentAPIKeys.to_string(),
-        "API keys"
+        "Chaves de API"
     );
 }
 
@@ -146,6 +143,9 @@ const ALL_SECTIONS: &[SettingsSection] = &[
     SettingsSection::ThirdPartyCLIAgents,
     SettingsSection::CodeIndexing,
     SettingsSection::EditorAndCodeReview,
+    SettingsSection::Projects,
+    SettingsSection::SourceControl,
+    SettingsSection::Browser,
     SettingsSection::CloudEnvironments,
     SettingsSection::WarpCloudAgentAPIKeys,
 ];
@@ -153,8 +153,30 @@ const ALL_SECTIONS: &[SettingsSection] = &[
 /// Sections whose user-facing Display label has deliberately diverged from the
 /// slug it was seeded from, because the slug is a stored contract that the
 /// rename must not follow.
-const SECTIONS_WITH_RENAMED_DISPLAY_LABELS: &[SettingsSection] =
-    &[SettingsSection::WarpCloudAgentAPIKeys];
+const SECTIONS_WITH_RENAMED_DISPLAY_LABELS: &[SettingsSection] = &[
+    SettingsSection::About,
+    SettingsSection::Features,
+    SettingsSection::Privacy,
+    SettingsSection::Appearance,
+    SettingsSection::BillingAndUsage,
+    SettingsSection::Keybindings,
+    SettingsSection::SharedBlocks,
+    SettingsSection::Scripting,
+    SettingsSection::Warpify,
+    SettingsSection::WarpDrive,
+    SettingsSection::WarpAgent,
+    SettingsSection::AgentProfiles,
+    SettingsSection::AgentMCPServers,
+    SettingsSection::Knowledge,
+    SettingsSection::ThirdPartyCLIAgents,
+    SettingsSection::CodeIndexing,
+    SettingsSection::EditorAndCodeReview,
+    SettingsSection::Projects,
+    SettingsSection::SourceControl,
+    SettingsSection::Browser,
+    SettingsSection::CloudEnvironments,
+    SettingsSection::WarpCloudAgentAPIKeys,
+];
 
 #[test]
 fn all_sections_list_is_exhaustive() {
@@ -180,6 +202,9 @@ fn all_sections_list_is_exhaustive() {
             | SettingsSection::ThirdPartyCLIAgents
             | SettingsSection::CodeIndexing
             | SettingsSection::EditorAndCodeReview
+            | SettingsSection::Projects
+            | SettingsSection::SourceControl
+            | SettingsSection::Browser
             | SettingsSection::CloudEnvironments
             | SettingsSection::WarpCloudAgentAPIKeys => section,
         };
@@ -236,7 +261,7 @@ fn renamed_sections_keep_the_slug_they_were_seeded_with() {
     // and `surface.settings.open --page` still speak the original slug.
     assert_eq!(
         SettingsSection::WarpCloudAgentAPIKeys.to_string(),
-        "API keys"
+        "Chaves de API"
     );
     assert_eq!(
         SettingsSection::WarpCloudAgentAPIKeys.slug(),

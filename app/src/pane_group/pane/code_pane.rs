@@ -187,7 +187,7 @@ impl PaneContent for CodePane {
         if matches!(detach_type, DetachType::HiddenForClose | DetachType::Closed) {
             let source = self.file_view(ctx).as_ref(ctx).source().clone();
             CodeManager::handle(ctx).update(ctx, |manager, _ctx| {
-                manager.deregister_pane(&source);
+                manager.deregister_pane(&source, self.id());
             });
         }
 

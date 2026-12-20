@@ -1,5 +1,6 @@
-mod diff;
+mod commit_details;
 mod contents;
+mod diff;
 mod errors;
 mod operations;
 mod repository;
@@ -7,15 +8,15 @@ mod status;
 
 use std::path::{Path, PathBuf};
 
+pub(crate) use commit_details::{GitCommitDetails, read_commit_details};
 pub(crate) use contents::{GitDiffComparison, GitDiffContents, read_diff_contents};
-
+#[cfg(test)]
+pub(crate) use diff::parse_unified_diff;
 pub(crate) use diff::{DiffLine, DiffLineKind};
-pub(crate) use diff::{parse_diff_hunks, parse_unified_diff};
 use errors::CommandFailure;
 pub(crate) use errors::GitError;
-pub(crate) use operations::DiffKind as LocalGitDiffKind;
-pub(crate) use operations::PendingOperation;
 use operations::{DiffKind, GitOperation, execute};
+pub(crate) use operations::{DiffKind as LocalGitDiffKind, PendingOperation};
 use status::read;
 pub(crate) use status::{ChangedFile, HeadState, RepositoryStatus};
 
@@ -215,11 +216,19 @@ impl LocalGitService {
     ) -> Result<(), GitError> {
         operations::validate_path(path)?;
         let status = self.status().await?;
-        if status.conflicted.iter().any(|file| Path::new(&file.path) == path) {
+        if status
+            .conflicted
+            .iter()
+            .any(|file| Path::new(&file.path) == path)
+        {
             return Err(GitError::UnresolvedConflict);
         }
         if untracked && disposition == UntrackedDisposition::RecycleBin {
-            if !status.untracked.iter().any(|file| Path::new(&file.path) == path) {
+            if !status
+                .untracked
+                .iter()
+                .any(|file| Path::new(&file.path) == path)
+            {
                 return Err(GitError::InvalidReference);
             }
             return recycle_paths(vec![self.root.join(path)]).await;
@@ -451,6 +460,24 @@ pub(crate) async fn stage_path(repository: &Path, path: &Path) -> Result<(), Git
     LocalGitService::open(repository).await?.stage(path).await
 }
 
+pub(crate) async fn stage_worktree_changes(repository: &Path) -> Result<(), GitError> {
+    let service = LocalGitService::open(repository).await?;
+    let paths = service
+        .status()
+        .await?
+        .discardable_paths(true)
+        .into_iter()
+        .map(|(path, _)| PathBuf::from(path))
+        .collect::<Vec<_>>();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    for path in &paths {
+        operations::validate_path(path)?;
+    }
+    service.run(GitOperation::StagePaths { paths }).await
+}
+
 pub(crate) async fn stage_all(repository: &Path) -> Result<(), GitError> {
     LocalGitService::open(repository).await?.stage_all().await
 }
@@ -625,10 +652,18 @@ pub(crate) async fn discard_paths(
         if *untracked && disposition == UntrackedDisposition::RecycleBin {
             continue;
         }
-        if !*untracked && !status.unstaged.iter().chain(&status.conflicted).any(|file| file.path == *path) {
+        if !*untracked
+            && !status
+                .unstaged
+                .iter()
+                .chain(&status.conflicted)
+                .any(|file| file.path == *path)
+        {
             continue;
         }
-        service.discard_worktree(Path::new(path), *untracked, disposition).await?;
+        service
+            .discard_worktree(Path::new(path), *untracked, disposition)
+            .await?;
     }
     Ok(())
 }
@@ -637,10 +672,8 @@ async fn recycle_paths(paths: Vec<PathBuf>) -> Result<(), GitError> {
     if paths.is_empty() {
         return Ok(());
     }
-    blocking::unblock(move || {
-        trash::delete_all(paths).map_err(|_| GitError::RecycleBinUnavailable)
-    })
-    .await
+    blocking::unblock(move || trash::delete_all(paths).map_err(|_| GitError::RecycleBinUnavailable))
+        .await
 }
 
 pub(crate) async fn delete_local_branch(
@@ -782,6 +815,22 @@ pub(crate) async fn revert_commit(repository: &Path, commit: &str) -> Result<(),
             commit: commit.to_owned(),
         })
         .await
+}
+
+pub(crate) async fn read_commit_message(
+    repository: &Path,
+    commit: &str,
+) -> Result<String, GitError> {
+    operations::validate_reference(commit)?;
+    let service = LocalGitService::open(repository).await?;
+    let output = execute(
+        service.root(),
+        GitOperation::CommitMessage {
+            commit: commit.to_owned(),
+        },
+    )
+    .await?;
+    Ok(output.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 pub(crate) async fn read_commit_files(

@@ -1,4 +1,5 @@
 pub mod docker_sandbox;
+pub mod shell_startup_queue;
 pub mod terminal_manager;
 mod terminal_view_adaptor;
 

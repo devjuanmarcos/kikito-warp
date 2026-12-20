@@ -33,6 +33,7 @@ use super::about_page::AboutPageView;
 use super::agent_profiles_page::AgentProfilesPageView;
 use super::appearance_page::AppearanceSettingsPageView;
 use super::billing_and_usage_dispatch::BillingAndUsageDispatchView;
+use super::browser_page::BrowserPageView;
 use super::cli_agents_page::CLIAgentsPageView;
 use super::code_editor_review_page::EditorAndCodeReviewPageView;
 use super::code_indexing_page::CodeIndexingPageView;
@@ -40,12 +41,17 @@ use super::environments_page::EnvironmentsPageView;
 use super::features_page::FeaturesPageView;
 use super::keybindings::KeybindingsView;
 use super::knowledge_page::KnowledgePageView;
+use super::kt_style::{
+    ROW_MIN_HEIGHT, group_title, section_description, settings_box, t_main, t_sub,
+};
 use super::main_page::MainSettingsPageView;
 use super::mcp_servers_page::MCPServersSettingsPageView;
 use super::privacy_page::PrivacyPageView;
+use super::projects_page::ProjectsPageView;
 use super::referrals_page::ReferralsPageView;
 use super::scripting_page::ScriptingSettingsPageView;
 use super::show_blocks_view::ShowBlocksView;
+use super::source_control_page::SourceControlPageView;
 use super::teams_page::TeamsPageView;
 use super::warp_agent_page::WarpAgentPageView;
 use super::warp_drive_page::WarpDriveSettingsPageView;
@@ -53,7 +59,6 @@ use super::warpify_page::WarpifyPageView;
 use crate::appearance::Appearance;
 use crate::settings::CloudPreferencesSettings;
 use crate::themes::theme::Fill;
-use crate::ui_components::blended_colors;
 use crate::ui_components::icons::Icon;
 use crate::view_components::{
     Dropdown, DropdownItemAction, FilterableDropdown, SubmittableTextInput,
@@ -63,15 +68,34 @@ pub const TOGGLE_BUTTON_RIGHT_PADDING: f32 = 5.;
 pub const HEADER_PADDING: f32 = 15.;
 pub const CONTENT_FONT_SIZE: f32 = 12.;
 pub const SUBHEADER_MARGIN_BOTTOM: f32 = 4.;
-pub const PAGE_TITLE_MARGIN_BOTTOM: f32 = HEADER_PADDING;
+pub const PAGE_TITLE_MARGIN_BOTTOM: f32 = GROUP_GAP;
+/// Top padding of a settings page; the sides and bottom use [`PAGE_PADDING_X`] and
+/// [`PAGE_PADDING_BOTTOM`].
 pub(super) const PAGE_PADDING: f32 = 28.;
-pub(super) const HEADER_FONT_SIZE: f32 = 23.;
+pub(super) const HEADER_FONT_SIZE: f32 = 20.;
 pub const SUBHEADER_FONT_SIZE: f32 = 16.;
 const ALTERNATING_LIST_CLOSE_BUTTON_DIAMETER: f32 = 20.0;
 const ALTERNATING_LIST_ITEM_PADDING: f32 = 8.0;
 const GREY_TEXT_OPACITY: u8 = 60;
 const MIN_PAGE_WIDTH: f32 = 520.;
-const MAX_PAGE_WIDTH: f32 = 800.;
+/// Includes the page padding, like the design's border-box `max-width`.
+const MAX_PAGE_WIDTH: f32 = 760.;
+const PAGE_PADDING_X: f32 = 32.;
+const PAGE_PADDING_BOTTOM: f32 = 40.;
+const PAGE_TITLE_LINE_HEIGHT: f32 = 26.;
+const PAGE_TITLE_DESCRIPTION_GAP: f32 = 6.;
+/// Vertical gap between the page heading and each settings group.
+const GROUP_GAP: f32 = 20.;
+/// Gap between a group title and its settings box.
+const GROUP_TITLE_GAP: f32 = 8.;
+const ROW_PADDING_X: f32 = 14.;
+const ROW_PADDING_Y: f32 = 10.;
+const ROW_CONTROL_GAP: f32 = 16.;
+const ROW_LABEL_FONT_SIZE: f32 = 13.;
+const ROW_LABEL_LINE_HEIGHT: f32 = 18.;
+const ROW_HELP_FONT_SIZE: f32 = 11.;
+const ROW_HELP_LINE_HEIGHT: f32 = 16.;
+const ROW_HELP_MARGIN_TOP: f32 = 2.;
 const INFO_TOOLTIP_MAX_WIDTH: f32 = 320.;
 
 /// Left margin for top-level sidebar nav items (pages and umbrella labels).
@@ -116,6 +140,9 @@ pub enum SettingsPageViewHandle {
     About(ViewHandle<AboutPageView>),
     CodeIndexing(ViewHandle<CodeIndexingPageView>),
     EditorAndCodeReview(ViewHandle<EditorAndCodeReviewPageView>),
+    Projects(ViewHandle<ProjectsPageView>),
+    SourceControl(ViewHandle<SourceControlPageView>),
+    Browser(ViewHandle<BrowserPageView>),
     Teams(ViewHandle<TeamsPageView>),
     WarpCloudAgentAPIKeys(ViewHandle<super::platform_page::PlatformPageView>),
     Privacy(ViewHandle<PrivacyPageView>),
@@ -144,6 +171,9 @@ impl SettingsPageViewHandle {
             About(view_handle) => ChildView::new(view_handle).finish(),
             CodeIndexing(view_handle) => ChildView::new(view_handle).finish(),
             EditorAndCodeReview(view_handle) => ChildView::new(view_handle).finish(),
+            Projects(view_handle) => ChildView::new(view_handle).finish(),
+            SourceControl(view_handle) => ChildView::new(view_handle).finish(),
+            Browser(view_handle) => ChildView::new(view_handle).finish(),
             Teams(view_handle) => ChildView::new(view_handle).finish(),
             WarpCloudAgentAPIKeys(view_handle) => ChildView::new(view_handle).finish(),
             Privacy(view_handle) => ChildView::new(view_handle).finish(),
@@ -181,30 +211,8 @@ impl SettingsPage {
         }
     }
 
-    pub fn render_page_button(
-        &self,
-        appearance: &Appearance,
-        match_data: MatchData,
-        clicked: bool,
-    ) -> Hoverable {
-        appearance
-            .ui_builder()
-            .button(
-                if clicked {
-                    ButtonVariant::Accent
-                } else {
-                    ButtonVariant::Text
-                },
-                self.button_state_handle.clone(),
-            )
-            .with_text_label(self.section.to_string() + &match_data.to_string())
-            .with_style(
-                UiComponentStyles::default()
-                    .set_border_width(0.)
-                    .set_margin(Coords::default().left(NAV_ITEM_LEFT_MARGIN))
-                    .set_padding(Coords::uniform(8.)),
-            )
-            .build()
+    pub fn button_state(&self) -> MouseStateHandle {
+        self.button_state_handle.clone()
     }
 }
 
@@ -253,39 +261,30 @@ pub fn render_customer_type_badge(appearance: &Appearance, text: String) -> Box<
     .finish()
 }
 
-/// Adds padding to the sub header
+/// Group title (`.sgroup-title`) followed by the gap that separates it from its settings box.
 pub fn render_sub_header(
     appearance: &Appearance,
     text_name: impl Into<Cow<'static, str>>,
     local_only_icon_state: Option<LocalOnlyIconState>,
 ) -> Box<dyn Element> {
+    let text_name = text_name.into();
     let mut sub_header = Flex::row()
-        .with_cross_axis_alignment(CrossAxisAlignment::Start)
-        .with_child(
-            Shrinkable::new(
-                1.,
-                build_sub_header(appearance, text_name, None)
-                    .with_padding_bottom(HEADER_PADDING)
-                    .finish(),
-            )
-            .finish(),
-        );
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_child(Shrinkable::new(1., group_title(&text_name, appearance)).finish());
     if let Some(LocalOnlyIconState::Visible {
         mouse_state,
         custom_tooltip,
     }) = local_only_icon_state
     {
-        sub_header.add_child(
-            Container::new(render_local_only_icon(
-                appearance,
-                mouse_state,
-                custom_tooltip,
-            ))
-            .with_padding_top(3.)
-            .finish(),
-        );
+        sub_header.add_child(render_local_only_icon(
+            appearance,
+            mouse_state,
+            custom_tooltip,
+        ));
     }
-    sub_header.finish()
+    Container::new(sub_header.finish())
+        .with_padding_bottom(GROUP_TITLE_GAP)
+        .finish()
 }
 
 /// Contains only the sub header
@@ -313,56 +312,68 @@ pub fn render_sub_header_with_description(
     text_name: impl Into<Cow<'static, str>>,
     description: impl Into<Cow<'static, str>>,
 ) -> Box<dyn Element> {
+    let text_name = text_name.into();
     Container::new(
         Flex::column()
-            .with_child(build_sub_header(appearance, text_name, None).finish())
-            .with_child(
-                Align::new(
-                    Text::new(description, appearance.ui_font_family(), CONTENT_FONT_SIZE)
-                        .with_color(appearance.theme().nonactive_ui_text_color().into())
-                        .finish(),
-                )
-                .left()
-                .finish(),
-            )
+            .with_child(group_title(&text_name, appearance))
+            .with_child(render_row_help(description, appearance))
             .finish(),
     )
-    .with_padding_bottom(HEADER_PADDING)
+    .with_padding_bottom(GROUP_TITLE_GAP)
     .finish()
 }
 
-#[cfg_attr(target_family = "wasm", allow(unused))]
-pub fn render_sub_sub_header(
+/// `.srow .help`: secondary line under a row label, 11/16 t-sub with a 2px top margin.
+fn render_row_help(
+    text: impl Into<Cow<'static, str>>,
     appearance: &Appearance,
-    text_name: impl Into<Cow<'static, str>>,
-    local_only_icon_state: Option<LocalOnlyIconState>,
 ) -> Box<dyn Element> {
-    let mut sub_sub_header = Flex::row().with_child(
-        Container::new(
-            Align::new(
-                Text::new_inline(text_name, appearance.ui_font_family(), CONTENT_FONT_SIZE)
-                    .with_style(Properties::default().weight(Weight::Bold))
-                    .with_color(appearance.theme().active_ui_text_color().into())
-                    .finish(),
-            )
-            .left()
+    Container::new(
+        Text::new(text, appearance.ui_font_family(), ROW_HELP_FONT_SIZE)
+            .with_color(t_sub(appearance.theme()).into_solid())
+            .with_line_height_ratio(ROW_HELP_LINE_HEIGHT / ROW_HELP_FONT_SIZE)
             .finish(),
-        )
-        .with_padding_bottom(4.)
-        .finish(),
-    );
-    if let Some(LocalOnlyIconState::Visible {
-        mouse_state,
-        custom_tooltip,
-    }) = local_only_icon_state
-    {
-        sub_sub_header.add_child(render_local_only_icon(
-            appearance,
-            mouse_state.clone(),
-            custom_tooltip,
-        ));
-    }
-    sub_sub_header.finish()
+    )
+    .with_padding_top(ROW_HELP_MARGIN_TOP)
+    .finish()
+}
+
+/// `.srow` frame for a label block and a trailing control. Horizontal padding is left to the
+/// enclosing settings box (see [`render_settings_box`]) so that extra content a widget stacks
+/// under its row lines up with the row, and so rows outside a box stay flush with their page.
+fn render_settings_row_frame(
+    leading: Box<dyn Element>,
+    trailing: Box<dyn Element>,
+) -> Box<dyn Element> {
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(ROW_CONTROL_GAP)
+        .with_child(Expanded::new(1., leading).finish())
+        .with_child(trailing)
+        .finish();
+    // The min height pads below a short row; Align keeps the row vertically centered in it.
+    ConstrainedBox::new(
+        Container::new(Align::new(row).finish())
+            .with_vertical_padding(ROW_PADDING_Y)
+            .finish(),
+    )
+    .with_min_height(ROW_MIN_HEIGHT)
+    .finish()
+}
+
+/// `.sbox` holding one entry per widget, each inset by the row's horizontal padding.
+fn render_settings_box(rows: Vec<Box<dyn Element>>, appearance: &Appearance) -> Box<dyn Element> {
+    settings_box(
+        rows.into_iter()
+            .map(|row| {
+                Container::new(row)
+                    .with_horizontal_padding(ROW_PADDING_X)
+                    .finish()
+            })
+            .collect(),
+        appearance,
+    )
 }
 
 pub fn render_custom_size_header(
@@ -759,12 +770,13 @@ pub fn render_body_item_label_internal<T: Clone + Action>(
     let label_color = match label_color_override {
         Some(color) => color,
         None => match toggle_state {
-            ToggleState::Enabled => appearance.theme().active_ui_text_color(),
+            ToggleState::Enabled => t_main(appearance.theme()),
             ToggleState::Disabled => appearance.theme().disabled_ui_text_color(),
         },
     };
-    let label_text = Text::new_inline(label_text, appearance.ui_font_family(), CONTENT_FONT_SIZE)
-        .with_color(label_color.into());
+    let label_text = Text::new_inline(label_text, appearance.ui_font_family(), ROW_LABEL_FONT_SIZE)
+        .with_color(label_color.into())
+        .with_line_height_ratio(ROW_LABEL_LINE_HEIGHT / ROW_LABEL_FONT_SIZE);
     if let Some(icon) = label_icon {
         label.add_child(
             Container::new(
@@ -847,11 +859,13 @@ pub fn render_body_item_label_internal<T: Clone + Action>(
     }
 }
 
+/// `.stitle` at `size`, keeping the design's 26/20 line-height ratio.
 fn render_title_text(text: &str, size: f32, appearance: &Appearance) -> Box<dyn Element> {
     Align::new(
         Text::new_inline(text.to_string(), appearance.ui_font_family(), size)
-            .with_style(Properties::default().weight(Weight::Bold))
-            .with_color(appearance.theme().active_ui_text_color().into())
+            .with_style(Properties::default().weight(Weight::Semibold))
+            .with_color(t_main(appearance.theme()).into_solid())
+            .with_line_height_ratio(PAGE_TITLE_LINE_HEIGHT / HEADER_FONT_SIZE)
             .finish(),
     )
     .left()
@@ -864,8 +878,7 @@ pub fn render_page_title(text: &str, size: f32, appearance: &Appearance) -> Box<
         .finish()
 }
 
-/// Renders a toggle with a label on the left and a toggle on the right,
-/// including bottom padding.
+/// Renders a settings row with a label on the left and a toggle on the right.
 pub fn render_body_item<T: Clone + Action>(
     label_text: String,
     additional_info: Option<AdditionalInfo<T>>,
@@ -890,62 +903,21 @@ pub fn render_body_item<T: Clone + Action>(
     )
 }
 
-/// Builds a custom toggle with a label on the left and a toggle on the right.
+/// Builds a settings row with a custom label element on the left, an optional help line under
+/// it, and a toggle on the right.
 pub fn build_toggle_element(
     name_element: Box<dyn Element>,
     toggle_element: Box<dyn Element>,
     appearance: &Appearance,
     description_text: Option<String>,
 ) -> Box<dyn Element> {
-    let mut column = Flex::column();
-    let header = Shrinkable::new(
-        1.0,
-        Container::new(Align::new(name_element).left().finish()).finish(),
-    )
-    .finish();
-    let toggle = Container::new(toggle_element)
-        .with_padding_right(TOGGLE_BUTTON_RIGHT_PADDING)
-        .finish();
-
-    let mut header_row = Container::new(
-        Flex::row()
-            .with_child(header)
-            .with_child(toggle)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .finish(),
-    );
-    if description_text.is_none() {
-        header_row = header_row.with_padding_bottom(HEADER_PADDING);
-    }
-    column.add_child(header_row.finish());
+    let mut label = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_child(name_element);
     if let Some(description_text) = description_text {
-        let description = appearance
-            .ui_builder()
-            .paragraph(description_text)
-            .with_style(UiComponentStyles {
-                font_color: Some(blended_colors::text_sub(
-                    appearance.theme(),
-                    appearance.theme().surface_1(),
-                )),
-                font_size: Some(12.),
-                margin: Some(Coords {
-                    top: 4.,
-                    bottom: 0.,
-                    left: 0.,
-                    right: 0.,
-                }),
-                ..Default::default()
-            })
-            .build()
-            .finish();
-        column.add_child(
-            Container::new(description)
-                .with_margin_right(100.)
-                .with_padding_bottom(HEADER_PADDING)
-                .finish(),
-        );
+        label.add_child(render_row_help(description_text, appearance));
     }
-    column.finish()
+    render_settings_row_frame(label.finish(), toggle_element)
 }
 
 pub fn render_dropdown_item_label(
@@ -955,35 +927,27 @@ pub fn render_dropdown_item_label(
     color_override: Option<Fill>,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
-    let label = Text::new(label_text, appearance.ui_font_family(), CONTENT_FONT_SIZE)
-        .with_color(
-            color_override
-                .unwrap_or(appearance.theme().active_ui_text_color())
-                .into(),
-        )
+    let theme = appearance.theme();
+    let label = Text::new(label_text, appearance.ui_font_family(), ROW_LABEL_FONT_SIZE)
+        .with_color(color_override.unwrap_or(t_main(theme)).into_solid())
+        .with_line_height_ratio(ROW_LABEL_LINE_HEIGHT / ROW_LABEL_FONT_SIZE)
         .finish();
     let label = if let Some(secondary_text) = secondary_text {
-        let warp_theme = appearance.theme();
-        let secondary_text_child = appearance
-            .ui_builder()
-            .span(secondary_text)
-            .with_style(UiComponentStyles {
-                font_color: Some(
-                    color_override
-                        .unwrap_or(warp_theme.sub_text_color(warp_theme.surface_2()))
-                        .into_solid(),
-                ),
-                margin: Some(Coords {
-                    top: 4.,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            })
-            .with_soft_wrap()
-            .build()
-            .finish();
+        let secondary_text_child = Container::new(
+            Text::new(
+                secondary_text,
+                appearance.ui_font_family(),
+                ROW_HELP_FONT_SIZE,
+            )
+            .with_color(color_override.unwrap_or(t_sub(theme)).into_solid())
+            .with_line_height_ratio(ROW_HELP_LINE_HEIGHT / ROW_HELP_FONT_SIZE)
+            .finish(),
+        )
+        .with_padding_top(ROW_HELP_MARGIN_TOP)
+        .finish();
 
         Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Start)
             .with_child(label)
             .with_child(secondary_text_child)
             .finish()
@@ -1019,35 +983,20 @@ pub(crate) fn render_dropdown_item<T: DropdownItemAction>(
     color_override: Option<Fill>,
     handle: &ViewHandle<Dropdown<T>>,
 ) -> Box<dyn Element> {
-    let row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
-
-    let dropdown_item_label = Align::new(render_dropdown_item_label(
+    let dropdown_item_label = render_dropdown_item_label(
         label.to_string(),
         secondary_text.map(|secondary_text| secondary_text.to_string()),
         local_only_icon_state,
         color_override,
         appearance,
-    ))
-    .left()
-    .finish();
+    );
 
     let mut dropdown = Flex::column().with_child(ChildView::new(handle).finish());
     if let Some(dropdown_subtext) = dropdown_subtext {
         dropdown.add_child(dropdown_subtext);
     }
 
-    row.with_child(
-        Shrinkable::new(
-            1.0,
-            Container::new(dropdown_item_label)
-                .with_margin_bottom(4.)
-                .with_padding_right(16.)
-                .finish(),
-        )
-        .finish(),
-    )
-    .with_child(dropdown.finish())
-    .finish()
+    render_settings_row_frame(dropdown_item_label, dropdown.finish())
 }
 
 /// Like [`render_dropdown_item`], but for a [`FilterableDropdown`] (a dropdown
@@ -1062,35 +1011,20 @@ pub(crate) fn render_filterable_dropdown_item<T: DropdownItemAction>(
     color_override: Option<Fill>,
     handle: &ViewHandle<FilterableDropdown<T>>,
 ) -> Box<dyn Element> {
-    let row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
-
-    let dropdown_item_label = Align::new(render_dropdown_item_label(
+    let dropdown_item_label = render_dropdown_item_label(
         label.to_string(),
         secondary_text.map(|secondary_text| secondary_text.to_string()),
         local_only_icon_state,
         color_override,
         appearance,
-    ))
-    .left()
-    .finish();
+    );
 
     let mut dropdown = Flex::column().with_child(ChildView::new(handle).finish());
     if let Some(dropdown_subtext) = dropdown_subtext {
         dropdown.add_child(dropdown_subtext);
     }
 
-    row.with_child(
-        Shrinkable::new(
-            1.0,
-            Container::new(dropdown_item_label)
-                .with_margin_bottom(4.)
-                .with_padding_right(16.)
-                .finish(),
-        )
-        .finish(),
-    )
-    .with_child(dropdown.finish())
-    .finish()
+    render_settings_row_frame(dropdown_item_label, dropdown.finish())
 }
 
 pub(crate) fn render_settings_info_banner(
@@ -1380,6 +1314,8 @@ where
 
 pub(super) struct PageTitle<V: warpui::View> {
     text: &'static str,
+    /// `.sdesc` line rendered under the title.
+    description: Option<&'static str>,
     /// An optional accessory that renders alongside it whenever the title itself renders.
     pub(super) trailing_element: Option<TrailingElementRenderer<V>>,
 }
@@ -1388,8 +1324,15 @@ impl<V: warpui::View> PageTitle<V> {
     pub(super) fn new(text: &'static str) -> Self {
         Self {
             text,
+            description: None,
             trailing_element: None,
         }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn with_description(mut self, description: &'static str) -> Self {
+        self.description = Some(description);
+        self
     }
 
     #[allow(dead_code)]
@@ -1434,6 +1377,8 @@ pub(super) enum PageType<V: warpui::View> {
         categories: Vec<Category<V>>,
         title: Option<PageTitle<V>>,
         filter: Vec<Vec<usize>>,
+        /// Whether `filter` came from an empty search query, in which case matches are not counted.
+        query_is_empty: bool,
         vertical_scroll_state: ClippedScrollStateHandle,
         horizontal_scroll_state: ClippedScrollStateHandle,
         highlighted_widget_id: Option<&'static str>,
@@ -1518,23 +1463,92 @@ fn render_header_with_trailing_element<V: warpui::View>(
 }
 
 /// Renders the page title with its optional trailing accessory (see
-/// [`PageTitle::with_trailing_element`]), preserving `render_page_title`'s margin.
-fn render_page_title_with_trailing<V: warpui::View>(
+/// [`PageTitle::with_trailing_element`]) and description. The gap below it belongs to the page.
+fn render_page_heading<V: warpui::View>(
     title: &PageTitle<V>,
-    size: f32,
     view: &V,
     appearance: &Appearance,
     app: &AppContext,
 ) -> Box<dyn Element> {
     let title_row = render_header_with_trailing_element(
-        render_title_text(title.text, size, appearance),
+        render_title_text(title.text, HEADER_FONT_SIZE, appearance),
         title.trailing_element.as_ref(),
         view,
         appearance,
         app,
     );
-    Container::new(title_row)
-        .with_margin_bottom(PAGE_TITLE_MARGIN_BOTTOM)
+    let Some(description) = title.description else {
+        return title_row;
+    };
+    Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(PAGE_TITLE_DESCRIPTION_GAP)
+        .with_child(title_row)
+        .with_child(section_description(description, appearance))
+        .finish()
+}
+
+/// Renders `widgets` that can currently render, marking the one matching `highlighted_widget_id`.
+fn render_visible_widgets<V: warpui::View>(
+    widgets: &[&dyn SettingsWidget<View = V>],
+    highlighted_widget_id: Option<&'static str>,
+    view: &V,
+    appearance: &Appearance,
+    app: &AppContext,
+) -> Vec<Box<dyn Element>> {
+    widgets
+        .iter()
+        .filter(|widget| widget.should_render(app))
+        .map(|widget| {
+            let highlighted = highlighted_widget_id.is_some_and(|id| id == widget.widget_id());
+            widget.render_widget(view, highlighted, appearance, app)
+        })
+        .collect()
+}
+
+/// `.sgroup`: the category's title above a settings box with one entry per visible widget. A
+/// category without a title has widgets that draw their own heading (e.g. Warpify's page title),
+/// so they render bare instead of inside a box.
+fn render_category_group<V: warpui::View>(
+    category: &FilteredCategory<'_, V>,
+    highlighted_widget_id: Option<&'static str>,
+    view: &V,
+    appearance: &Appearance,
+    app: &AppContext,
+) -> Box<dyn Element> {
+    let rows = render_visible_widgets(
+        &category.widgets,
+        highlighted_widget_id,
+        view,
+        appearance,
+        app,
+    );
+    let group = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    if category.title.is_empty() {
+        return group.with_children(rows).finish();
+    }
+    let header = match category.subtitle {
+        Some(subtitle) => render_sub_header_with_description(appearance, category.title, subtitle),
+        None => render_sub_header(appearance, category.title, None),
+    };
+    group
+        .with_child(render_header_with_trailing_element(
+            header,
+            category.trailing_element,
+            view,
+            appearance,
+            app,
+        ))
+        .with_child(render_settings_box(rows, appearance))
+        .finish()
+}
+
+/// Stacks page sections with the gap the design puts between the heading and each group.
+fn page_column(children: Vec<Box<dyn Element>>) -> Box<dyn Element> {
+    Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(GROUP_GAP)
+        .with_children(children)
         .finish()
 }
 
@@ -1601,6 +1615,7 @@ impl<V: warpui::View> PageType<V> {
                 .collect(),
             categories,
             title,
+            query_is_empty: true,
             vertical_scroll_state: Default::default(),
             horizontal_scroll_state: Default::default(),
             highlighted_widget_id: Default::default(),
@@ -1637,8 +1652,12 @@ impl<V: warpui::View> PageType<V> {
                 }
             }
             Self::Categorized {
-                categories, filter, ..
+                categories,
+                filter,
+                query_is_empty,
+                ..
             } => {
+                *query_is_empty = query.is_empty();
                 *filter = categories
                     .iter()
                     .map(|category| {
@@ -1662,6 +1681,33 @@ impl<V: warpui::View> PageType<V> {
                         .map(|indices| indices.len())
                         .sum::<usize>()
                         .into()
+                }
+            }
+        }
+    }
+
+    /// The matches from the last [`Self::update_filter`] that fall in categories tagged with
+    /// `section` (see [`Category::in_section`]). Pages without categories contribute nothing.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn match_data_for(&self, section: SettingsSection) -> MatchData {
+        match self {
+            Self::Monolith { .. } | Self::Uncategorized { .. } => MatchData::Uncounted(false),
+            Self::Categorized {
+                categories,
+                filter,
+                query_is_empty,
+                ..
+            } => {
+                let matches = categories
+                    .iter()
+                    .zip(filter)
+                    .filter(|(category, _)| category.section == Some(section))
+                    .map(|(_, indices)| indices.len())
+                    .sum::<usize>();
+                if *query_is_empty {
+                    MatchData::Uncounted(matches > 0)
+                } else {
+                    matches.into()
                 }
             }
         }
@@ -1765,6 +1811,7 @@ impl<V: warpui::View> PageType<V> {
                         let category = &categories[i];
                         let header = category.header.as_ref();
                         FilteredCategory {
+                            section: category.section,
                             title: header.map_or("", |h| h.title),
                             subtitle: header.and_then(|h| h.subtitle),
                             trailing_element: header.and_then(|h| h.trailing_element.as_ref()),
@@ -1852,24 +1899,16 @@ impl<V: warpui::View> PageType<V> {
                 highlighted_widget_id,
                 ..
             } => {
-                let mut page = Flex::column();
+                let mut children = Vec::new();
                 if let Some(title) = title {
-                    page.add_child(render_page_title_with_trailing(
-                        title,
-                        HEADER_FONT_SIZE,
-                        view,
-                        appearance,
-                        app,
-                    ));
+                    children.push(render_page_heading(title, view, appearance, app));
                 }
-                for widget in widgets {
-                    let highlighted =
-                        highlighted_widget_id.is_some_and(|id| id == widget.widget_id());
-                    if widget.should_render(app) {
-                        page.add_child(widget.render_widget(view, highlighted, appearance, app));
-                    }
+                let rows =
+                    render_visible_widgets(&widgets, highlighted_widget_id, view, appearance, app);
+                if !rows.is_empty() {
+                    children.push(render_settings_box(rows, appearance));
                 }
-                page.finish()
+                page_column(children)
             }
             FilteredPageType::Categorized {
                 categories,
@@ -1877,72 +1916,70 @@ impl<V: warpui::View> PageType<V> {
                 highlighted_widget_id,
                 ..
             } => {
-                let categories = categories_with_visible_content(categories, app);
-
-                let mut page = Flex::column();
+                let mut children = Vec::new();
                 if let Some(title) = title {
-                    page.add_child(render_page_title_with_trailing(
-                        title,
-                        HEADER_FONT_SIZE,
-                        view,
-                        appearance,
-                        app,
-                    ));
-                    // The title's own margin only separates it from what follows with
-                    // whitespace; categorized pages otherwise draw a rule between every
-                    // pair of sections, so match that here between the title and the
-                    // first category.
-                    if !categories.is_empty() {
-                        page.add_child(render_separator(appearance));
-                    }
+                    children.push(render_page_heading(title, view, appearance, app));
                 }
-                let num_categories = categories.len();
-                for (i, category) in categories.into_iter().enumerate() {
-                    if !category.title.is_empty() {
-                        let header = if let Some(subtitle) = category.subtitle {
-                            render_sub_header_with_description(appearance, category.title, subtitle)
-                        } else {
-                            render_sub_header(appearance, category.title, None)
-                        };
-                        page.add_child(render_header_with_trailing_element(
-                            header,
-                            category.trailing_element,
+                children.extend(categories_with_visible_content(categories, app).iter().map(
+                    |category| {
+                        render_category_group(
+                            category,
+                            highlighted_widget_id,
                             view,
                             appearance,
                             app,
-                        ));
-                    }
-                    for widget in &category.widgets {
-                        let highlighted =
-                            highlighted_widget_id.is_some_and(|id| id == widget.widget_id());
-                        if widget.should_render(app) {
-                            page.add_child(widget.render_widget(
-                                view,
-                                highlighted,
-                                appearance,
-                                app,
-                            ));
-                        }
-                    }
-                    if i < num_categories - 1 {
-                        page.add_child(render_separator(appearance));
-                    }
-                }
-                page.finish()
+                        )
+                    },
+                ));
+                page_column(children)
             }
         };
 
-        Container::new(
-            Align::new(
-                ConstrainedBox::new(page)
-                    .with_max_width(MAX_PAGE_WIDTH)
+        Align::new(
+            ConstrainedBox::new(
+                Container::new(page)
+                    .with_padding_top(PAGE_PADDING)
+                    .with_horizontal_padding(PAGE_PADDING_X)
+                    .with_padding_bottom(PAGE_PADDING_BOTTOM)
                     .finish(),
             )
-            .top_center()
+            .with_max_width(MAX_PAGE_WIDTH)
             .finish(),
         )
-        .with_uniform_padding(PAGE_PADDING)
+        .top_center()
         .finish()
+    }
+
+    /// The groups of the categories tagged with `section` (see [`Category::in_section`]), without
+    /// the page title, padding or scrolling, for a host that frames several pages as one section.
+    #[allow(dead_code)]
+    pub(super) fn render_section_body(
+        &self,
+        section: SettingsSection,
+        view: &V,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let FilteredPageType::Categorized {
+            categories,
+            highlighted_widget_id,
+            ..
+        } = self.get_filtered()
+        else {
+            return Empty::new().finish();
+        };
+        let categories = categories
+            .into_iter()
+            .filter(|category| category.section == Some(section))
+            .collect();
+        page_column(
+            categories_with_visible_content(categories, app)
+                .iter()
+                .map(|category| {
+                    render_category_group(category, highlighted_widget_id, view, appearance, app)
+                })
+                .collect(),
+        )
     }
 
     fn wrap_dual_scrollable(
@@ -2059,6 +2096,9 @@ pub(super) struct CategoryHeader<V: warpui::View> {
 pub(super) struct Category<V: warpui::View> {
     header: Option<CategoryHeader<V>>,
     widgets: Vec<Box<dyn SettingsWidget<View = V>>>,
+    /// The settings section this category is shown in when a host assembles a section from the
+    /// categories of several pages.
+    section: Option<SettingsSection>,
 }
 
 impl<V: warpui::View> CategoryHeader<V> {
@@ -2093,6 +2133,7 @@ impl<V: warpui::View> Category<V> {
         Self {
             header: (!title.is_empty()).then(|| CategoryHeader::new(title)),
             widgets,
+            section: None,
         }
     }
 
@@ -2106,12 +2147,20 @@ impl<V: warpui::View> Category<V> {
         Self {
             header: Some(header),
             widgets,
+            section: None,
         }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn in_section(mut self, section: SettingsSection) -> Self {
+        self.section = Some(section);
+        self
     }
 }
 
 /// A [`Category`] with only the results which match a search query.
 pub(super) struct FilteredCategory<'a, V: warpui::View> {
+    pub(super) section: Option<SettingsSection>,
     pub(super) title: &'static str,
     pub(super) subtitle: Option<&'static str>,
     pub(super) trailing_element: Option<&'a TrailingElementRenderer<V>>,
@@ -2213,3 +2262,7 @@ pub(super) fn build_reset_button(
         })
         .with_text_label("Restaurar padrão".to_owned())
 }
+
+#[cfg(test)]
+#[path = "settings_page_tests.rs"]
+mod tests;

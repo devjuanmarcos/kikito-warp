@@ -751,28 +751,22 @@ impl ShellType {
         }
     }
 
-    pub fn shell_command_to_get_all_functions(&self) -> Option<&'static str> {
+    /// Returns a single command that lists every function and builtin (cmdlet) name, one per
+    /// line, prefixed with [`FUNCTION_NAME_PREFIX`] or [`BUILTIN_NAME_PREFIX`] respectively.
+    ///
+    /// Both lists come from one process because spawning Windows PowerShell costs far more than
+    /// the enumeration itself.
+    pub fn shell_command_to_get_all_functions_and_builtins(&self) -> Option<&'static str> {
         match self {
             ShellType::PowerShell => Some(
-                "$names = Get-Command -CommandType Function | Where-Object { \
-                -not $_.Name.StartsWith('Warp') } | Select-Object -ExpandProperty Name; \
+                "$names = Get-Command -CommandType Function,Cmdlet | ForEach-Object { \
+                if ($_.CommandType -eq 'Cmdlet') { 'c:' + $_.Name } \
+                elseif (-not $_.Name.StartsWith('Warp')) { 'f:' + $_.Name } }; \
                 $text = [string]::Join([Environment]::NewLine, $names); \
                 $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($text); \
                 [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)",
             ),
-            _ => None,
-        }
-    }
-
-    pub fn shell_command_to_get_all_builtins(&self) -> Option<&'static str> {
-        match self {
-            ShellType::PowerShell => Some(
-                "$names = Get-Command -CommandType Cmdlet | Select-Object -ExpandProperty Name; \
-                $text = [string]::Join([Environment]::NewLine, $names); \
-                $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($text); \
-                [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)",
-            ),
-            _ => None,
+            ShellType::Zsh | ShellType::Bash | ShellType::Fish => None,
         }
     }
 
@@ -1010,6 +1004,89 @@ fn zsh_unmetafy(content: &[u8]) -> String {
             String::from_utf8_lossy(&unmetafied).into()
         }
     }
+}
+
+/// Line prefix marking a function name in the output of
+/// [`ShellType::shell_command_to_get_all_functions_and_builtins`].
+pub const FUNCTION_NAME_PREFIX: &str = "f:";
+/// Line prefix marking a builtin (cmdlet) name in the output of
+/// [`ShellType::shell_command_to_get_all_functions_and_builtins`].
+pub const BUILTIN_NAME_PREFIX: &str = "c:";
+
+/// Splits the output of [`ShellType::shell_command_to_get_all_functions_and_builtins`] into
+/// `(function_names, builtin_names)`. Lines without a known prefix are ignored.
+pub fn split_functions_and_builtins_output(output: &str) -> (Vec<&str>, Vec<&str>) {
+    let mut function_names = Vec::new();
+    let mut builtin_names = Vec::new();
+    for line in output.lines().map(str::trim_end) {
+        if let Some(name) = line.strip_prefix(FUNCTION_NAME_PREFIX) {
+            if !name.is_empty() {
+                function_names.push(name);
+            }
+        } else if let Some(name) = line.strip_prefix(BUILTIN_NAME_PREFIX)
+            && !name.is_empty()
+        {
+            builtin_names.push(name);
+        }
+    }
+    (function_names, builtin_names)
+}
+
+/// Lists the executables a Windows shell resolves from the `;`-separated `path`, each both with
+/// and without its `PATHEXT` extension (e.g. `git.exe` and `git`), matching what
+/// `Get-Command -CommandType Application` reports. Uses the default `PATHEXT` when `pathext` is
+/// `None`.
+///
+/// This performs blocking filesystem I/O.
+pub fn windows_executables_on_path(path: &str, pathext: Option<&str>) -> HashSet<SmolStr> {
+    let extensions: Vec<String> = match pathext {
+        Some(pathext) => pathext
+            .split(';')
+            .map(str::trim)
+            .filter(|ext| !ext.is_empty())
+            .map(|ext| {
+                let ext = ext.to_ascii_lowercase();
+                if ext.starts_with('.') {
+                    ext
+                } else {
+                    format!(".{ext}")
+                }
+            })
+            .collect(),
+        None => PATHEXT.iter().map(|ext| ext.to_ascii_lowercase()).collect(),
+    };
+
+    let mut visited_dirs = HashSet::new();
+    let mut executables = HashSet::new();
+    for dir in path.split(';') {
+        let dir = dir.trim().trim_matches('"');
+        if dir.is_empty() || !visited_dirs.insert(dir.to_lowercase()) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            let lowercase_name = name.to_ascii_lowercase();
+            let Some(extension) = extensions
+                .iter()
+                .find(|ext| lowercase_name.len() > ext.len() && lowercase_name.ends_with(*ext))
+            else {
+                continue;
+            };
+            if entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+                continue;
+            }
+            // The extension is ASCII, so this byte offset is a char boundary.
+            executables.insert(SmolStr::new(&name[..name.len() - extension.len()]));
+            executables.insert(SmolStr::new(name));
+        }
+    }
+    executables
 }
 
 #[cfg(test)]

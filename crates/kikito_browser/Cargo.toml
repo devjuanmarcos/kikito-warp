@@ -1,0 +1,21 @@
+[package]
+name = "kikito_browser"
+edition = "2024"
+description = "Kikito MCP server: exposes the running Kikito Terminal, its built-in browser, API collections and Docker to local agents"
+authors.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kikito-browser"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+image.workspace = true
+local_control.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }

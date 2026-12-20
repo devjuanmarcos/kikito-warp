@@ -8,7 +8,7 @@ use num_traits::Zero;
 use ordered_float::OrderedFloat;
 use serde::Serialize;
 use sysinfo::ProcessesToUpdate;
-use warp_core::channel::ChannelState;
+use warp_core::channel::{Channel, ChannelState};
 use warpui::{App, AppContext, Entity, ModelContext, SingletonEntity};
 
 use crate::server::telemetry;
@@ -83,9 +83,11 @@ impl SystemInfo {
             Self::refresh_kind(),
         );
 
-        // If we're doing automated heap usage tracking, set up periodic
-        // refreshes of the memory usage data.
-        Self::schedule_refresh(ctx);
+        // Periodic samples only feed telemetry and crash reporting, neither of which runs in
+        // the OSS channel.
+        if ChannelState::channel() != Channel::Oss {
+            Self::schedule_refresh(ctx);
+        }
 
         me
     }

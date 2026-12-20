@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use itertools::Itertools as _;
 use serde::{Deserialize, Serialize};
+use warp_completer::completer::CommandOutput;
 
 use super::ChipValue;
 use crate::terminal::model::block::{Block, BlockMetadata};
@@ -12,6 +14,87 @@ use crate::terminal::shell::ShellType;
 pub struct ShellCommandGenerator {
     command: ShellCommand,
     dependencies: Vec<String>,
+    /// Equivalent `cmd.exe` command, run instead of the PowerShell variant for local PowerShell
+    /// sessions on Windows because starting `cmd.exe` is far cheaper than starting PowerShell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cmd_exe_command: Option<String>,
+    /// Equivalent program invocations, run without any shell for local sessions because a shell
+    /// process (plus its console host on Windows) per chip refresh is the dominant cost.
+    #[serde(skip)]
+    direct_program: Option<DirectProgram>,
+}
+
+/// Invocations of one program that replace a generator's shell command for local sessions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectProgram {
+    program: String,
+    invocations: Vec<Vec<String>>,
+    output: DirectProgramOutput,
+}
+
+/// How the outputs of a [`DirectProgram`]'s invocations form the generator's output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DirectProgramOutput {
+    /// Invocations run in order until one succeeds; its output is used.
+    FirstSuccess,
+    /// Every invocation runs; the outputs are joined with this separator, and the result fails
+    /// if any invocation fails.
+    JoinedWith(String),
+    /// Every invocation runs, failed ones included, and this builds the generator's stdout from
+    /// all of their outputs.
+    Combined(DirectProgramFormat),
+}
+
+/// Builds a generator's stdout from the outputs of every invocation of a [`DirectProgram`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirectProgramFormat {
+    GitBranchStatus,
+}
+
+impl DirectProgramFormat {
+    /// `None` makes the generator's result fail.
+    pub fn format(self, outputs: &[CommandOutput]) -> Option<String> {
+        match self {
+            Self::GitBranchStatus => super::builtins::format_git_branch_status(outputs),
+        }
+    }
+}
+
+impl DirectProgram {
+    pub fn new<I, A>(program: &str, invocations: I, output: DirectProgramOutput) -> Self
+    where
+        I: IntoIterator<Item = A>,
+        A: IntoIterator<Item = &'static str>,
+    {
+        Self {
+            program: program.to_owned(),
+            invocations: invocations
+                .into_iter()
+                .map(|args| args.into_iter().map(str::to_owned).collect())
+                .collect(),
+            output,
+        }
+    }
+
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
+    pub fn invocations(&self) -> &[Vec<String>] {
+        &self.invocations
+    }
+
+    pub fn output(&self) -> &DirectProgramOutput {
+        &self.output
+    }
+
+    /// The invocations as a command line, for logs.
+    pub fn display(&self) -> String {
+        self.invocations
+            .iter()
+            .map(|args| format!("{} {}", self.program, args.join(" ")))
+            .join(" ; ")
+    }
 }
 
 /// Representation of a shell command. The command may or may not be supported on all shells.
@@ -42,11 +125,35 @@ impl ShellCommandGenerator {
         &self.dependencies
     }
 
+    pub fn cmd_exe_command(&self) -> Option<&str> {
+        self.cmd_exe_command.as_deref()
+    }
+
+    pub fn direct_program(&self) -> Option<&DirectProgram> {
+        self.direct_program.as_ref()
+    }
+
     pub fn new(command: ShellCommand, dependencies: Option<Vec<String>>) -> Self {
         Self {
             command,
             dependencies: dependencies.unwrap_or_default(),
+            cmd_exe_command: None,
+            direct_program: None,
         }
+    }
+
+    /// Sets program invocations to run without a shell for local sessions. They must produce the
+    /// same output as the shell command.
+    pub fn with_direct_program(mut self, direct_program: DirectProgram) -> Self {
+        self.direct_program = Some(direct_program);
+        self
+    }
+
+    /// Sets the command to run through `cmd.exe` in place of the PowerShell variant. It must only
+    /// invoke executables and must not rely on the session's PowerShell state.
+    pub fn with_cmd_exe_command(mut self, command: impl Into<String>) -> Self {
+        self.cmd_exe_command = Some(command.into());
+        self
     }
 }
 
@@ -148,13 +255,64 @@ impl ChipRuntimeCapabilities {
                 required_command_presence,
             }
         } else {
-            ExternalCommandsAvailability::Unknown
+            Self::probe_local_path(
+                session,
+                required_executables,
+                include_external_command_count,
+            )
         };
 
         Self {
             session_id: Some(session.id()),
             session_is_local: Some(session.is_local()),
             external_commands,
+        }
+    }
+
+    /// Until a local Windows session has listed its commands (itself a PowerShell run), looks the
+    /// required executables up on its `PATH`, so chips for missing tools spawn nothing meanwhile.
+    fn probe_local_path<'a>(
+        session: &Session,
+        required_executables: impl IntoIterator<Item = &'a str>,
+        include_external_command_count: bool,
+    ) -> ExternalCommandsAvailability {
+        let required_executables = required_executables.into_iter().collect_vec();
+        if !cfg!(windows)
+            || include_external_command_count
+            || required_executables.is_empty()
+            || !session.can_run_commands_through_cmd_exe()
+        {
+            return ExternalCommandsAvailability::Unknown;
+        }
+        let Some(path_var) = session
+            .path()
+            .clone()
+            .or_else(|| std::env::var("PATH").ok())
+        else {
+            return ExternalCommandsAvailability::Unknown;
+        };
+        let extensions = std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned())
+            .split(';')
+            .filter(|extension| !extension.is_empty())
+            .map(str::to_owned)
+            .collect_vec();
+        let directories = std::env::split_paths(&path_var).collect_vec();
+        let required_command_presence = required_executables
+            .into_iter()
+            .map(|executable| {
+                let present = directories.iter().any(|directory| {
+                    directory.join(executable).is_file()
+                        || extensions.iter().any(|extension| {
+                            directory.join(format!("{executable}{extension}")).is_file()
+                        })
+                });
+                (executable.to_owned(), present)
+            })
+            .collect();
+        ExternalCommandsAvailability::Known {
+            command_count: 0,
+            required_command_presence,
         }
     }
 }
@@ -224,6 +382,9 @@ pub enum ChipFingerprintInput {
 #[derive(Clone, Debug, Default)]
 pub struct ChipRuntimePolicy {
     required_executables: Vec<String>,
+    /// Directory (e.g. `.svn`) that the working directory or one of its ancestors must contain
+    /// in local sessions for the chip's command to be worth running.
+    required_ancestor_dir: Option<String>,
     local_only: bool,
     shell_command_timeout: Option<Duration>,
     fingerprint_inputs: Vec<ChipFingerprintInput>,
@@ -234,6 +395,13 @@ pub struct ChipRuntimePolicy {
     /// Top-level command names (e.g. `["git", "gh", "gt"]`) whose execution should
     /// invalidate this chip's fingerprint. Pair with `ChipFingerprintInput::InvalidatingCommandCount`.
     invalidate_on_commands: Vec<String>,
+    /// Inputs identifying the environment a failed shell command applies to. While they are
+    /// unchanged, the failed command is not re-executed, including by periodic refreshes. Unlike
+    /// `fingerprint_inputs`, a successful result is still refreshed normally.
+    ///
+    /// This keeps chips like the git ones from spawning a shell every refresh in a directory that
+    /// is not a repository.
+    failure_retry_inputs: Vec<ChipFingerprintInput>,
 }
 
 impl ChipRuntimePolicy {
@@ -245,11 +413,13 @@ impl ChipRuntimePolicy {
     ) -> Self {
         Self {
             required_executables: required_executables.into_iter().map(Into::into).collect(),
+            required_ancestor_dir: None,
             local_only,
             shell_command_timeout,
             fingerprint_inputs: fingerprint_inputs.into_iter().collect(),
             suppress_on_failure: false,
             invalidate_on_commands: Vec::new(),
+            failure_retry_inputs: Vec::new(),
         }
     }
 
@@ -264,6 +434,15 @@ impl ChipRuntimePolicy {
 
     pub fn required_executables(&self) -> &[String] {
         &self.required_executables
+    }
+
+    pub fn required_ancestor_dir(&self) -> Option<&str> {
+        self.required_ancestor_dir.as_deref()
+    }
+
+    pub fn with_required_ancestor_dir(mut self, dir: impl Into<String>) -> Self {
+        self.required_ancestor_dir = Some(dir.into());
+        self
     }
 
     pub fn shell_command_timeout(&self) -> Option<Duration> {
@@ -292,6 +471,18 @@ impl ChipRuntimePolicy {
         commands: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.invalidate_on_commands = commands.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn failure_retry_inputs(&self) -> &[ChipFingerprintInput] {
+        &self.failure_retry_inputs
+    }
+
+    pub fn with_failure_retry_inputs(
+        mut self,
+        inputs: impl IntoIterator<Item = ChipFingerprintInput>,
+    ) -> Self {
+        self.failure_retry_inputs = inputs.into_iter().collect();
         self
     }
 

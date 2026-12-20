@@ -115,6 +115,9 @@ pub fn initialize_settings_for_tests_with_mode(
     ThemeSettings::register(app);
     TuiVoiceSettings::register(app);
     UndoCloseSettings::register(app);
+    crate::workspace::view::SourceControlSettings::register(app);
+    crate::browser_settings::BrowserSettings::register(app);
+    crate::containers::ContainersSettings::register(app);
     VimBannerSettings::register(app);
     SharedObjectLimitBannerSettings::register(app);
     WarpDriveSettings::register(app);

@@ -5,6 +5,7 @@ use agent_profiles_page::{AgentProfilesPageAction, AgentProfilesPageEvent, Agent
 use appearance_page::{AppearancePageAction, AppearanceSettingsPageView};
 use billing_and_usage_dispatch::BillingAndUsageDispatchView;
 use billing_and_usage_page::BillingAndUsagePageEvent;
+use browser_page::BrowserPageView;
 use cli_agents_page::{CLIAgentsPageAction, CLIAgentsPageEvent, CLIAgentsPageView};
 use code_editor_review_page::{EditorAndCodeReviewPageAction, EditorAndCodeReviewPageView};
 use code_indexing_page::{CodeIndexingPageAction, CodeIndexingPageEvent};
@@ -15,9 +16,10 @@ use keybindings::KeybindingsView;
 use knowledge_page::{KnowledgePageAction, KnowledgePageEvent, KnowledgePageView};
 use main_page::{MainPageAction, MainSettingsPageEvent, MainSettingsPageView};
 use mcp_servers_page::MCPServersSettingsPageView;
-use nav::{SettingsNavItem, SettingsUmbrella};
+use nav::{SettingsNavItem, SettingsUmbrella, render_nav_group, render_nav_item};
 use pathfinder_geometry::vector::Vector2F;
 use privacy_page::{PrivacyPageView, PrivacyPageViewEvent};
+use projects_page::ProjectsPageView;
 use referrals_page::{ReferralsPageEvent, ReferralsPageView};
 use scripting_page::ScriptingSettingsPageView;
 use settings_file_footer::{SettingsFooterKind, SettingsFooterMouseStates, render_footer};
@@ -26,6 +28,7 @@ use settings_page::{
     SettingsPageViewHandle,
 };
 use show_blocks_view::{ShowBlocksEvent, ShowBlocksView};
+use source_control_page::{SourceControlPageAction, SourceControlPageView};
 use teams_page::{TeamsPageAction, TeamsPageView, TeamsPageViewEvent};
 use warp_agent_page::{WarpAgentPageAction, WarpAgentPageEvent, WarpAgentPageView};
 use warp_core::channel::ChannelState;
@@ -79,12 +82,14 @@ mod about_page;
 mod admin_actions;
 mod agent_assisted_environment_modal;
 mod agent_profiles_page;
+mod agents_mcp;
 mod ai_shared;
 mod appearance_page;
 mod billing_and_usage;
 mod billing_and_usage_dispatch;
 mod billing_and_usage_page;
 mod billing_and_usage_page_v2;
+mod browser_page;
 mod cli_agents_page;
 mod code_editor_review_page;
 mod code_indexing_page;
@@ -98,8 +103,10 @@ mod features;
 mod features_page;
 pub(crate) mod handoff_environment_creation_modal;
 mod join_teams_modal;
+mod keybinding_scope;
 pub mod keybindings;
 mod knowledge_page;
+mod kt_style;
 mod main_page;
 pub mod mcp_servers;
 pub mod mcp_servers_page;
@@ -109,6 +116,7 @@ mod platform;
 mod platform_page;
 mod privacy;
 mod privacy_page;
+mod projects_page;
 mod referrals_page;
 mod remove_custom_endpoint_confirmation_dialog;
 mod scripting_page;
@@ -116,6 +124,7 @@ mod set_default_model_modal;
 mod settings_file_footer;
 pub(crate) mod settings_page;
 mod show_blocks_view;
+mod source_control_page;
 mod tab_menu;
 mod teams_page;
 mod telemetry;
@@ -159,11 +168,33 @@ const SIDEBAR_WIDTH_WITH_FOOTER: f32 = 248.;
 /// Preview/Stable users don't see an unexplained 48px width bump before
 /// the feature ships.
 fn sidebar_width() -> f32 {
-    if FeatureFlag::SettingsFile.is_enabled() {
+    if ChannelState::channel() == warp_core::channel::Channel::Oss {
+        SIDEBAR_WIDTH_LOCAL
+    } else if FeatureFlag::SettingsFile.is_enabled() {
         SIDEBAR_WIDTH_WITH_FOOTER
     } else {
         SIDEBAR_WIDTH_DEFAULT
     }
+}
+
+/// Sidebar width of the local build ("Configurações" canvas, `.snav`).
+const SIDEBAR_WIDTH_LOCAL: f32 = 232.;
+
+/// Pages that work in the local (OSS) build: no Warp account, cloud or Warp agent behind them.
+fn is_local_build_section(section: SettingsSection) -> bool {
+    matches!(
+        section,
+        SettingsSection::Features
+            | SettingsSection::Appearance
+            | SettingsSection::EditorAndCodeReview
+            | SettingsSection::Projects
+            | SettingsSection::SourceControl
+            | SettingsSection::Browser
+            | SettingsSection::Warpify
+            | SettingsSection::ThirdPartyCLIAgents
+            | SettingsSection::Keybindings
+            | SettingsSection::About
+    )
 }
 
 /// Width of the borders for the header and the sidebar.
@@ -333,6 +364,9 @@ pub enum SettingsSection {
     // ── Code umbrella subpages ──
     CodeIndexing,
     EditorAndCodeReview,
+    Projects,
+    SourceControl,
+    Browser,
     // ── Cloud platform umbrella subpages ──
     CloudEnvironments,
     WarpCloudAgentAPIKeys,
@@ -345,9 +379,9 @@ use crate::util::bindings::custom_tag_to_keystroke;
 impl Display for SettingsSection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SettingsSection::About => write!(f, "Sobre o Kikito Terminal"),
-            SettingsSection::Features => write!(f, "Recursos"),
-            SettingsSection::Privacy => write!(f, "Privacidade"),
+            SettingsSection::About => write!(f, "Sobre"),
+            SettingsSection::Features => write!(f, "Geral"),
+            SettingsSection::Privacy => write!(f, "Privacidade e segurança"),
             SettingsSection::Appearance => write!(f, "Aparência"),
             SettingsSection::BillingAndUsage => write!(f, "Faturamento e uso"),
             SettingsSection::Keybindings => write!(f, "Atalhos de teclado"),
@@ -359,9 +393,12 @@ impl Display for SettingsSection {
             SettingsSection::AgentProfiles => write!(f, "Perfis"),
             SettingsSection::AgentMCPServers => write!(f, "Servidores MCP"),
             SettingsSection::Knowledge => write!(f, "Conhecimento"),
-            SettingsSection::ThirdPartyCLIAgents => write!(f, "Agentes de CLI de terceiros"),
+            SettingsSection::ThirdPartyCLIAgents => write!(f, "Agentes"),
             SettingsSection::CodeIndexing => write!(f, "Indexação e projetos"),
-            SettingsSection::EditorAndCodeReview => write!(f, "Editor e revisão de código"),
+            SettingsSection::EditorAndCodeReview => write!(f, "Editor de código"),
+            SettingsSection::Projects => write!(f, "Projetos e organizações"),
+            SettingsSection::SourceControl => write!(f, "Controle de versão"),
+            SettingsSection::Browser => write!(f, "Navegador"),
             SettingsSection::CloudEnvironments => write!(f, "Ambientes"),
             SettingsSection::WarpCloudAgentAPIKeys => write!(f, "Chaves de API"),
             _ => write!(f, "{self:?}"),
@@ -370,6 +407,34 @@ impl Display for SettingsSection {
 }
 
 impl SettingsSection {
+    /// Sidebar icon, following the "Configurações" canvas.
+    pub fn icon(self) -> icons::Icon {
+        match self {
+            Self::Features => icons::Icon::Sliders,
+            Self::Appearance => icons::Icon::PaintBrush,
+            Self::Keybindings => icons::Icon::Keyboard,
+            Self::About => icons::Icon::Info,
+            Self::Privacy => icons::Icon::Lock,
+            Self::Warpify => icons::Icon::Terminal,
+            Self::EditorAndCodeReview => icons::Icon::Code2,
+            Self::ThirdPartyCLIAgents | Self::WarpAgent | Self::AgentProfiles => icons::Icon::Agent,
+            Self::CodeIndexing | Self::Projects => icons::Icon::Folder,
+            Self::SourceControl => icons::Icon::GitBranch,
+            Self::Browser => icons::Icon::Globe,
+            Self::Account
+            | Self::BillingAndUsage
+            | Self::Referrals
+            | Self::Scripting
+            | Self::SharedBlocks
+            | Self::Teams
+            | Self::WarpDrive
+            | Self::AgentMCPServers
+            | Self::Knowledge
+            | Self::CloudEnvironments
+            | Self::WarpCloudAgentAPIKeys => icons::Icon::Gear,
+        }
+    }
+
     /// Stable identifier for this section, used everywhere the section leaves
     /// the process: the SQLite session-restore key and the
     /// `surface.settings.open --page` warpctrl vocabulary.
@@ -405,6 +470,9 @@ impl SettingsSection {
             Self::ThirdPartyCLIAgents => "Third party CLI agents",
             Self::CodeIndexing => "Indexing and projects",
             Self::EditorAndCodeReview => "Editor and Code Review",
+            Self::Projects => "Projects",
+            Self::SourceControl => "Source control",
+            Self::Browser => "Browser",
             Self::CloudEnvironments => "Environments",
             // Keeps the "Oz" spelling the slug was seeded from; only the
             // Display label above dropped it.
@@ -445,6 +513,9 @@ impl SettingsSection {
             // "Code" named the combined page before it split in two.
             "Indexing and projects" | "CodeIndexing" | "Code" => Self::CodeIndexing,
             "Editor and Code Review" | "EditorAndCodeReview" => Self::EditorAndCodeReview,
+            "Projects" => Self::Projects,
+            "Source control" | "SourceControl" => Self::SourceControl,
+            "Browser" => Self::Browser,
             "Environments" | "CloudEnvironments" => Self::CloudEnvironments,
             "Oz Cloud API Keys" | "OzCloudAPIKeys" => Self::WarpCloudAgentAPIKeys,
             _ => return None,
@@ -692,6 +763,7 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
     warp_agent_page::init_actions_from_parent_view(app, context, builder);
     agent_profiles_page::init_actions_from_parent_view(app, context, builder);
     knowledge_page::init_actions_from_parent_view(app, context, builder);
+    source_control_page::init_actions_from_parent_view(app, context, builder);
     cli_agents_page::init_actions_from_parent_view(app, context, builder);
     code_indexing_page::init_actions_from_parent_view(app, context, builder);
     code_editor_review_page::init_actions_from_parent_view(app, context, builder);
@@ -1003,6 +1075,7 @@ pub enum SettingsAction {
     CLIAgents(CLIAgentsPageAction),
     CodeIndexing(CodeIndexingPageAction),
     EditorAndCodeReview(EditorAndCodeReviewPageAction),
+    SourceControl(SourceControlPageAction),
     WarpDrive(warp_drive_page::WarpDriveSettingsPageAction),
     WarpifyPageToggle(WarpifyPageAction),
     Tab,
@@ -1074,6 +1147,7 @@ where
                     vec![]
                 }
             }
+            SettingsNavItem::Group(_) => vec![],
             SettingsNavItem::Umbrella(umbrella) => {
                 let visible: Vec<SettingsSection> = umbrella
                     .subpages
@@ -1167,6 +1241,9 @@ macro_rules! update_page {
             SettingsPageViewHandle::EditorAndCodeReview(handle) => {
                 $ctx.update_view(handle, $update)
             }
+            SettingsPageViewHandle::Projects(handle) => $ctx.update_view(handle, $update),
+            SettingsPageViewHandle::SourceControl(handle) => $ctx.update_view(handle, $update),
+            SettingsPageViewHandle::Browser(handle) => $ctx.update_view(handle, $update),
             SettingsPageViewHandle::BillingAndUsage(handle) => $ctx.update_view(handle, $update),
             SettingsPageViewHandle::MCPServers(handle) => $ctx.update_view(handle, $update),
             SettingsPageViewHandle::WarpDrive(handle) => $ctx.update_view(handle, $update),
@@ -1290,6 +1367,11 @@ impl SettingsView {
             me.handle_code_indexing_page_event(event, ctx);
         });
         let editor_review_page_handle = ctx.add_typed_action_view(EditorAndCodeReviewPageView::new);
+        let projects_page_handle = ctx.add_typed_action_view(|ctx| {
+            ProjectsPageView::new(global_resource_handles.local_workspace.clone(), ctx)
+        });
+        let source_control_page_handle = ctx.add_typed_action_view(SourceControlPageView::new);
+        let browser_page_handle = ctx.add_typed_action_view(BrowserPageView::new);
 
         // Teams page, adding unconditionally, as `should_render` later on decides whether it
         // should be shown to the user or not
@@ -1353,6 +1435,7 @@ impl SettingsView {
             let options = SingleLineEditorOptions {
                 text: TextOptions {
                     font_family_override: Some(font_family),
+                    font_size_override: Some(12.),
                     ..Default::default()
                 },
                 // We want "up" and "down" to cycle settings pages.
@@ -1361,7 +1444,7 @@ impl SettingsView {
                 ..Default::default()
             };
             let mut editor = EditorView::single_line(options, ctx);
-            editor.set_placeholder_text("Buscar", ctx);
+            editor.set_placeholder_text("Buscar configurações", ctx);
             editor
         });
 
@@ -1385,6 +1468,9 @@ impl SettingsView {
             billing_and_usage_page,
             SettingsPage::new(code_indexing_page_handle),
             SettingsPage::new(editor_review_page_handle),
+            SettingsPage::new(projects_page_handle),
+            SettingsPage::new(source_control_page_handle),
+            SettingsPage::new(browser_page_handle),
             SettingsPage::new(teams_page_handle),
             SettingsPage::new(appearance_page_handle),
             SettingsPage::new(features_page_handle),
@@ -1409,21 +1495,25 @@ impl SettingsView {
 
         let is_local_build = ChannelState::channel() == warp_core::channel::Channel::Oss;
         if is_local_build {
-            settings_pages.retain(|page| {
-                matches!(
-                    page.section,
-                    SettingsSection::Appearance
-                        | SettingsSection::Keybindings
-                        | SettingsSection::About
-                )
-            });
+            settings_pages.retain(|page| is_local_build_section(page.section));
         }
 
         // Build sidebar nav items. Umbrellas group their subpages here and
         // nowhere else, so this list is the only place membership is declared.
         let mut nav_items = if is_local_build {
             vec![
+                SettingsNavItem::Group("Aplicativo"),
+                SettingsNavItem::Page(SettingsSection::Features),
                 SettingsNavItem::Page(SettingsSection::Appearance),
+                SettingsNavItem::Group("Trabalho"),
+                SettingsNavItem::Page(SettingsSection::EditorAndCodeReview),
+                SettingsNavItem::Page(SettingsSection::Projects),
+                SettingsNavItem::Page(SettingsSection::SourceControl),
+                SettingsNavItem::Page(SettingsSection::Warpify),
+                SettingsNavItem::Group("Kikito"),
+                SettingsNavItem::Page(SettingsSection::ThirdPartyCLIAgents),
+                SettingsNavItem::Page(SettingsSection::Browser),
+                SettingsNavItem::Group("Mais"),
                 SettingsNavItem::Page(SettingsSection::Keybindings),
                 SettingsNavItem::Page(SettingsSection::About),
             ]
@@ -1482,15 +1572,8 @@ impl SettingsView {
         }
 
         let initial_page = if is_local_build {
-            page.filter(|section| {
-                matches!(
-                    section,
-                    SettingsSection::Appearance
-                        | SettingsSection::Keybindings
-                        | SettingsSection::About
-                )
-            })
-            .unwrap_or(SettingsSection::Appearance)
+            page.filter(|section| is_local_build_section(*section))
+                .unwrap_or(SettingsSection::Features)
         } else {
             match page {
                 Some(SettingsSection::Scripting) if !FeatureFlag::WarpControlCli.is_enabled() => {
@@ -1631,7 +1714,7 @@ impl SettingsView {
                                 .iter()
                                 .any(|subpage| self.section_passes_search_filter(*subpage))
                                 .then_some(nav_index),
-                            SettingsNavItem::Page(_) => None,
+                            SettingsNavItem::Page(_) | SettingsNavItem::Group(_) => None,
                         })
                         .collect();
                     for nav_index in matching_umbrellas {
@@ -1658,6 +1741,7 @@ impl SettingsView {
                             .flat_map(|item| match item {
                                 SettingsNavItem::Page(section) => vec![*section],
                                 SettingsNavItem::Umbrella(umbrella) => umbrella.subpages.clone(),
+                                SettingsNavItem::Group(_) => vec![],
                             })
                             .find(|section| self.section_passes_search_filter(*section))
                     } else {
@@ -2170,6 +2254,9 @@ impl SettingsView {
             SettingsPageViewHandle::MCPServers(v) => v.as_ref(app).should_render(app),
             SettingsPageViewHandle::CodeIndexing(v) => v.as_ref(app).should_render(app),
             SettingsPageViewHandle::EditorAndCodeReview(v) => v.as_ref(app).should_render(app),
+            SettingsPageViewHandle::Projects(v) => v.as_ref(app).should_render(app),
+            SettingsPageViewHandle::SourceControl(v) => v.as_ref(app).should_render(app),
+            SettingsPageViewHandle::Browser(v) => v.as_ref(app).should_render(app),
             SettingsPageViewHandle::WarpDrive(v) => v.as_ref(app).should_render(app),
         }
     }
@@ -2408,38 +2495,55 @@ impl SettingsView {
     }
 
     fn render_search_editor(&self, appearance: &Appearance) -> Box<dyn Element> {
-        SavePosition::new(
-            Container::new(
+        let theme = appearance.theme();
+        let field = Container::new(
+            ConstrainedBox::new(
                 Flex::row()
                     .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(8.)
                     .with_child(
-                        Container::new(
-                            ConstrainedBox::new(
-                                icons::Icon::SearchSmall
-                                    .to_warpui_icon(appearance.theme().active_ui_text_color())
-                                    .finish(),
-                            )
-                            .with_width(16.)
-                            .with_height(16.)
-                            .finish(),
+                        ConstrainedBox::new(
+                            icons::Icon::SearchSmall
+                                .to_warpui_icon(theme.foreground().with_opacity(40))
+                                .finish(),
                         )
-                        .with_uniform_margin(4.)
-                        .with_margin_right(12.)
+                        .with_width(14.)
+                        .with_height(14.)
                         .finish(),
                     )
                     .with_child(
                         Shrinkable::new(
                             1.,
-                            Clipped::new(ChildView::new(&self.search_editor).finish()).finish(),
+                            Align::new(
+                                ConstrainedBox::new(
+                                    Clipped::new(ChildView::new(&self.search_editor).finish())
+                                        .finish(),
+                                )
+                                .with_height(16.)
+                                .finish(),
+                            )
+                            .left()
+                            .finish(),
                         )
                         .finish(),
                     )
                     .finish(),
             )
-            .with_margin_left(16.)
-            .with_margin_right(16.)
-            .with_margin_bottom(8.)
+            .with_height(26.)
             .finish(),
+        )
+        .with_padding_left(8.)
+        .with_padding_right(8.)
+        .with_background(theme.background())
+        .with_border(Border::all(1.).with_border_fill(theme.foreground().with_opacity(20)))
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+        .finish();
+        SavePosition::new(
+            Container::new(field)
+                .with_padding_left(8.)
+                .with_padding_right(8.)
+                .with_padding_bottom(4.)
+                .finish(),
             SEARCH_EDITOR_POSITION_ID,
         )
         .for_single_frame()
@@ -2487,7 +2591,9 @@ impl SettingsView {
             SettingsNavItem::Umbrella(umbrella) if umbrella.label == label => {
                 Some(umbrella.expanded)
             }
-            SettingsNavItem::Umbrella(_) | SettingsNavItem::Page(_) => None,
+            SettingsNavItem::Umbrella(_) | SettingsNavItem::Page(_) | SettingsNavItem::Group(_) => {
+                None
+            }
         })
     }
 
@@ -2537,21 +2643,34 @@ impl View for SettingsView {
                         settings_pages.iter().find(|(p, _)| p.section == section)
                     {
                         let page_active = section == self.current_settings_page;
+                        let badge = match match_data {
+                            MatchData::Countable(count) => Some(count.to_string()),
+                            MatchData::Uncounted(_) => None,
+                        };
                         buttons.add_child(
                             SavePosition::new(
-                                page.render_page_button(appearance, *match_data, page_active)
-                                    .on_click(move |ctx, _, _| {
-                                        ctx.dispatch_typed_action(
-                                            SettingsAction::SelectAndRefresh(section),
-                                        );
-                                    })
-                                    .finish(),
+                                render_nav_item(
+                                    section,
+                                    badge,
+                                    page_active,
+                                    page.button_state(),
+                                    appearance,
+                                )
+                                .on_click(move |ctx, _, _| {
+                                    ctx.dispatch_typed_action(SettingsAction::SelectAndRefresh(
+                                        section,
+                                    ));
+                                })
+                                .finish(),
                                 &nav_page_position_id(section),
                             )
                             .for_single_frame()
                             .finish(),
                         );
                     }
+                }
+                SettingsNavItem::Group(label) => {
+                    buttons.add_child(render_nav_group(label, appearance));
                 }
                 SettingsNavItem::Umbrella(umbrella) => {
                     let is_subpage_visible = |section: &SettingsSection| -> bool {
@@ -2860,6 +2979,15 @@ impl TypedActionView for SettingsView {
                     })
                 }
             }
+            SettingsAction::SourceControl(action) => {
+                if let Some(page) = self.settings_page(SettingsSection::SourceControl)
+                    && let SettingsPageViewHandle::SourceControl(view) = &page.view_handle
+                {
+                    view.update(ctx, |view, ctx| {
+                        view.handle_action(action, ctx);
+                    })
+                }
+            }
             SettingsAction::WarpDrive(warp_drive_action) => {
                 if let Some(warp_drive_page) = self.settings_page(SettingsSection::WarpDrive)
                     && let SettingsPageViewHandle::WarpDrive(view) = &warp_drive_page.view_handle
@@ -2936,6 +3064,12 @@ impl BackingView for SettingsView {
         _app: &AppContext,
     ) -> view::HeaderContent {
         view::HeaderContent::simple("Configurações")
+    }
+
+    /// The local build already names the page in the workspace top bar, so a pane header would
+    /// repeat it.
+    fn should_render_header(&self, _app: &AppContext) -> bool {
+        ChannelState::channel() != warp_core::channel::Channel::Oss
     }
 
     fn set_focus_handle(&mut self, focus_handle: PaneFocusHandle, _ctx: &mut ViewContext<Self>) {

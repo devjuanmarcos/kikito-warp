@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn external_chat_links_keep_their_browser_destination() {
+    for url in [
+        "https://github.com/AgoraVaiTechTeam/AgoraVai_Front/pull/6",
+        "https://github.com/AgoraVaiTechTeam/AgoraVai_Front/pull/7",
+        "http://example.com/path?one=1&two=2#section",
+        "http://localhost:8080/",
+    ] {
+        assert_eq!(rewrite_url_for_open(url), url);
+    }
+}
+
+#[test]
 fn app_api_key_requires_validation() {
     let app = LaunchMode::App {
         args: Default::default(),
@@ -167,4 +179,18 @@ fn launch_modes_select_expected_logging_frontend() {
         .log_frontend(),
         LogFrontend::Cli
     );
+}
+
+#[test]
+fn high_frequency_actions_are_identified() {
+    assert!(is_high_frequency_action(
+        &terminal::view::TerminalAction::TypedCharacters("a".to_owned())
+    ));
+    assert!(is_high_frequency_action(
+        &pane_group::PaneGroupAction::ResizeMove(pathfinder_geometry::vector::Vector2F::zero())
+    ));
+    assert!(!is_high_frequency_action(
+        &WorkspaceAction::DismissLocalWorkspaceContextMenu
+    ));
+    assert!(!is_high_frequency_action(&()));
 }

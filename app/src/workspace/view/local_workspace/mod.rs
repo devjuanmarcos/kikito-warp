@@ -1,3 +1,4 @@
+mod containers;
 mod context_menu;
 pub(super) mod create_dialog;
 mod dialog_ui;
@@ -5,15 +6,24 @@ mod home;
 pub(super) mod image_cropper;
 mod org_rail;
 mod project_sidebar;
+pub(super) mod project_switcher;
 mod project_tabs;
 mod source_control;
+pub(super) mod tab_cycle;
 mod ws_style;
+pub(crate) use containers::ContainersPanel;
 #[cfg(not(windows))]
 pub(crate) use source_control::discard_dialog as git_discard_dialog;
 pub(crate) use source_control::{
-    file_items as git_file_menu_items, history_items as git_history_menu_items,
-    DiffPreview, GitConfirmation, GitNameForm, GitPanelSection, GitPanelState, GitRemoteAction,
-    GitSyncAction, RepositoryEntry, SourceControl,
+    COMMIT_MENU_POSITION_ID, DiffPreview,
+    GRAPH_CURRENT_BRANCH_ONLY_FLAG as GIT_GRAPH_CURRENT_BRANCH_ONLY_FLAG, GitCommitHover,
+    GitConfirmation, GitNameForm, GitPanelSection, GitPanelState, GitRemoteAction, GitSyncAction,
+    REMEMBER_COLLAPSED_GIT_SECTIONS_FLAG, REPOSITORY_MENU_POSITION_ID, RepositoryEntry,
+    SourceControl, SourceControlSettings, SourceControlSettingsChangedEvent,
+    commit_hover as git_commit_hover, commit_hover_positioning as git_commit_hover_positioning,
+    commit_items as git_commit_menu_items, file_items as git_file_menu_items,
+    history_items as git_history_menu_items, repository_items as git_repository_menu_items,
+    save_git_panel_preferences,
 };
 
 /// Window border (both sides), organization rail and project sidebar, in pixels.
@@ -69,10 +79,25 @@ use crate::appearance::Appearance;
 use crate::editor::EditorView;
 use crate::local_git::RepositoryStatus;
 use crate::local_workspace::model::WorkspaceModel;
+use crate::workspace::header_toolbar_item::HeaderToolbarItemKind;
 use warp_core::ui::Icon;
 
 fn should_render_project_sidebar(model: &WorkspaceModel) -> bool {
     model.selected_organization().is_some()
+}
+
+/// Whether a header toolbar panel renders beside the active tab's content, whatever the tab
+/// orientation: the local workspace layout never renders config panels anywhere else.
+pub(super) fn renders_beside_tab_content(item: &HeaderToolbarItemKind) -> bool {
+    match item {
+        // The organization rail and project sidebar replace it; the sidebar tab layout renders
+        // it on its own.
+        HeaderToolbarItemKind::TabsPanel => false,
+        HeaderToolbarItemKind::ToolsPanel
+        | HeaderToolbarItemKind::AgentManagement
+        | HeaderToolbarItemKind::CodeReview
+        | HeaderToolbarItemKind::NotificationsMailbox => true,
+    }
 }
 
 fn should_render_empty_organization_state(model: &WorkspaceModel) -> bool {
@@ -103,6 +128,27 @@ pub(super) fn tab_after_close(
     (closed_index..tab_count)
         .chain((0..closed_index.min(tab_count)).rev())
         .find(|index| is_listed(*index))
+}
+
+/// First tab outside every project, skipping those `is_excluded` rejects. Activating it never
+/// moves the selection (see [`tab_activation_route`]), so it can take the main area while the
+/// selection shows an empty state.
+pub(super) fn first_unassigned_tab(
+    model: &WorkspaceModel,
+    workspace_tab_ids: &[String],
+    is_excluded: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    workspace_tab_ids
+        .iter()
+        .enumerate()
+        .find(|(index, workspace_tab_id)| {
+            !is_excluded(*index)
+                && model
+                    .tab_identity_id(workspace_tab_id)
+                    .and_then(|tab_id| model.tab_owner(tab_id))
+                    .is_none()
+        })
+        .map(|(index, _)| index)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -153,10 +199,12 @@ pub(crate) fn render(
     project_sidebar_scroll: ClippedScrollStateHandle,
     available_workspace_tabs: &[String],
     workspace_tab_titles: &std::collections::HashMap<String, String>,
+    browser_workspace_tabs: &[String],
     home_scroll: ClippedScrollStateHandle,
     home_ask: home::HomeAsk<'_>,
     git_status: Option<&RepositoryStatus>,
     source_control: Option<source_control::SourceControl<'_>>,
+    containers: Option<Box<dyn Element>>,
     tabs_in_sidebar: bool,
     rename_editor: Option<(i32, Box<dyn Element>)>,
     settings_open: bool,
@@ -164,8 +212,9 @@ pub(crate) fn render(
     let mut workspace = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    workspace.add_child(org_rail::render(model, appearance));
-    if should_render_project_sidebar(model) {
+    workspace.add_child(org_rail::render(model, settings_open, appearance));
+    // Settings bring their own navigation column, so the project list steps aside.
+    if should_render_project_sidebar(model) && !settings_open {
         workspace.add_child(project_sidebar::render(
             model,
             appearance,
@@ -191,7 +240,9 @@ pub(crate) fn render(
                 project_id,
                 available_workspace_tabs,
                 workspace_tab_titles,
+                browser_workspace_tabs,
                 source_control.is_some(),
+                containers.is_some(),
                 tabs_in_sidebar,
                 rename_editor,
                 git_status.map_or(0, |status| status.changed_path_count()),
@@ -237,12 +288,18 @@ pub(crate) fn render(
             };
             // The kit opens the source control panel beside the project content, under the
             // project bar.
-            let body = match source_control {
-                Some(source_control) => Flex::row()
+            let side_panel = match (source_control, containers) {
+                (Some(source_control), _) => {
+                    Some(source_control::render(source_control, appearance))
+                }
+                (None, containers) => containers,
+            };
+            let body = match side_panel {
+                Some(side_panel) => Flex::row()
                     .with_main_axis_size(MainAxisSize::Max)
                     .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
                     .with_child(Shrinkable::new(1., project_content).finish())
-                    .with_child(source_control::render(source_control, appearance))
+                    .with_child(side_panel)
                     .finish(),
                 None => project_content,
             };
@@ -442,34 +499,6 @@ pub(crate) fn tab_menu(
     )
 }
 
-/// Menu that picks where project tabs are listed.
-pub(crate) fn tabs_layout_menu(tabs_in_sidebar: bool, appearance: &Appearance) -> Box<dyn Element> {
-    context_menu::menu(
-        vec![
-            context_menu::MenuItem {
-                label: "Abas no cabeçalho".into(),
-                icon: Icon::LayoutAlt01,
-                action: WorkspaceAction::SetLocalWorkspaceTabsInSidebar(false),
-                danger: false,
-                separator_before: false,
-                checked: !tabs_in_sidebar,
-            },
-            context_menu::MenuItem {
-                label: "Abas na barra lateral".into(),
-                icon: Icon::LeftSidebarOpen,
-                action: WorkspaceAction::SetLocalWorkspaceTabsInSidebar(true),
-                danger: false,
-                separator_before: false,
-                checked: tabs_in_sidebar,
-            },
-        ],
-        None,
-        LOCAL_MENU_WIDTH,
-        WorkspaceAction::DismissLocalWorkspaceMenus,
-        appearance,
-    )
-}
-
 const LOCAL_MENU_WIDTH: f32 = 220.;
 
 /// Notifications and settings buttons shown left of the window controls on every screen.
@@ -522,8 +551,6 @@ pub(crate) fn window_buttons(appearance: &Appearance, has_unread: bool) -> Box<d
         .with_width(project_tabs::WINDOW_BUTTONS_WIDTH)
         .finish()
 }
-
-pub(crate) use project_tabs::TABS_LAYOUT_BUTTON_POSITION_ID;
 
 /// Horizontal offset of `window_buttons` from the window's right edge.
 pub(crate) const WINDOW_BUTTONS_RIGHT_INSET: f32 = project_tabs::WINDOW_CONTROLS_INSET + 8.;
@@ -625,76 +652,4 @@ pub(crate) fn context_menu_overlay(
         ),
     };
     Some((menu, positioning))
-}
-
-/// The Git panel's "⋯" menu: remote operations beyond fetch, pull and push, and remotes.
-pub(crate) fn git_sync_menu(remotes: &[String], appearance: &Appearance) -> Box<dyn Element> {
-    use crate::workspace::view::LocalGitConfirmation;
-    use crate::workspace::view::LocalGitSyncAction;
-
-    let item = |label: &'static str, icon: Icon, action: WorkspaceAction| context_menu::MenuItem {
-        label: label.into(),
-        icon,
-        action,
-        danger: false,
-        separator_before: false,
-        checked: false,
-    };
-    let mut items = vec![
-        item(
-            "Pull (rebase)",
-            Icon::Download01,
-            WorkspaceAction::RunLocalGitSync(LocalGitSyncAction::PullRebase),
-        ),
-        item(
-            "Fetch (limpar removidas)",
-            Icon::Refresh,
-            WorkspaceAction::RunLocalGitSync(LocalGitSyncAction::FetchPrune),
-        ),
-        item(
-            "Fetch de todos os remotos",
-            Icon::Refresh,
-            WorkspaceAction::RunLocalGitSync(LocalGitSyncAction::FetchAll),
-        ),
-        item(
-            "Push das tags",
-            Icon::Bookmark,
-            WorkspaceAction::RunLocalGitSync(LocalGitSyncAction::PushTags),
-        ),
-        context_menu::MenuItem {
-            label: "Forçar push…".into(),
-            icon: Icon::Upload,
-            action: WorkspaceAction::RequestLocalGitConfirmation(LocalGitConfirmation::ForcePush),
-            danger: true,
-            separator_before: false,
-            checked: false,
-        },
-        context_menu::MenuItem {
-            label: "Adicionar remoto…".into(),
-            icon: Icon::Plus,
-            action: WorkspaceAction::OpenLocalGitRemoteForm,
-            danger: false,
-            separator_before: true,
-            checked: false,
-        },
-    ];
-    for remote in remotes {
-        items.push(context_menu::MenuItem {
-            label: format!("Remover remoto {remote}").into(),
-            icon: Icon::Trash,
-            action: WorkspaceAction::RequestLocalGitConfirmation(
-                LocalGitConfirmation::RemoveRemote(remote.clone()),
-            ),
-            danger: true,
-            separator_before: false,
-            checked: false,
-        });
-    }
-    context_menu::menu(
-        items,
-        None,
-        LOCAL_MENU_WIDTH,
-        WorkspaceAction::DismissLocalGitSyncMenu,
-        appearance,
-    )
 }
