@@ -1,4 +1,4 @@
-//! Browser pane: group strip, tab strip and address bar stacked above the native page. The pane
+//! Browser pane: tab strip and address bar stacked above the native page. The pane
 //! header is not used because the framework clips custom headers to a single 34px row. Measurements follow the "Kikito Terminal — Design System + Navegador"
 //! canvas (artboards 03–04).
 
@@ -8,16 +8,17 @@ use std::rc::Rc;
 
 use pathfinder_color::ColorU;
 use pathfinder_geometry::vector::vec2f;
-use project_browser::{BrowserTabId, ProjectId, SessionOwner, StoredSession, StoredTab};
+use project_browser::{
+    BrowserTabId, ProjectId, RuntimeBinding, SessionOwner, StoredSession, StoredTab,
+};
 use warp_core::ui::Icon;
 use warp_core::ui::theme::{Fill, WarpTheme};
 use warpui::elements::{
-    Align, Border, ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius,
-    CrossAxisAlignment, Element, Expanded, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
+    Align, Border, CacheOption, ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius,
+    CrossAxisAlignment, Element, Expanded, Flex, Hoverable, Image, MainAxisAlignment, MainAxisSize,
     MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
     Rect, SavePosition, Shrinkable, Stack, Text,
 };
-use warpui::fonts::{Properties, Weight};
 use warpui::geometry::rect::RectF;
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
@@ -27,8 +28,10 @@ use warpui::{
     View, ViewContext, ViewHandle, WindowId,
 };
 
+use super::extensions::BrowserExtension;
 use super::responsive::{Emulation, ResponsiveState};
 use super::split::{Side, SplitPairs, StripItem};
+use super::view_menu::TabGroup;
 use super::{BrowserCoordinator, BrowserNavigationAction, PendingTabOperation};
 use crate::appearance::Appearance;
 use crate::browser_settings::BrowserSettings;
@@ -37,8 +40,8 @@ use crate::pane_group::focus_state::PaneFocusHandle;
 use crate::pane_group::pane::view::{HeaderContent, HeaderRenderContext};
 use crate::pane_group::{BackingView, PaneConfiguration, PaneEvent};
 use crate::workspace::PaneViewLocator;
+use warpui::assets::asset_cache::AssetSource;
 
-const GROUP_STRIP_HEIGHT: f32 = 30.;
 const TAB_STRIP_HEIGHT: f32 = 34.;
 const ADDRESS_BAR_HEIGHT: f32 = 40.;
 const OMNIBOX_HEIGHT: f32 = 28.;
@@ -47,7 +50,6 @@ const TAB_MIN_WIDTH: f32 = 72.;
 /// Preferred widths from artboard 04: the selected tab is wider than the others.
 const TAB_WIDTH: f32 = 160.;
 const ACTIVE_TAB_WIDTH: f32 = 180.;
-const CHIP_HEIGHT: f32 = 22.;
 /// Centers the 12px single-line editor inside the 26px inner height of the omnibox pill.
 const OMNIBOX_TEXT_TOP: f32 = 5.;
 
@@ -87,8 +89,9 @@ pub(crate) enum BrowserAction {
     SubmitAddress,
     PagePressed,
     FocusAddress,
-    ToggleOverview,
-    CloseOverview,
+    /// Opens the extension's panel beside the selected tab, or closes it. The value is the
+    /// extension's position in the toolbar.
+    ToggleExtension(usize),
     ToggleResponsive,
     ToggleResponsiveMenu,
     CloseResponsiveMenu,
@@ -118,6 +121,17 @@ pub(crate) enum BrowserAction {
     FocusSplitPage(BrowserTabId),
 }
 
+/// Share of the page area kept by the page when an extension panel opens beside it.
+const PANEL_PAGE_RATIO: f32 = 0.68;
+
+struct ExtensionPanel {
+    extension: BrowserExtension,
+    /// The tab the panel acts on.
+    anchor: BrowserTabId,
+    /// The native page the panel was loaded in.
+    opened_in: Option<RuntimeBinding>,
+}
+
 pub(crate) struct BrowserView {
     view_id: EntityId,
     project: ProjectId,
@@ -130,7 +144,9 @@ pub(crate) struct BrowserView {
     error: Option<String>,
     page_error: Option<(BrowserTabId, String)>,
     menu_open: bool,
-    overview_open: bool,
+    extensions: Vec<BrowserExtension>,
+    /// Tabs showing the panel of an extension.
+    panels: HashMap<BrowserTabId, ExtensionPanel>,
     /// Unique per view so two browser panes never read each other's layout.
     page_area_id: String,
     /// Set while the pane is part of a pane group. A pane kept only for undo-close must not show
@@ -216,7 +232,8 @@ impl BrowserView {
             error: None,
             page_error: None,
             menu_open: false,
-            overview_open: false,
+            extensions: super::extensions::installed(&super::native::browser_data_dir()),
+            panels: HashMap::new(),
             page_area_id: format!("project-browser-page-area-{}", ctx.view_id()),
             attached: None,
             on_screen: true,
@@ -399,12 +416,16 @@ impl BrowserView {
             }
         }
         self.forget_closed_tabs(ctx);
+        if self.queued.is_none() {
+            self.queued = self.orphaned_panel(ctx).map(BrowserAction::CloseTab);
+        }
         if !self.coordinator.as_ref(ctx).is_saving_metadata()
             && let Some(action) = self.queued.take()
         {
             self.handle_browser_action(&action, ctx);
         }
         self.ensure_selected_page(false, ctx);
+        self.open_pending_panels(ctx);
         self.sync_page_visibility(ctx);
         ctx.notify();
     }
@@ -536,6 +557,112 @@ impl BrowserView {
             Err(error) => self.error = Some(error),
         }
         ctx.notify();
+    }
+
+    /// The tab showing `extension`'s panel for `tab`, which may be that very tab.
+    fn panel_beside(
+        &self,
+        tab: BrowserTabId,
+        extension: &BrowserExtension,
+    ) -> Option<BrowserTabId> {
+        self.panels
+            .iter()
+            .find(|(panel_tab, panel)| {
+                panel.extension.id == extension.id && (**panel_tab == tab || panel.anchor == tab)
+            })
+            .map(|(panel_tab, _)| *panel_tab)
+    }
+
+    /// A panel whose page was closed; it has nothing left to act on.
+    fn orphaned_panel(&self, app: &AppContext) -> Option<BrowserTabId> {
+        let open: Vec<_> = self
+            .sessions(app)
+            .into_iter()
+            .flat_map(|session| session.tabs.into_iter().map(|tab| tab.id))
+            .collect();
+        self.panels
+            .iter()
+            .find(|(_, panel)| !open.contains(&panel.anchor))
+            .map(|(tab, _)| *tab)
+    }
+
+    fn toggle_extension(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        let (Some(extension), Some(anchor)) = (
+            self.extensions.get(index).cloned(),
+            self.selected_tab(ctx).map(|tab| tab.id),
+        ) else {
+            return;
+        };
+        if let Some(panel) = self.panel_beside(anchor, &extension) {
+            self.handle_browser_action(&BrowserAction::CloseTab(panel), ctx);
+            return;
+        }
+        // Another extension's panel is no page to attach to; use the page it belongs to.
+        let anchor = self
+            .panels
+            .get(&anchor)
+            .map_or(anchor, |panel| panel.anchor);
+        let owner = self.owner;
+        let pending = self.coordinator.update(ctx, |coordinator, ctx| {
+            coordinator.open_project_tab(owner, "about:blank", ctx)
+        });
+        match pending {
+            Ok(operation) => {
+                ctx.spawn(
+                    async move { operation.wait().await },
+                    move |me, result, ctx| {
+                        match result {
+                            Ok(tab) => {
+                                me.panels.insert(
+                                    tab,
+                                    ExtensionPanel {
+                                        extension,
+                                        anchor,
+                                        opened_in: None,
+                                    },
+                                );
+                                me.splits.split(anchor, tab, Side::Right);
+                                me.splits.set_ratio(anchor, PANEL_PAGE_RATIO);
+                                me.resize_visible_pages(ctx);
+                                me.on_coordinator_changed(ctx);
+                            }
+                            Err(error) => me.error = Some(error),
+                        }
+                        ctx.notify();
+                    },
+                );
+            }
+            Err(error) => self.error = Some(error),
+        }
+        ctx.notify();
+    }
+
+    /// Loads panels whose native page was created, or recreated, since they were last loaded.
+    fn open_pending_panels(&mut self, ctx: &mut ViewContext<Self>) {
+        let Self {
+            panels,
+            coordinator,
+            ..
+        } = self;
+        for (tab, panel) in panels {
+            let page = coordinator.as_ref(ctx).native_page(*tab, ctx);
+            let Some((binding, _)) = page else {
+                continue;
+            };
+            if panel.opened_in.as_ref() == Some(&binding) {
+                continue;
+            }
+            panel.opened_in = coordinator.update(ctx, |coordinator, ctx| {
+                coordinator.open_extension_panel(*tab, panel.anchor, &panel.extension, ctx)
+            });
+        }
+    }
+
+    pub(super) fn tab_title(&self, tab: &StoredTab) -> String {
+        match self.panels.get(&tab.id) {
+            Some(panel) => panel.extension.name.clone(),
+            None => tab_title(tab),
+        }
     }
 
     fn await_tab_operation(
@@ -708,8 +835,7 @@ impl BrowserView {
             | BrowserAction::CloseMenu
             | BrowserAction::PagePressed
             | BrowserAction::FocusAddress
-            | BrowserAction::ToggleOverview
-            | BrowserAction::CloseOverview
+            | BrowserAction::ToggleExtension(_)
             | BrowserAction::ToggleResponsive
             | BrowserAction::ToggleResponsiveMenu
             | BrowserAction::CloseResponsiveMenu
@@ -741,7 +867,22 @@ impl BrowserView {
         match action {
             BrowserAction::NewTab => self.open_tab("about:blank", ctx),
             BrowserAction::SelectTab(tab) => self.select_tab(*tab, ctx),
-            BrowserAction::CloseTab(tab) => self.close_tab(*tab, ctx),
+            BrowserAction::CloseTab(tab) => {
+                let anchor = self
+                    .panels
+                    .get(tab)
+                    .map(|panel| panel.anchor)
+                    .filter(|_| self.orphaned_panel(ctx) != Some(*tab));
+                let was_selected = self
+                    .selected_tab(ctx)
+                    .is_some_and(|selected| selected.id == *tab);
+                self.close_tab(*tab, ctx);
+                if let Some(anchor) = anchor
+                    && was_selected
+                {
+                    self.queued = Some(BrowserAction::SelectTab(anchor));
+                }
+            }
             BrowserAction::SelectGroup(owner) => {
                 self.owner = *owner;
                 self.sync_omnibox(ctx);
@@ -772,14 +913,7 @@ impl BrowserView {
                 ctx.focus(&self.omnibox);
                 ctx.notify();
             }
-            BrowserAction::ToggleOverview => {
-                self.overview_open = !self.overview_open;
-                ctx.notify();
-            }
-            BrowserAction::CloseOverview => {
-                self.overview_open = false;
-                ctx.notify();
-            }
+            BrowserAction::ToggleExtension(index) => self.toggle_extension(*index, ctx),
             BrowserAction::ToggleResponsive
             | BrowserAction::ToggleResponsiveMenu
             | BrowserAction::CloseResponsiveMenu
@@ -817,11 +951,9 @@ impl BrowserView {
     fn header(&self, app: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
-        let sessions = self.sessions(app);
         let current = self.current_session(app);
         let selected = self.selected_tab(app);
         let mut column = Flex::column().with_main_axis_size(MainAxisSize::Min);
-        column.add_child(self.group_strip(appearance, theme, &sessions));
         column.add_child(self.tab_strip(appearance, theme, current.as_ref(), selected.as_ref()));
         column.add_child(self.address_bar(appearance, theme, selected.as_ref(), app));
         if let Some(chrome) = self.responsive_chrome(appearance, theme, app) {
@@ -857,99 +989,35 @@ impl BrowserView {
         .finish()
     }
 
-    fn group_strip(
-        &self,
-        appearance: &Appearance,
-        theme: &WarpTheme,
-        sessions: &[StoredSession],
-    ) -> Box<dyn Element> {
-        let mut row = Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(6.);
-        let manual = SessionOwner {
-            project_id: self.project,
-            terminal_session_id: None,
-        };
-        let mut owners = vec![manual];
-        owners.extend(
+    /// Tab groups for the overflow menu: the user's own first, then one per agent terminal.
+    fn tab_groups(&self, app: &AppContext) -> Vec<TabGroup> {
+        let sessions = self.sessions(app);
+        let manual = self.manual_group();
+        let owners = std::iter::once(manual).chain(
             sessions
                 .iter()
                 .map(|session| session.owner)
                 .filter(|owner| *owner != manual),
         );
-        for (index, owner) in owners.into_iter().enumerate() {
-            let count = sessions
-                .iter()
-                .find(|session| session.owner == owner)
-                .map_or(0, |session| session.tabs.len());
-            let label = group_label(owner);
-            let icon = if owner.terminal_session_id.is_none() {
-                Icon::User
-            } else {
-                Icon::Terminal
-            };
-            row.add_child(group_chip(
-                appearance,
-                theme,
-                index as u64,
-                icon,
-                &label,
-                count,
-                owner == self.owner,
+        let groups: Vec<_> = owners
+            .map(|owner| TabGroup {
+                label: group_label(owner),
+                tabs: sessions
+                    .iter()
+                    .find(|session| session.owner == owner)
+                    .map_or(0, |session| session.tabs.len()),
                 owner,
-            ));
+                active: owner == self.owner,
+            })
+            .collect();
+        if groups.len() > 1 { groups } else { Vec::new() }
+    }
+
+    fn manual_group(&self) -> SessionOwner {
+        SessionOwner {
+            project_id: self.project,
+            terminal_session_id: None,
         }
-        row.add_child(Expanded::new(1., Flex::row().finish()).finish());
-        let hint = theme.hint_text_color(theme.surface_1());
-        row.add_child(
-            Flex::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(6.)
-                .with_child(sized_icon(Icon::Globe, hint, 12.))
-                .with_child(
-                    Text::new_inline(
-                        "Perfil global compartilhado".to_owned(),
-                        appearance.ui_font_family(),
-                        11.,
-                    )
-                    .with_color(hint.into())
-                    .soft_wrap(false)
-                    .finish(),
-                )
-                .finish(),
-        );
-        let overview_button = naked_text_button(
-            appearance,
-            theme,
-            ("overview", 0),
-            "Visão do projeto",
-            self.overview_open,
-            BrowserAction::ToggleOverview,
-        );
-        let mut anchor = Stack::new().with_child(overview_button);
-        if self.overview_open {
-            let groups = sessions
-                .iter()
-                .map(|session| super::view_menu::OverviewGroup {
-                    label: group_label(session.owner),
-                    tabs: session.tabs.len(),
-                    owner: session.owner,
-                    active: session.owner == self.owner,
-                })
-                .collect();
-            anchor.add_positioned_overlay_child(
-                super::view_menu::group_overview(appearance, theme, groups),
-                OffsetPositioning::offset_from_parent(
-                    vec2f(0., 4.),
-                    ParentOffsetBounds::WindowByPosition,
-                    ParentAnchor::BottomRight,
-                    ChildAnchor::TopRight,
-                ),
-            );
-        }
-        row.add_child(anchor.finish());
-        Self::strip(theme, GROUP_STRIP_HEIGHT, row.finish())
     }
 
     fn tab_strip(
@@ -963,6 +1031,17 @@ impl BrowserView {
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(4.);
+        // Without it, the user's own tabs would seem gone while an agent's group is shown.
+        if self.owner != self.manual_group() {
+            row.add_child(icon_button(
+                theme,
+                ("leave-agent-group", 0),
+                Icon::Terminal,
+                24.,
+                true,
+                BrowserAction::SelectGroup(self.manual_group()),
+            ));
+        }
         if let Some(session) = session {
             let chip = |id: BrowserTabId| {
                 let (index, tab) = session
@@ -974,8 +1053,16 @@ impl BrowserView {
                 let dragging = super::view_split::is_tab_dragging(id);
                 Some(super::view_split::draggable_tab(
                     id,
-                    browser_tab(appearance, theme, index as u64, tab, active, dragging),
-                    browser_tab_ghost(appearance, theme, tab),
+                    browser_tab(
+                        appearance,
+                        theme,
+                        index as u64,
+                        id,
+                        self.tab_title(tab),
+                        active,
+                        dragging,
+                    ),
+                    browser_tab_ghost(appearance, theme, self.tab_title(tab)),
                 ))
             };
             let ids: Vec<_> = session.tabs.iter().map(|tab| tab.id).collect();
@@ -1134,6 +1221,12 @@ impl BrowserView {
                 self.responsive_quick_open,
             ));
         }
+        for (index, extension) in self.extensions.iter().enumerate() {
+            let open = selected
+                .and_then(|tab| self.panel_beside(tab.id, extension))
+                .is_some();
+            row.add_child(extension_button(theme, index, extension, has_tab, open));
+        }
         let menu_button = icon_button(
             theme,
             ("menu", 0),
@@ -1162,6 +1255,7 @@ impl BrowserView {
                             .is_some_and(|tab| tab.url.as_str() != "about:blank"),
                         responsive: has_tab.then_some(responsive_on),
                         split: self.split_menu(selected, app),
+                        groups: self.tab_groups(app),
                     },
                 ),
                 OffsetPositioning::offset_from_parent(
@@ -1539,71 +1633,68 @@ fn icon_button(
     button.finish()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn group_chip(
-    appearance: &Appearance,
+/// Toolbar button with the extension's own icon.
+fn extension_button(
     theme: &WarpTheme,
-    index: u64,
-    icon: Icon,
-    label: &str,
-    count: usize,
-    active: bool,
-    owner: SessionOwner,
+    index: usize,
+    extension: &BrowserExtension,
+    enabled: bool,
+    open: bool,
 ) -> Box<dyn Element> {
-    let text_color = if active {
-        theme.main_text_color(theme.surface_1())
-    } else {
-        theme.sub_text_color(theme.surface_1())
-    };
-    let body = Flex::row()
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(6.)
-        .with_child(sized_icon(icon, text_color, 12.))
-        .with_child(
-            Text::new_inline(label.to_owned(), appearance.ui_font_family(), 11.)
-                .with_color(text_color.into())
-                .soft_wrap(false)
-                .finish(),
-        )
-        .with_child(
-            Text::new_inline(count.to_string(), appearance.ui_font_family(), 11.)
-                .with_color(theme.hint_text_color(theme.surface_1()).into())
-                .finish(),
-        )
-        .finish();
-    let mut chip = Container::new(
-        ConstrainedBox::new(body)
-            .with_height(CHIP_HEIGHT - 2.)
+    let glyph = match &extension.icon {
+        Some(path) => ConstrainedBox::new(
+            Image::new(
+                AssetSource::LocalFile {
+                    path: path.to_string_lossy().into_owned(),
+                    content_version: None,
+                },
+                CacheOption::BySize,
+            )
             .finish(),
-    )
-    .with_padding_left(8.)
-    .with_padding_right(8.)
-    .with_corner_radius(radius(CHIP_HEIGHT / 2.))
-    .with_border(Border::all(1.).with_border_fill(if active {
-        fg_overlay(theme, 20)
-    } else {
-        theme.outline()
-    }));
-    if active {
-        chip = chip.with_background(fg_overlay(theme, 10));
+        )
+        .with_width(16.)
+        .with_height(16.)
+        .finish(),
+        None => sized_icon(Icon::Code2, theme.foreground(), 16.),
+    };
+    let highlight = fg_overlay(theme, 10);
+    let mut button = Hoverable::new(mouse_state("extension", index as u64), move |mouse| {
+        let mut body = Container::new(
+            ConstrainedBox::new(
+                Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_main_axis_alignment(MainAxisAlignment::Center)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(glyph)
+                    .finish(),
+            )
+            .with_width(28.)
+            .with_height(28.)
+            .finish(),
+        )
+        .with_corner_radius(radius(4.));
+        if open || (enabled && mouse.is_mouse_over_element()) {
+            body = body.with_background(highlight);
+        }
+        body.finish()
+    });
+    if enabled {
+        button = button
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| dispatch(ctx, BrowserAction::ToggleExtension(index)));
     }
-    let chip = chip.finish();
-    Hoverable::new(mouse_state("group", index), |_| chip)
-        .with_cursor(Cursor::PointingHand)
-        .on_click(move |ctx, _, _| dispatch(ctx, BrowserAction::SelectGroup(owner)))
-        .finish()
+    button.finish()
 }
 
 fn browser_tab(
     appearance: &Appearance,
     theme: &WarpTheme,
     index: u64,
-    tab: &StoredTab,
+    tab_id: BrowserTabId,
+    title: String,
     active: bool,
     dragging: bool,
 ) -> Box<dyn Element> {
-    let tab_id = tab.id;
-    let title = tab_title(tab);
     let state = mouse_state("tab", index);
     let hovered = !dragging && state.lock().unwrap().is_mouse_over_element();
     let color = if dragging {
@@ -1677,7 +1768,7 @@ fn browser_tab(
 fn browser_tab_ghost(
     appearance: &Appearance,
     theme: &WarpTheme,
-    tab: &StoredTab,
+    title: String,
 ) -> Box<dyn Element> {
     let background = theme.surface_2();
     let color = theme.main_text_color(background);
@@ -1691,7 +1782,7 @@ fn browser_tab_ghost(
                 .with_child(
                     Expanded::new(
                         1.,
-                        Text::new_inline(tab_title(tab), appearance.ui_font_family(), 12.)
+                        Text::new_inline(title, appearance.ui_font_family(), 12.)
                             .with_color(color.into())
                             .soft_wrap(false)
                             .with_clip(ClipConfig::ellipsis())
@@ -1740,50 +1831,6 @@ fn group_label(owner: SessionOwner) -> String {
         None => "Manual".to_owned(),
         Some(id) => format!("Terminal · {}", &id.to_string()[..8]),
     }
-}
-
-/// Naked small button with a text label (`.btn.sm.naked`, 11px semibold in the group strip).
-fn naked_text_button(
-    appearance: &Appearance,
-    theme: &WarpTheme,
-    key: (&'static str, u64),
-    label: &str,
-    on: bool,
-    action: BrowserAction,
-) -> Box<dyn Element> {
-    let hover = fg_overlay(theme, 10);
-    let color = theme.main_text_color(theme.surface_1());
-    let family = appearance.ui_font_family();
-    let label = label.to_owned();
-    Hoverable::new(mouse_state(key.0, key.1), move |mouse| {
-        let mut body = Container::new(
-            ConstrainedBox::new(
-                Flex::row()
-                    .with_main_axis_alignment(MainAxisAlignment::Center)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(
-                        Text::new_inline(label.clone(), family, 11.)
-                            .with_style(Properties::default().weight(Weight::Semibold))
-                            .with_color(color.into())
-                            .soft_wrap(false)
-                            .finish(),
-                    )
-                    .finish(),
-            )
-            .with_height(24.)
-            .finish(),
-        )
-        .with_padding_left(8.)
-        .with_padding_right(8.)
-        .with_corner_radius(radius(4.));
-        if on || mouse.is_mouse_over_element() {
-            body = body.with_background(hover);
-        }
-        body.finish()
-    })
-    .with_cursor(Cursor::PointingHand)
-    .on_click(move |ctx, _, _| dispatch(ctx, action.clone()))
-    .finish()
 }
 
 impl Entity for BrowserView {

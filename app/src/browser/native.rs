@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use instant::Instant;
@@ -12,6 +13,7 @@ use warpui::windowing::winit::browser::{
 };
 use warpui::{AppContext, ModelContext, ModelHandle, SingletonEntity, WindowId};
 
+use super::extensions::BrowserExtension;
 use super::{BrowserCoordinator, BrowserNavigationAction};
 use crate::appearance::Appearance;
 use crate::local_workspace::model::WorkspaceModel;
@@ -25,7 +27,14 @@ mod lifecycle;
 #[path = "operations.rs"]
 mod operations;
 
-/// Loopback DevTools port picked by Chromium, so agents can drive the project browser through the
+/// Folder holding the browser profile and the unpacked extensions it loads.
+pub(super) fn browser_data_dir() -> PathBuf {
+    warp_core::paths::secure_state_dir()
+        .unwrap_or_else(warp_core::paths::state_dir)
+        .join("browser")
+}
+
+/// Loopback DevTools port picked when the browser starts, so agents can drive the project browser through the
 /// Kikito MCP server.
 const AGENT_DEVTOOLS_PORT: u16 = 0;
 
@@ -127,10 +136,7 @@ impl BrowserCoordinator {
             .platform_window(window)
             .ok_or("Browser parent window no longer exists")?;
         let native = self.native.runtime.get_or_insert_with(|| {
-            let profile = warp_core::paths::secure_state_dir()
-                .unwrap_or_else(warp_core::paths::state_dir)
-                .join("browser")
-                .join("profile");
+            let profile = browser_data_dir().join("profile");
             NativeBrowserRuntime::with_debug_port(profile, Some(AGENT_DEVTOOLS_PORT))
         });
         native.set_page_background(page_background(ctx));
@@ -187,6 +193,31 @@ impl BrowserCoordinator {
             }
         });
         self.native.revealing.insert(binding, task);
+    }
+
+    /// Shows an extension's panel page in the page of `tab`, tied to the page of `anchor`. Returns
+    /// the page it was opened in, or `None` while either page does not exist yet.
+    pub(super) fn open_extension_panel(
+        &mut self,
+        tab: BrowserTabId,
+        anchor: BrowserTabId,
+        extension: &BrowserExtension,
+        ctx: &mut ModelContext<Self>,
+    ) -> Option<RuntimeBinding> {
+        let (binding, page) = self.native_page(tab, ctx)?;
+        let (anchor, _) = self.native_page(anchor, ctx)?;
+        let BrowserExtension { id, panel, .. } = extension.clone();
+        ctx.foreground_executor()
+            .spawn(async move {
+                if let Err(error) = page
+                    .open_extension_panel(&id, &panel, anchor.target_id())
+                    .await
+                {
+                    log::warn!("Browser extension panel failed to open: {error:#}");
+                }
+            })
+            .detach();
+        Some(binding)
     }
 
     /// Keeps the frames WebView2 shows before content arrives in the current theme.

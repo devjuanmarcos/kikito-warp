@@ -157,6 +157,10 @@ impl BrowserCoordinator {
         binding: &RuntimeBinding,
         document: &BrowserNavigationState,
     ) -> bool {
+        // Extension panels belong to a page of this run; a restored one would point at no tab.
+        if document.url.starts_with("chrome-extension://") {
+            return false;
+        }
         let placeholder = document.source_revision == 0
             && document.url == "about:blank"
             && self.model().is_ok_and(|model| {

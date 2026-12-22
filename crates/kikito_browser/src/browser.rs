@@ -466,12 +466,15 @@ const MAX_CONSOLE_ENTRIES: usize = 1000;
 
 type ConsoleLog = Arc<Mutex<VecDeque<Value>>>;
 
-/// Console and error entries of every page this server has seen, keyed by target id.
+/// Console and error entries of the pages the agent works on, keyed by target id.
 static CONSOLE: LazyLock<Mutex<HashMap<String, ConsoleLog>>> = LazyLock::new(Mutex::default);
 
 /// Keeps a DevTools connection open to `page` that records its console messages, exceptions and
 /// browser log entries. Enabling the domains replays what the page logged before, so entries from
 /// its load are kept even when the watcher starts later.
+///
+/// Only for pages the agent works on: sites treat a page with a debugger attached as automated, so
+/// watching the user's own tabs would lock them out.
 fn watch_console(page: &PageTarget) {
     let log = {
         let Ok(mut watched) = CONSOLE.lock() else {
@@ -497,10 +500,19 @@ fn watch_console(page: &PageTarget) {
 fn record_console(page: &PageTarget, log: &ConsoleLog) -> Result<(), String> {
     let (mut socket, _) =
         tungstenite::connect(page.ws_url.as_str()).map_err(|err| err.to_string())?;
-    for (id, method) in [(1, "Runtime.enable"), (2, "Log.enable")] {
+    // Kikito's browser is the user's, so only the pages an agent drives are declared automated.
+    let commands = [
+        (
+            "Emulation.setAutomationOverride",
+            json!({ "enabled": true }),
+        ),
+        ("Runtime.enable", json!({})),
+        ("Log.enable", json!({})),
+    ];
+    for (index, (method, params)) in commands.into_iter().enumerate() {
         socket
             .send(Message::text(
-                json!({ "id": id, "method": method }).to_string(),
+                json!({ "id": index + 1, "method": method, "params": params }).to_string(),
             ))
             .map_err(|err| err.to_string())?;
     }
@@ -592,7 +604,6 @@ fn truncate_chars(text: &str, limit: usize) -> String {
 fn session(arguments: &Value) -> Result<Session, String> {
     let endpoint = resolve_endpoint(arguments)?;
     let pages = list_pages(&endpoint)?;
-    pages.iter().for_each(watch_console);
     if pages.is_empty() {
         return Err(
             "O navegador do Kikito não tem nenhuma página aberta. Use browser_open.".to_owned(),
@@ -604,6 +615,7 @@ fn session(arguments: &Value) -> Result<Session, String> {
     if let Some(wanted) = wanted {
         if let Some(page) = pages.iter().find(|page| page.id == wanted) {
             remember(&page.id);
+            watch_console(page);
             return Session::connect(page.clone());
         }
         if string_arg(arguments, "target_id").is_some() {
@@ -617,12 +629,14 @@ fn session(arguments: &Value) -> Result<Session, String> {
         let mut session = Session::connect(page)?;
         if session.eval("document.visibilityState").ok() == Some(json!("visible")) {
             remember(&session.target.id);
+            watch_console(&session.target);
             return Ok(session);
         }
         fallback.get_or_insert(session);
     }
     let session = fallback.ok_or(NOT_AVAILABLE)?;
     remember(&session.target.id);
+    watch_console(&session.target);
     Ok(session)
 }
 

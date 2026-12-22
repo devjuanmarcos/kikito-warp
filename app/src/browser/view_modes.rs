@@ -17,7 +17,7 @@ use super::super::split::{self, Side, SplitPair, drop_zone, ratio_at};
 use super::super::view_menu::SplitMenu;
 use super::super::view_responsive::{self, DeviceBarInputs, FitStage};
 use super::super::view_split;
-use super::{BrowserAction, BrowserView, tab_title};
+use super::{BrowserAction, BrowserView};
 use crate::appearance::Appearance;
 use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
 
@@ -144,8 +144,7 @@ impl BrowserView {
             | BrowserAction::SubmitAddress
             | BrowserAction::PagePressed
             | BrowserAction::FocusAddress
-            | BrowserAction::ToggleOverview
-            | BrowserAction::CloseOverview
+            | BrowserAction::ToggleExtension(_)
             | BrowserAction::SplitWith(_)
             | BrowserAction::Unsplit(_)
             | BrowserAction::TabDragged { .. }
@@ -211,7 +210,7 @@ impl BrowserView {
 
     /// Resizes the shown pages right away; waiting for the next paint would compose one frame at
     /// the old size, stretched.
-    fn resize_visible_pages(&mut self, ctx: &mut ViewContext<Self>) {
+    pub(super) fn resize_visible_pages(&mut self, ctx: &mut ViewContext<Self>) {
         let area = ctx.element_position_by_id(self.page_area_id.as_str());
         for tab in self.visible_tabs(ctx) {
             if let Some((_, page)) = self.coordinator.as_ref(ctx).native_page(tab, ctx)
@@ -395,6 +394,7 @@ impl BrowserView {
             .flat_map(|session| session.tabs.into_iter().map(|tab| tab.id))
             .collect();
         self.splits.retain_existing(|tab| open.contains(&tab));
+        self.panels.retain(|tab, _| open.contains(tab));
         self.responsive.retain(|tab, _| open.contains(tab));
         self.emulation
             .borrow_mut()
@@ -422,7 +422,7 @@ impl BrowserView {
                     .iter()
                     .filter(|tab| tab.id != selected.id)
                     .take(SPLIT_MENU_CANDIDATES)
-                    .map(|tab| (tab.id, tab_title(tab)))
+                    .map(|tab| (tab.id, self.tab_title(tab)))
                     .collect()
             })
             .unwrap_or_default();
@@ -491,8 +491,7 @@ impl BrowserView {
             | BrowserAction::SubmitAddress
             | BrowserAction::PagePressed
             | BrowserAction::FocusAddress
-            | BrowserAction::ToggleOverview
-            | BrowserAction::CloseOverview
+            | BrowserAction::ToggleExtension(_)
             | BrowserAction::ToggleResponsive
             | BrowserAction::ToggleResponsiveMenu
             | BrowserAction::CloseResponsiveMenu

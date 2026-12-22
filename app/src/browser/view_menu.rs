@@ -33,7 +33,7 @@ const DISABLED_OPACITY: u8 = 40;
 
 enum Trailing {
     Nothing,
-    Value(&'static str),
+    Value(Cow<'static, str>),
     Submenu,
 }
 
@@ -71,6 +71,16 @@ pub(super) struct MenuState {
     /// Whether responsive mode is on; `None` without a selected tab.
     pub(super) responsive: Option<bool>,
     pub(super) split: SplitMenu,
+    /// Tab groups to switch between; empty when the project only has the one shown.
+    pub(super) groups: Vec<TabGroup>,
+}
+
+/// The user's tabs, or the ones an agent opened from its terminal.
+pub(super) struct TabGroup {
+    pub(super) label: String,
+    pub(super) tabs: usize,
+    pub(super) owner: SessionOwner,
+    pub(super) active: bool,
 }
 
 /// Split view entries of the overflow menu.
@@ -88,6 +98,7 @@ fn entries(state: MenuState) -> Vec<Entry> {
         can_open_external,
         responsive,
         split,
+        groups,
     } = state;
     let mut entries = vec![
         item(
@@ -106,7 +117,7 @@ fn entries(state: MenuState) -> Vec<Entry> {
         item(Icon::History, "Histórico", Trailing::Nothing, None),
         item(Icon::Download, "Downloads", Trailing::Nothing, None),
         item(Icon::Search, "Buscar na página", Trailing::Nothing, None),
-        item(Icon::Maximize, "Zoom", Trailing::Value("100%"), None),
+        item(Icon::Maximize, "Zoom", Trailing::Value("100%".into()), None),
         Entry::Separator,
         item(
             Icon::Code2,
@@ -121,7 +132,7 @@ fn entries(state: MenuState) -> Vec<Entry> {
             } else {
                 "Modo responsivo"
             },
-            Trailing::Value("Ctrl+Shift+M"),
+            Trailing::Value("Ctrl+Shift+M".into()),
             responsive.map(|_| BrowserAction::ToggleResponsive),
         ),
         item(
@@ -156,6 +167,28 @@ fn entries(state: MenuState) -> Vec<Entry> {
             Trailing::Nothing,
             None,
         )),
+    }
+    if !groups.is_empty() {
+        entries.push(Entry::Separator);
+        entries.extend(groups.into_iter().map(|group| {
+            let icon = if group.active {
+                Icon::Check
+            } else if group.owner.terminal_session_id.is_some() {
+                Icon::Terminal
+            } else {
+                Icon::User
+            };
+            let count = match group.tabs {
+                1 => "1 aba".to_owned(),
+                tabs => format!("{tabs} abas"),
+            };
+            item(
+                icon,
+                group.label,
+                Trailing::Value(count.into()),
+                Some(BrowserAction::SelectGroup(group.owner)),
+            )
+        }));
     }
     entries.extend([
         Entry::Separator,
@@ -254,7 +287,7 @@ fn row(appearance: &Appearance, theme: &WarpTheme, index: u64, item: Item) -> Bo
                 )
                 .finish(),
             );
-        match trailing {
+        match &trailing {
             Trailing::Nothing => {}
             Trailing::Value(value) => {
                 let value_color = if enabled {
@@ -263,7 +296,7 @@ fn row(appearance: &Appearance, theme: &WarpTheme, index: u64, item: Item) -> Bo
                     color
                 };
                 content.add_child(
-                    Text::new_inline(value, family, ITEM_FONT_SIZE)
+                    Text::new_inline(value.clone(), family, ITEM_FONT_SIZE)
                         .with_color(value_color.into())
                         .soft_wrap(false)
                         .finish(),
@@ -303,139 +336,4 @@ fn separator(theme: &WarpTheme) -> Box<dyn Element> {
     .with_margin_top(SEPARATOR_VERTICAL_MARGIN)
     .with_margin_bottom(SEPARATOR_VERTICAL_MARGIN)
     .finish()
-}
-
-const OVERVIEW_WIDTH: f32 = 320.;
-
-pub(super) struct OverviewGroup {
-    pub(super) label: String,
-    pub(super) tabs: usize,
-    pub(super) owner: SessionOwner,
-    pub(super) active: bool,
-}
-
-/// "Visão do projeto" popover (artboard 05): every tab group of the project with its tab count.
-pub(super) fn group_overview(
-    appearance: &Appearance,
-    theme: &WarpTheme,
-    groups: Vec<OverviewGroup>,
-) -> Box<dyn Element> {
-    let family = appearance.ui_font_family();
-    let menu_background = theme.surface_2();
-    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    column.add_child(
-        Container::new(
-            Text::new_inline("VISÃO DO PROJETO", family, 10.)
-                .with_color(theme.hint_text_color(menu_background).into())
-                .soft_wrap(false)
-                .finish(),
-        )
-        .with_padding_left(ITEM_HORIZONTAL_PADDING)
-        .with_padding_right(ITEM_HORIZONTAL_PADDING)
-        .with_padding_top(ITEM_VERTICAL_PADDING)
-        .with_padding_bottom(ITEM_VERTICAL_PADDING)
-        .finish(),
-    );
-    for (index, group) in groups.into_iter().enumerate() {
-        let OverviewGroup {
-            label,
-            tabs,
-            owner,
-            active,
-        } = group;
-        let icon = if owner.terminal_session_id.is_some() {
-            Icon::Terminal
-        } else {
-            Icon::User
-        };
-        let count = if tabs == 1 {
-            "1 aba".to_owned()
-        } else {
-            format!("{tabs} abas")
-        };
-        let highlight_fill = theme.accent_button_color();
-        let highlighted_text = theme.main_text_color(menu_background.blend(&highlight_fill));
-        let plain_text = theme.main_text_color(menu_background);
-        column.add_child(
-            Hoverable::new(mouse_state("overview-group", index as u64), move |mouse| {
-                let highlight = (active || mouse.is_mouse_over_element()).then_some(highlight_fill);
-                let color = if highlight.is_some() {
-                    highlighted_text
-                } else {
-                    plain_text
-                };
-                let mut body = Container::new(
-                    Flex::row()
-                        .with_main_axis_size(MainAxisSize::Max)
-                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .with_spacing(ITEM_GAP)
-                        .with_child(sized_icon(icon, color, ITEM_ICON_SIZE))
-                        .with_child(
-                            Expanded::new(
-                                1.,
-                                Text::new_inline(label.clone(), family, ITEM_FONT_SIZE)
-                                    .with_color(color.into())
-                                    .soft_wrap(false)
-                                    .with_clip(ClipConfig::ellipsis())
-                                    .finish(),
-                            )
-                            .finish(),
-                        )
-                        .with_child(
-                            Text::new_inline(count.clone(), family, ITEM_FONT_SIZE)
-                                .with_color(color.into())
-                                .soft_wrap(false)
-                                .finish(),
-                        )
-                        .finish(),
-                )
-                .with_padding_left(ITEM_HORIZONTAL_PADDING)
-                .with_padding_right(ITEM_HORIZONTAL_PADDING)
-                .with_padding_top(ITEM_VERTICAL_PADDING)
-                .with_padding_bottom(ITEM_VERTICAL_PADDING);
-                if let Some(highlight) = highlight {
-                    body = body.with_background(highlight);
-                }
-                body.finish()
-            })
-            .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| {
-                dispatch(ctx, BrowserAction::CloseOverview);
-                dispatch(ctx, BrowserAction::SelectGroup(owner));
-            })
-            .finish(),
-        );
-    }
-    let panel = ConstrainedBox::new(
-        Container::new(column.finish())
-            .with_background(menu_background)
-            .with_border(Border::all(1.).with_border_fill(theme.outline()))
-            .with_corner_radius(radius(5.))
-            .with_padding_top(6.)
-            .with_padding_bottom(6.)
-            .with_drop_shadow(
-                DropShadow::new_with_standard_offset_and_spread(ColorU::new(0, 0, 0, 102))
-                    .with_offset(vec2f(0., 8.)),
-            )
-            .finish(),
-    )
-    .with_width(OVERVIEW_WIDTH)
-    .finish();
-    let panel = EventHandler::new(panel)
-        .on_left_mouse_down(|_, _, _| DispatchEventResult::StopPropagation)
-        .on_keydown(|ctx, _, keystroke| {
-            if keystroke.key.eq_ignore_ascii_case("escape") {
-                dispatch(ctx, BrowserAction::CloseOverview);
-                DispatchEventResult::StopPropagation
-            } else {
-                DispatchEventResult::PropagateToParent
-            }
-        })
-        .with_always_handle()
-        .finish();
-    Dismiss::new(panel)
-        .on_dismiss(|ctx, _| dispatch(ctx, BrowserAction::CloseOverview))
-        .prevent_interaction_with_other_elements()
-        .dismiss_on_right_click()
-        .finish()
 }

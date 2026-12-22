@@ -1,7 +1,7 @@
 //! Windows browser host. Controllers and callbacks stay on the window's STA thread.
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -39,6 +39,11 @@ use crate::platform;
 #[path = "browser_input.rs"]
 mod input;
 pub use input::BrowserInputSurface;
+#[path = "browser_devtools.rs"]
+mod devtools;
+#[path = "browser_extensions.rs"]
+mod extensions;
+pub use extensions::{EXTENSIONS_DIR, extension_folders};
 #[path = "browser_host.rs"]
 mod host;
 pub use host::{BrowserHosting, NativeBrowserRuntime, NativePageOutcome};
@@ -63,23 +68,6 @@ const FIRST_FRAME_PROBE: &str = r#"{"expression":"new Promise(r => requestAnimat
 pub struct BrowserEnvironment {
     inner: Rc<ICoreWebView2Environment>,
     pointer_owner: Rc<input::PointerOwner<CompositionPage>>,
-}
-
-/// Folder beside the browser profile holding unpacked extensions, one subfolder each.
-pub const EXTENSIONS_DIR: &str = "extensions";
-
-/// Unpacked extensions in `dir`: its subfolders holding a `manifest.json`.
-fn extension_folders(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut folders = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|folder| folder.join("manifest.json").is_file())
-        .collect::<Vec<_>>();
-    folders.sort();
-    folders
 }
 
 /// Register before closing the last controller; await while the STA event loop is running.
@@ -111,8 +99,8 @@ impl Drop for BrowserExitObserver {
 
 impl BrowserEnvironment {
     /// Creates a browser environment on the UI thread. `debug_port` exposes the DevTools endpoint on
-    /// loopback only; `Some(0)` lets Chromium pick a free port and record it in the profile's
-    /// `DevToolsActivePort` file, which is how the Kikito MCP server finds it.
+    /// loopback only; `Some(0)` picks a free port and records it in the profile's `DevToolsActivePort`
+    /// file, which is how the Kikito MCP server finds it.
     pub async fn create(profile_dir: &Path, debug_port: Option<u16>) -> Result<Self> {
         if !profile_dir.is_absolute() {
             bail!("browser profile directory must be absolute");
@@ -123,6 +111,10 @@ impl BrowserEnvironment {
             CoreWebView2EnvironmentOptions::default().into();
         let mut arguments = Vec::new();
         if let Some(port) = debug_port {
+            let port = match port {
+                0 => devtools::agent_port(profile_dir)?,
+                port => port,
+            };
             arguments.push(format!(
                 "--remote-debugging-port={port} --remote-debugging-address=127.0.0.1"
             ));

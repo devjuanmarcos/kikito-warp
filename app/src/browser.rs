@@ -10,6 +10,8 @@ use warpui::{Entity, SingletonEntity};
 use crate::persistence::{self, ModelEvent};
 
 #[cfg(windows)]
+mod extensions;
+#[cfg(windows)]
 mod native;
 #[cfg(windows)]
 mod responsive;
