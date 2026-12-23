@@ -13,6 +13,7 @@
 #   - EXECUTABLE_PATH: The path to the compiled executable we want to install.
 #   - BINARY_NAME: The name that the compiled executable should have on the target machine.
 #   - ARTIFACT: Which artifact to build: app or cli.
+#   - COMPANION_PATH: (Optional) An extra executable to install in resources/bin.
 
 set -e
 
@@ -45,3 +46,7 @@ fi
 
 # Prepare the bundled resources directory.
 "$WORKSPACE_ROOT_DIR/script/prepare_bundled_resources" "${TARGET_DIR}/${OPT_DIR}/resources" "$RELEASE_CHANNEL"
+
+if [[ -n "${COMPANION_PATH:-}" ]]; then
+  install -D "$COMPANION_PATH" "${TARGET_DIR}/${OPT_DIR}/resources/bin/$(basename "$COMPANION_PATH")"
+fi

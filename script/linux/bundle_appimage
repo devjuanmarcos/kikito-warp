@@ -77,6 +77,8 @@ export WARP_BINARY_NAME="$BINARY_NAME"
 export WARP_PACKAGE_NAME="$PACKAGE_NAME"
 export WARP_BUNDLED_RESOURCES_DIR="${STAGE_DIR}${OPT_DIR}/resources"
 export PATH="$WORKSPACE_ROOT_DIR/script/linux:$PATH"
+# Without this the file is named after the .desktop entry's display name.
+export LDAI_OUTPUT="$APPIMAGE_NAME"
 linuxdeploy \
   --appdir "$APP_DIR" \
   --executable "${STAGE_DIR}${OPT_DIR}/$BINARY_NAME" \

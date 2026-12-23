@@ -1,0 +1,90 @@
+name: Kikito Linux
+
+# Builds the Kikito Terminal AppImage. It is only uploaded as a workflow artifact; publishing it in a
+# release is a separate, manual step.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version to embed (vYYYY.MM.DD.N). Defaults to today's date.
+        required: false
+        type: string
+  push:
+    branches: [feat/linux-appimage]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kikito-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  appimage:
+    # The oldest supported distributions are those with this image's glibc (2.35).
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    env:
+      # Lets linuxdeploy, itself an AppImage, run without FUSE.
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+      CARGO_INCREMENTAL: "0"
+      GH_TOKEN: ${{ github.token }}
+      REQUESTED_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - name: Fetch classifier models
+        run: git lfs pull --include "crates/input_classifier/models/**"
+
+      - name: Make room for the build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a
+          sudo fallocate -l 12G /kikito-swap
+          sudo chmod 600 /kikito-swap
+          sudo mkswap /kikito-swap
+          sudo swapon /kikito-swap
+          df -h /
+          free -h
+
+      - name: Choose version
+        run: |
+          tag="${REQUESTED_TAG:-v$(date -u +%Y.%m.%d).0}"
+          [[ "$tag" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$ ]]
+          echo "GIT_RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -y
+          ./script/linux/install_build_deps
+          ./script/install_cargo_release_deps --no-build-deps
+          PATH="$HOME/.local/bin:$PATH" ./script/linux/install_linuxdeploy
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          key: kikito-linux
+          cache-on-failure: true
+
+      - name: Build AppImage
+        id: bundle
+        run: ./script/linux/bundle --channel oss --packages appimage
+
+      - name: Check AppImage contents
+        run: |
+          cd "$(mktemp -d)"
+          "$APPIMAGE_PATH" --appimage-extract > /dev/null
+          app=squashfs-root/opt/warpdotdev/warp-terminal-oss
+          test -x "$app/warp-oss"
+          "$app/resources/bin/kikito-browser" --version
+          test -s "$app/resources/THIRD_PARTY_LICENSES.txt"
+          if ldd "$app/warp-oss" | grep "not found"; then exit 1; fi
+          sha256sum "$APPIMAGE_PATH"
+        env:
+          APPIMAGE_PATH: ${{ steps.bundle.outputs.appimage_path }}
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: KikitoTerminal-linux-x86_64
+          path: ${{ steps.bundle.outputs.appimage_path }}
+          retention-days: 14

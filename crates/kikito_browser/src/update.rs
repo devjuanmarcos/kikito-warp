@@ -80,6 +80,13 @@ pub(crate) fn check(_arguments: &Value) -> ToolResult {
 }
 
 pub(crate) fn update(arguments: &Value) -> ToolResult {
+    if cfg!(not(windows)) {
+        return Err(format!(
+            "A atualização automática só existe no Windows. Baixe o arquivo novo em \
+             https://github.com/{}/releases e substitua o atual.",
+            repo()
+        ));
+    }
     if arguments.get("confirm").and_then(Value::as_bool) != Some(true) {
         return Err(
             "Passe confirm: true. A atualização fecha o Kikito e todos os terminais e \

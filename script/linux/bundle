@@ -284,6 +284,12 @@ if [[ -n "$EXTRA_FEATURES" ]]; then
 fi
 
 BUNDLE_ID="dev.warp.$APP_NAME"
+if [[ "$RELEASE_CHANNEL" == "oss" && "$ARTIFACT" == "app" ]]; then
+  # The app ID in app/src/bin/oss.rs, which names the .desktop file and the window class.
+  BUNDLE_ID="dev.warp.WarpOss"
+  # Kikito MCP server (`kikito-browser mcp`), shipped in the bundle's resources/bin.
+  COMPANION_PATH="$CARGO_TARGET_OUTPUT_DIR/kikito-browser"
+fi
 EXECUTABLE_PATH="$CARGO_TARGET_OUTPUT_DIR/$WARP_BIN"
 DEBUG_EXECUTABLE_PATH="$EXECUTABLE_PATH.debug"
 
@@ -311,6 +317,11 @@ if [[ "$BUILD" == "true" ]]; then
     cargo build -p warp_tui --profile "$CARGO_PROFILE" --bin "$WARP_BIN" --features "$WARP_TUI_FEATURES"
   else
     cargo build -p warp --profile "$CARGO_PROFILE" --bin "$WARP_BIN" --features "$FEATURES" ${TARGET_TRIPLE:+--target $TARGET_TRIPLE}
+  fi
+
+  if [[ -n "${COMPANION_PATH:-}" ]]; then
+    cargo build -p kikito_browser --profile "$CARGO_PROFILE" --bin kikito-browser
+    strip --strip-all "$COMPANION_PATH"
   fi
 
   echo "Making debug copy of '$EXECUTABLE_PATH' at '$DEBUG_EXECUTABLE_PATH'"
@@ -417,6 +428,7 @@ export \
   APPIMAGE_NAME \
   BUILD_ARCH \
   ARTIFACT \
+  COMPANION_PATH \
   CARGO_PROFILE
 
 # Build the AppImage bundle.

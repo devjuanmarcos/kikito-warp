@@ -29,6 +29,7 @@ pub trait AvailableShell {
 
 /// Returns an iterator of additional PATH entries to append to the shell's PATH.
 /// * On macOS, this includes `$APP_PATH/Contents/Resources/bin`, in which we put a wrapper around the Warp CLI.
+/// * On Linux, this includes the bundle's `resources/bin` when it exists, which holds `kikito-browser`.
 /// * On all other platforms, this is empty.
 pub fn extra_path_entries() -> impl Iterator<Item = PathBuf> {
     cfg_if::cfg_if! {
@@ -41,6 +42,11 @@ pub fn extra_path_entries() -> impl Iterator<Item = PathBuf> {
             } else {
                 Either::Right(std::iter::empty())
             }
+        } else if #[cfg(target_os = "linux")] {
+            warp_core::paths::bundled_resources_dir()
+                .map(|resources_path| resources_path.join("bin"))
+                .filter(|bin_path| bin_path.is_dir())
+                .into_iter()
         } else {
             std::iter::empty()
         }
