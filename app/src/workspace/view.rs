@@ -15,6 +15,7 @@ pub mod global_search;
 pub(crate) mod launch_modal;
 pub(crate) mod left_panel;
 mod local_workspace;
+pub(crate) use local_workspace::ServiceLaunch as EnvironmentServiceLaunch;
 pub(crate) use local_workspace::{
     GIT_GRAPH_CURRENT_BRANCH_ONLY_FLAG, GitConfirmation as LocalGitConfirmation,
     GitPanelSection as LocalGitPanelSection, GitRemoteAction as LocalGitRemoteAction,
@@ -423,6 +424,8 @@ use crate::terminal::keys_settings::KeysSettings;
 use crate::terminal::ligature_settings::should_use_ligature_rendering;
 #[cfg(feature = "local_tty")]
 use crate::terminal::local_tty::docker_sandbox::resolve_sbx_path_from_user_shell;
+#[cfg(feature = "local_tty")]
+use crate::terminal::local_tty::shell_startup_queue::ShellStartupQueue;
 use crate::terminal::model::blockgrid::BlockGrid;
 use crate::terminal::model::escape_sequences::C0;
 #[cfg(feature = "local_fs")]
@@ -1187,6 +1190,8 @@ pub struct Workspace {
     local_workspace_containers_open: bool,
     local_workspace_designs: Option<ViewHandle<local_workspace::DesignsPanel>>,
     local_workspace_designs_open: bool,
+    local_workspace_environments: Option<ViewHandle<local_workspace::EnvironmentsPanel>>,
+    local_workspace_environments_open: bool,
     local_workspace_git_amend_confirmation: bool,
     local_workspace_git_undo_confirmation: bool,
     local_workspace_git_revert_confirmation: bool,
@@ -1442,6 +1447,250 @@ impl Workspace {
         ctx.notify();
     }
 
+    fn local_workspace_environments_panel(
+        &mut self,
+        ctx: &mut ViewContext<Self>,
+    ) -> ViewHandle<local_workspace::EnvironmentsPanel> {
+        if let Some(panel) = &self.local_workspace_environments {
+            return panel.clone();
+        }
+        let model = self.local_workspace.clone();
+        let panel =
+            ctx.add_typed_action_view(|ctx| local_workspace::EnvironmentsPanel::new(model, ctx));
+        // The editor of an environment is drawn here, in the place of the project's content.
+        ctx.subscribe_to_view(&panel, |_, _, (), ctx| ctx.notify());
+        self.local_workspace_environments = Some(panel.clone());
+        panel
+    }
+
+    /// Shows or hides the Ambientes panel. Started services go on while it is hidden.
+    pub(crate) fn set_local_workspace_environments_open(
+        &mut self,
+        open: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let open = open && FeatureFlag::KikitoEnvironments.is_enabled();
+        if open {
+            self.set_local_workspace_source_control_open(false, ctx);
+            self.set_local_workspace_containers_open(false, ctx);
+            self.set_local_workspace_designs_open(false, ctx);
+            self.local_workspace_environments_panel(ctx);
+        }
+        self.local_workspace_environments_open = open;
+        if let Some(panel) = &self.local_workspace_environments {
+            panel.update(ctx, |panel, ctx| panel.set_visible(open, ctx));
+        }
+        ctx.notify();
+    }
+
+    pub(crate) fn control_local_environment(
+        &mut self,
+        params: &local_control::protocol::EnvironmentRunParams,
+        ctx: &mut ViewContext<Self>,
+    ) -> Result<serde_json::Value, String> {
+        let panel = self.local_workspace_environments_panel(ctx);
+        let result = panel.update(ctx, |panel, ctx| {
+            panel.control(
+                params.operation,
+                &params.project,
+                params.name.as_deref(),
+                ctx,
+            )
+        });
+        if result.is_ok()
+            && params.operation == local_control::protocol::EnvironmentOperation::Start
+            && panel.as_ref(ctx).is_confirming()
+        {
+            self.set_local_workspace_environments_open(true, ctx);
+        }
+        result
+    }
+
+    fn tab_index_of(&self, workspace_tab_id: &str) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.workspace_tab_id == workspace_tab_id)
+    }
+
+    /// Opens the service in a background tab of its project, grouped by environment.
+    fn open_local_environment_service(
+        &mut self,
+        launch: &local_workspace::ServiceLaunch,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(panel) = self.local_workspace_environments.clone() else {
+            return;
+        };
+        if !panel.as_ref(ctx).wants(launch.run_id) {
+            return;
+        }
+        let typing_in = panel.as_ref(ctx).focused_input(ctx);
+        let previous = self
+            .tabs
+            .get(self.active_tab_index)
+            .filter(|tab| {
+                let model = self.local_workspace.as_ref(ctx);
+                // With no tab open, the project shows the service's instead of an empty state.
+                model.selected_project() != Some(launch.project)
+                    || local_workspace::can_activate_tab_in_selected_project(
+                        model,
+                        Some(launch.project),
+                        &tab.workspace_tab_id,
+                    )
+            })
+            .map(|tab| tab.workspace_tab_id.clone());
+        let options = NewTerminalOptions {
+            initial_directory: Some(launch.folder.clone()),
+            env_vars: launch
+                .variables
+                .iter()
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect(),
+            hide_homepage: true,
+            ..Default::default()
+        };
+        let known: HashSet<String> = self
+            .tabs
+            .iter()
+            .map(|tab| tab.workspace_tab_id.clone())
+            .collect();
+        self.suppress_local_project_assignment = true;
+        self.add_tab_with_pane_layout(
+            PanesLayout::SingleTerminal(Box::new(options)),
+            Arc::new(HashMap::new()),
+            Some(launch.service.clone()),
+            ctx,
+        );
+        // The new tab is not the active one: activation skips tabs outside the selected project,
+        // and this one has no project yet.
+        let Some((workspace_tab_id, pane_group)) = self
+            .tabs
+            .iter()
+            .find(|tab| !known.contains(&tab.workspace_tab_id))
+            .map(|tab| (tab.workspace_tab_id.clone(), tab.pane_group.clone()))
+        else {
+            self.suppress_local_project_assignment = false;
+            return;
+        };
+        self.assign_environment_tab(launch.project, &workspace_tab_id, previous.is_none(), ctx);
+        self.group_environment_tab(launch, &workspace_tab_id, ctx);
+        let terminal = pane_group.as_ref(ctx).active_session_view(ctx);
+        if let Some(terminal) = terminal {
+            #[cfg(feature = "local_tty")]
+            if ctx.has_singleton_model::<ShellStartupQueue>() {
+                ShellStartupQueue::handle(ctx)
+                    .update(ctx, |queue, _| queue.start_while_hidden(terminal.id()));
+            }
+            terminal.update(ctx, |terminal, ctx| {
+                terminal.set_pending_command_queue(launch.commands.clone(), ctx)
+            });
+            panel.update(ctx, |panel, ctx| {
+                panel.attach_terminal(launch.run_id, workspace_tab_id.clone(), &terminal, ctx)
+            });
+        }
+        let on_screen = previous.unwrap_or(workspace_tab_id);
+        if let Some(index) = self.tab_index_of(&on_screen) {
+            self.activate_tab_internal(index, ctx);
+        }
+        self.suppress_local_project_assignment = false;
+        if let Some(input) = typing_in {
+            ctx.focus(&input);
+        }
+        ctx.notify();
+    }
+
+    fn assign_environment_tab(
+        &mut self,
+        project_id: crate::local_workspace::model::ProjectId,
+        workspace_tab_id: &str,
+        activate: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let active_tab = self.local_workspace.update(ctx, |model, ctx| {
+            let tab_id = model.ensure_tab_identity(workspace_tab_id).ok()?;
+            let previous = model.project(project_id)?.active_tab;
+            model.assign_tab(project_id, tab_id).ok()?;
+            let active_tab = if activate { Some(tab_id) } else { previous };
+            let _ = model.set_active_tab(project_id, active_tab);
+            ctx.notify();
+            Some(active_tab)
+        });
+        if let Some(active_tab) = active_tab {
+            self.persist_local_project_tabs(project_id, active_tab, ctx);
+        }
+    }
+
+    fn group_environment_tab(
+        &mut self,
+        launch: &local_workspace::ServiceLaunch,
+        workspace_tab_id: &str,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if !FeatureFlag::GroupedTabs.is_enabled() {
+            return;
+        }
+        let Some(index) = self.tab_index_of(workspace_tab_id) else {
+            return;
+        };
+        let existing = self.tabs.iter().enumerate().find_map(|(other, tab)| {
+            let group_id = tab.group_id.filter(|_| other != index)?;
+            let model = self.local_workspace.as_ref(ctx);
+            let owner = model
+                .tab_identity_id(&tab.workspace_tab_id)
+                .and_then(|tab_id| model.tab_owner(tab_id));
+            let group = self.tab_groups.get(&group_id)?;
+            (owner == Some(launch.project)
+                && group.name.as_deref() == Some(launch.environment.as_str()))
+            .then_some(group_id)
+        });
+        let group_id = existing.unwrap_or_else(|| {
+            let mut group = TabGroup::new();
+            group.name = Some(launch.environment.clone());
+            let id = group.id;
+            self.tab_groups.insert(id, group);
+            id
+        });
+        self.move_tab_to_group(index, group_id, ctx);
+    }
+
+    fn close_local_environment_service(
+        &mut self,
+        workspace_tab_id: &str,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        /// Lets the program end on its own before its terminal goes away.
+        const GRACE: Duration = Duration::from_millis(1200);
+
+        let Some(index) = self.tab_index_of(workspace_tab_id) else {
+            return;
+        };
+        for terminal in self.tabs[index].pane_group.as_ref(ctx).terminal_views(ctx) {
+            terminal.update(ctx, |terminal, ctx| {
+                let is_running = terminal
+                    .model
+                    .lock()
+                    .block_list()
+                    .active_block()
+                    .is_active_and_long_running();
+                if is_running {
+                    terminal.user_write_ctrl_c_to_pty(ctx);
+                }
+            });
+        }
+        let workspace_tab_id = workspace_tab_id.to_owned();
+        ctx.spawn(warpui::r#async::Timer::after(GRACE), move |me, _, ctx| {
+            if let Some(index) = me.tab_index_of(&workspace_tab_id) {
+                me.close_tabs(
+                    std::iter::once(index),
+                    OpenDialogSource::CloseTab { tab_index: index },
+                    true,
+                    false,
+                    ctx,
+                );
+            }
+        });
+    }
+
     fn send_to_local_project_agent(
         &mut self,
         text: &str,
@@ -1494,6 +1743,9 @@ impl Workspace {
             "Nenhum agente aberto neste projeto. Texto copiado."
         };
         if let Some(panel) = &self.local_workspace_designs {
+            panel.update(ctx, |panel, ctx| panel.set_notice(notice, ctx));
+        }
+        if let Some(panel) = &self.local_workspace_environments {
             panel.update(ctx, |panel, ctx| panel.set_notice(notice, ctx));
         }
     }
@@ -2714,6 +2966,7 @@ impl Workspace {
         if open {
             self.set_local_workspace_containers_open(false, ctx);
             self.set_local_workspace_designs_open(false, ctx);
+            self.set_local_workspace_environments_open(false, ctx);
             #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
             self.refresh_selected_local_workspace_git(ctx);
         } else {
@@ -7158,6 +7411,8 @@ impl Workspace {
             local_workspace_containers_open: false,
             local_workspace_designs: None,
             local_workspace_designs_open: false,
+            local_workspace_environments: None,
+            local_workspace_environments_open: false,
             local_workspace_git_amend_confirmation: false,
             local_workspace_git_undo_confirmation: false,
             local_workspace_git_revert_confirmation: false,
@@ -9262,6 +9517,13 @@ impl Workspace {
             // If the agent management view is open, we want to close it when we activate a new tab.
             if FeatureFlag::AgentManagementView.is_enabled() {
                 self.set_is_agent_management_view_open(false, ctx);
+            }
+
+            // Tabs opened in the background leave the environment editor on screen.
+            if !self.suppress_local_project_assignment
+                && let Some(panel) = &self.local_workspace_environments
+            {
+                panel.update(ctx, |panel, ctx| panel.hide_workbench(ctx));
             }
 
             self.set_active_tab_index(index, ctx);
@@ -16354,6 +16616,11 @@ impl Workspace {
         }
 
         self.remove_closed_local_workspace_tab(&removed_workspace_tab_id, ctx);
+        if let Some(panel) = &self.local_workspace_environments {
+            panel.update(ctx, |panel, ctx| {
+                panel.on_tab_closed(&removed_workspace_tab_id, ctx)
+            });
+        }
 
         ctx.dispatch_global_action("workspace:save_app", ());
         ctx.notify();
@@ -28413,6 +28680,7 @@ impl TypedActionView for Workspace {
                 if open {
                     self.set_local_workspace_source_control_open(false, ctx);
                     self.set_local_workspace_designs_open(false, ctx);
+                    self.set_local_workspace_environments_open(false, ctx);
                 }
                 self.set_local_workspace_containers_open(open, ctx);
             }
@@ -28421,8 +28689,24 @@ impl TypedActionView for Workspace {
                 if open {
                     self.set_local_workspace_source_control_open(false, ctx);
                     self.set_local_workspace_containers_open(false, ctx);
+                    self.set_local_workspace_environments_open(false, ctx);
                 }
                 self.set_local_workspace_designs_open(open, ctx);
+            }
+            ToggleLocalWorkspaceEnvironments => {
+                let open = !self.local_workspace_environments_open;
+                self.set_local_workspace_environments_open(open, ctx);
+            }
+            OpenLocalEnvironmentService(launch) => {
+                self.open_local_environment_service(launch, ctx);
+            }
+            ShowLocalEnvironmentService(workspace_tab_id) => {
+                if let Some(index) = self.tab_index_of(workspace_tab_id) {
+                    self.activate_tab(index, ctx);
+                }
+            }
+            CloseLocalEnvironmentService(workspace_tab_id) => {
+                self.close_local_environment_service(workspace_tab_id, ctx);
             }
             SendToLocalProjectAgent { text, launch } => {
                 self.send_to_local_project_agent(text, *launch, ctx);
@@ -32478,6 +32762,14 @@ impl View for Workspace {
                     .as_ref()
                     .filter(|_| self.local_workspace_designs_open)
                     .map(|panel| ChildView::new(panel).finish()),
+                self.local_workspace_environments
+                    .as_ref()
+                    .filter(|_| self.local_workspace_environments_open)
+                    .map(|panel| ChildView::new(panel).finish()),
+                self.local_workspace_environments
+                    .as_ref()
+                    .and_then(|panel| panel.as_ref(app).shown_workbench())
+                    .map(|workbench| ChildView::new(workbench).finish()),
                 *TabSettings::as_ref(app).local_workspace_tabs_in_sidebar,
                 self.local_workspace_rename_editor(app),
                 self.is_settings_tab(self.active_tab_index, app),

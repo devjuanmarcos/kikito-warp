@@ -195,7 +195,10 @@ fn load_environments(dir: &Path) -> Result<Vec<Environment>> {
                     environment.id = stem;
                     environments.push(environment);
                 }
-                Err(error) => log::warn!("Ambiente ignorado em {}: {error:#}", path.display()),
+                Err(error) => log::warn!(
+                    "Conjunto de variáveis ignorado em {}: {error:#}",
+                    path.display()
+                ),
             }
         }
     }
@@ -342,7 +345,7 @@ pub(crate) fn delete_environment(
     id: &str,
 ) -> Result<()> {
     if id == BASE_ENVIRONMENT_ID {
-        return Err(anyhow!("o ambiente Base não pode ser excluído"));
+        return Err(anyhow!("o conjunto Base não pode ser excluído"));
     }
     let path = collection_dir(project, &collection.slug)
         .join(ENVIRONMENTS_DIR)

@@ -1,10 +1,10 @@
 //! Target resolution and parameter validation for retained local-control actions.
 use ::local_control::protocol::{
     ActionNameParams, ActionParameterSpec, BindingNameParams, BooleanValueParams,
-    BrowserOpenParams, ColorValueParams, DirectionParams, EmptyParams, FileOpenParams, KeyParams,
-    KeyValueParams, NamespaceParams, PageQueryParams, PaneTarget, QueryParams, RenameParams,
-    ResizeParams, SessionTarget, TabActivateParams, TabCloseParams, TabCreateParams, TabTarget,
-    TargetSelector, TextParams, ThemeNameParams, WindowTarget,
+    BrowserOpenParams, ColorValueParams, DirectionParams, EmptyParams, EnvironmentRunParams,
+    FileOpenParams, KeyParams, KeyValueParams, NamespaceParams, PageQueryParams, PaneTarget,
+    QueryParams, RenameParams, ResizeParams, SessionTarget, TabActivateParams, TabCloseParams,
+    TabCreateParams, TabTarget, TargetSelector, TextParams, ThemeNameParams, WindowTarget,
 };
 use ::local_control::{ActionKind, ControlError, ErrorCode, TargetScope};
 use warpui::{AppContext, ModelContext, TypedActionView, ViewHandle, WindowId};
@@ -39,6 +39,7 @@ pub(crate) fn validate_action_params(action: &::local_control::Action) -> Result
         ActionParameterSpec::BrowserOpen => parse_params::<BrowserOpenParams>(action),
         ActionParameterSpec::ColorValue => parse_params::<ColorValueParams>(action),
         ActionParameterSpec::Direction => parse_params::<DirectionParams>(action),
+        ActionParameterSpec::EnvironmentRun => parse_params::<EnvironmentRunParams>(action),
         ActionParameterSpec::FileOpen => parse_params::<FileOpenParams>(action),
         ActionParameterSpec::Key => parse_params::<KeyParams>(action),
         ActionParameterSpec::KeyValue => parse_params::<KeyValueParams>(action),

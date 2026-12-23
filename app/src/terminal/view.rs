@@ -9259,7 +9259,7 @@ impl TerminalView {
         }
     }
 
-    fn user_write_ctrl_c_to_pty(&mut self, ctx: &mut ViewContext<Self>) {
+    pub(crate) fn user_write_ctrl_c_to_pty(&mut self, ctx: &mut ViewContext<Self>) {
         self.write_user_bytes_to_pty(vec![escape_sequences::C0::ETX], ctx);
     }
 

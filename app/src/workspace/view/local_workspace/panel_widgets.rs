@@ -502,21 +502,43 @@ pub(super) fn overline(appearance: &Appearance, text: &str) -> Box<dyn Element> 
     )
 }
 
+/// Search input.
 pub(super) fn text_input(
     appearance: &Appearance,
     input: &ViewHandle<EditorView>,
     focused: bool,
 ) -> Box<dyn Element> {
+    input_box(appearance, Some(Icon::Search), input, focused)
+}
+
+/// Form input.
+pub(super) fn field(
+    appearance: &Appearance,
+    input: &ViewHandle<EditorView>,
+    focused: bool,
+) -> Box<dyn Element> {
+    input_box(appearance, None, input, focused)
+}
+
+fn input_box(
+    appearance: &Appearance,
+    icon: Option<Icon>,
+    input: &ViewHandle<EditorView>,
+    focused: bool,
+) -> Box<dyn Element> {
     let theme = appearance.theme();
-    let row = Flex::row()
+    let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(6.)
-        .with_child(sized_icon(
-            Icon::Search,
+        .with_spacing(6.);
+    if let Some(icon) = icon {
+        row.add_child(sized_icon(
+            icon,
             theme.hint_text_color(theme.background()),
             12.,
-        ))
+        ));
+    }
+    let row = row
         .with_child(
             Expanded::new(
                 1.,

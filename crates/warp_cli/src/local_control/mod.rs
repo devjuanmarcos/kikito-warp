@@ -452,6 +452,9 @@ pub enum SurfaceCommand {
     /// Open the project browser, optionally with a new tab for a URL or search.
     #[command(subcommand)]
     Browser(SurfaceQueryCommand),
+
+    /// Show, start or stop the development environments of a project.
+    Environment(EnvironmentArgs),
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -703,6 +706,29 @@ pub struct PageQueryArgs {
 
     #[arg(long = "query")]
     pub query: Option<String>,
+
+    #[command(flatten)]
+    pub target: TargetArgs,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, ValueEnum)]
+pub enum CliEnvironmentOperation {
+    Status,
+    Start,
+    Stop,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct EnvironmentArgs {
+    pub operation: CliEnvironmentOperation,
+
+    /// Folder of a project open in the app.
+    #[arg(long = "project")]
+    pub project: String,
+
+    /// Environment name; required to start or stop.
+    #[arg(long = "name")]
+    pub name: Option<String>,
 
     #[command(flatten)]
     pub target: TargetArgs,

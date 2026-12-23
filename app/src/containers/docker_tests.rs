@@ -79,3 +79,13 @@ fn parses_stats_output() {
 fn removal_forces_running_containers() {
     assert_eq!(ContainerAction::Remove.arguments(), ["rm", "-f"]);
 }
+
+#[test]
+fn standalone_compose_keeps_the_arguments() {
+    assert_eq!(
+        standalone_form("docker compose -f infra.yml up -d db"),
+        "docker-compose -f infra.yml up -d db"
+    );
+    assert_eq!(standalone_form("docker  compose up"), "docker-compose up");
+    assert_eq!(standalone_form("docker run compose"), "docker run compose");
+}

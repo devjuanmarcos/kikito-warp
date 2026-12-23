@@ -7,9 +7,9 @@ mod tests;
 use std::path::{Path, PathBuf};
 
 use ::local_control::protocol::{
-    BrowserOpenParams, Direction as ControlDirection, DirectionParams, FileOpenParams,
-    PageQueryParams, QueryParams, ResizeParams, TabActivateParams, TabActivationMode,
-    TabCreateParams, TabTarget, TabType, TargetSelector, TextParams,
+    BrowserOpenParams, Direction as ControlDirection, DirectionParams, EnvironmentRunParams,
+    FileOpenParams, PageQueryParams, QueryParams, ResizeParams, TabActivateParams,
+    TabActivationMode, TabCreateParams, TabTarget, TabType, TargetSelector, TextParams,
 };
 use ::local_control::{ActionKind, ControlError, ErrorCode, InstanceId};
 use serde_json::json;
@@ -22,6 +22,7 @@ use warpui::{AppContext, ModelContext, TypedActionView};
 
 #[cfg(feature = "local_fs")]
 use crate::code::editor_management::CodeSource;
+use crate::features::FeatureFlag;
 use crate::local_control::LocalControlBridge;
 use crate::local_control::handlers::ack;
 use crate::local_control::handlers::layout::create_tab;
@@ -99,6 +100,7 @@ pub(crate) fn handle(
             target,
             ctx,
         ),
+        ActionKind::SurfaceEnvironmentRun => environment_run(params, target, ctx),
         ActionKind::SurfaceBrowserOpen => {
             let BrowserOpenParams {
                 query,
@@ -305,6 +307,27 @@ fn surface_workspace_action(
 ) -> Result<serde_json::Value, ControlError> {
     ensure_surface_available(action_kind, destination, ctx)?;
     workspace_action(instance_id, action_kind, action, target, ctx)
+}
+
+fn environment_run(
+    params: &serde_json::Value,
+    target: &TargetSelector,
+    ctx: &mut ModelContext<LocalControlBridge>,
+) -> Result<serde_json::Value, ControlError> {
+    let action = ActionKind::SurfaceEnvironmentRun;
+    if !FeatureFlag::KikitoEnvironments.is_enabled() {
+        return Err(ControlError::new(
+            ErrorCode::UnsupportedAction,
+            format!("{} is unavailable in this build", action.as_str()),
+        ));
+    }
+    let params: EnvironmentRunParams = decode_params(params)?;
+    let workspace = target_workspace(action, target, ctx)?;
+    workspace
+        .update(ctx, |workspace, ctx| {
+            workspace.control_local_environment(&params, ctx)
+        })
+        .map_err(|message| ControlError::new(ErrorCode::InvalidParams, message))
 }
 
 fn surface_theme_picker_open(

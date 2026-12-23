@@ -1,0 +1,48 @@
+use super::*;
+
+fn arguments(project: &std::path::Path) -> Value {
+    json!({
+        "project": project,
+        "environment": {
+            "nome": "Completo",
+            "servicos": [
+                { "nome": "Banco", "tipo": "container", "comando": "docker compose up -d", "porta": 5432 },
+                {
+                    "nome": "API",
+                    "comando": "npm run dev",
+                    "porta": 3000,
+                    "depois_de": ["Banco"],
+                    "variaveis": { "PORT": "{porta}" },
+                },
+            ],
+        },
+    })
+}
+
+#[test]
+fn saves_lists_and_replaces_without_trusting() {
+    let folder = tempfile::tempdir().unwrap();
+    let arguments = arguments(folder.path());
+    assert!(save(&arguments).unwrap().contains("\"replaced\": false"));
+    assert!(save(&arguments).unwrap().contains("\"replaced\": true"));
+    let listed: Value = serde_json::from_str(&list(&arguments).unwrap()).unwrap();
+    let environments = listed["environments"].as_array().unwrap();
+    assert_eq!(environments.len(), 1);
+    assert_eq!(environments[0]["trusted"], false);
+    assert_eq!(environments[0]["problem"], Value::Null);
+    assert_eq!(environments[0]["environment"]["servicos"][1]["nome"], "API");
+}
+
+#[test]
+fn rejects_an_environment_that_cannot_start() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut arguments = arguments(folder.path());
+    arguments["environment"]["servicos"][1]["depois_de"] = json!(["Fila"]);
+    assert!(save(&arguments).unwrap_err().contains("ambiente inválido"));
+    assert!(!project_file(folder.path()).exists());
+}
+
+#[test]
+fn starting_needs_a_name() {
+    assert!(start(&json!({})).unwrap_err().contains("name"));
+}

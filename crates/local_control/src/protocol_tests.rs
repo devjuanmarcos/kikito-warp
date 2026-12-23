@@ -164,7 +164,7 @@ fn malformed_and_removed_action_names_are_not_deserialized() {
 
 #[test]
 fn catalog_has_exactly_85_retained_actions() {
-    assert_eq!(ActionKind::ALL.len(), 85);
+    assert_eq!(ActionKind::ALL.len(), 86);
 }
 
 #[test]
@@ -228,6 +228,21 @@ fn implemented_catalog_contains_all_retained_actions() {
         .map(|metadata| metadata.kind)
         .collect::<Vec<_>>();
     assert_eq!(actions, ActionKind::ALL);
+}
+
+#[test]
+fn environment_run_params_reject_unknown_operations() {
+    let status: EnvironmentRunParams =
+        serde_json::from_value(serde_json::json!({ "operation": "status", "project": "C:/x" }))
+            .unwrap();
+    assert_eq!(status.operation, EnvironmentOperation::Status);
+    assert_eq!(status.name, None);
+    assert!(
+        serde_json::from_value::<EnvironmentRunParams>(
+            serde_json::json!({ "operation": "trust", "project": "C:/x" })
+        )
+        .is_err()
+    );
 }
 
 #[test]

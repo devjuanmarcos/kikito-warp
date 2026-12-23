@@ -143,6 +143,25 @@ pub struct BrowserOpenParams {
     pub terminal_session: Option<String>,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentOperation {
+    Status,
+    Start,
+    Stop,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvironmentRunParams {
+    pub operation: EnvironmentOperation,
+    /// Folder of a project open in Kikito, or one inside it.
+    pub project: String,
+    /// Optional only for the status, which then covers the whole project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueryParams {

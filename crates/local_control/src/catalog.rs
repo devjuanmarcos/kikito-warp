@@ -41,6 +41,7 @@ pub enum ActionParameterSpec {
     BrowserOpen,
     ColorValue,
     Direction,
+    EnvironmentRun,
     FileOpen,
     Key,
     KeyValue,
@@ -65,6 +66,7 @@ pub enum ActionResultSpec {
     AppearanceState,
     CapabilityList,
     CapabilityMetadata,
+    EnvironmentList,
     InstanceList,
     InstanceMetadata,
     KeybindingList,
@@ -290,6 +292,7 @@ define_action_catalog! {
         SurfaceVerticalTabsToggle => { name: "surface.vertical_tabs.toggle", status: Implemented, target: Surface, params: None, result: Acknowledgement },
         SurfaceAgentManagementOpen => { name: "surface.agent_management.open", status: Implemented, target: Surface, params: None, result: Acknowledgement },
         SurfaceBrowserOpen => { name: "surface.browser.open", status: Implemented, target: Surface, params: BrowserOpen, result: Acknowledgement },
+        SurfaceEnvironmentRun => { name: "surface.environment.run", status: Implemented, target: Surface, params: EnvironmentRun, result: EnvironmentList },
     }
 
     file {

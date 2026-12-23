@@ -156,7 +156,7 @@ impl ApiClientView {
     }
 
     fn environment_menu(&self, appearance: &Appearance) -> Box<dyn Element> {
-        let mut entries = vec![MenuEntry::Header("Ambiente ativo".to_owned())];
+        let mut entries = vec![MenuEntry::Header("Variáveis em uso".to_owned())];
         if let Some(collection) = &self.collection {
             let scope_base_url = |environment_id: &str| {
                 collection
@@ -196,7 +196,7 @@ impl ApiClientView {
         entries.push(MenuEntry::Separator);
         entries.push(MenuEntry::Item(
             MenuItem::new(
-                "Gerenciar ambientes…",
+                "Gerenciar variáveis…",
                 Some(ApiClientAction::OpenEnvironments),
             )
             .glyph(Icon::Sliders),
@@ -282,7 +282,7 @@ impl ApiClientView {
                         MenuEntry::Separator,
                         MenuEntry::Item(
                             MenuItem::new(
-                                "Gerenciar ambientes…",
+                                "Gerenciar variáveis…",
                                 Some(ApiClientAction::OpenEnvironments),
                             )
                             .glyph(Icon::Sliders),

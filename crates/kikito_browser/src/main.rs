@@ -10,6 +10,7 @@ mod api;
 mod browser;
 mod designs;
 mod docker;
+mod environments;
 mod kikito;
 mod mcp;
 mod tools;

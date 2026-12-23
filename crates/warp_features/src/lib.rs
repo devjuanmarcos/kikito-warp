@@ -1010,6 +1010,9 @@ pub enum FeatureFlag {
     /// Gates the Kikito "Designs" panel: Claude artifacts and design systems by project.
     KikitoDesigns,
 
+    /// Saved sets of project services started together.
+    KikitoEnvironments,
+
     /// Gates the Kikito API client ("modo Postman"): requests versioned under `.kikito/api/` in
     /// the project.
     KikitoApiClient,
@@ -1097,6 +1100,7 @@ pub const DOGFOOD_FLAGS: &[FeatureFlag] = &[
     FeatureFlag::FactoryDeferredRepositories,
     FeatureFlag::KikitoContainers,
     FeatureFlag::KikitoDesigns,
+    FeatureFlag::KikitoEnvironments,
     FeatureFlag::KikitoApiClient,
 ];
 

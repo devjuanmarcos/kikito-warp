@@ -193,7 +193,7 @@ pub(crate) fn agent_message(
     scope: &Scope,
 ) -> String {
     let mut out =
-        format!("Requisição do cliente de API do Kikito: {name} (ambiente {environment})\n\n");
+        format!("Requisição do cliente de API do Kikito: {name} (variáveis: {environment})\n\n");
     match content {
         ChatContent::Curl => {
             out.push_str("```bash\n");
@@ -265,7 +265,7 @@ pub(crate) fn timeline(
     let host = host(&prepared.url);
     let mut lines = vec![
         format!(
-            "* Preparando {} {} (ambiente {environment})",
+            "* Preparando {} {} (variáveis: {environment})",
             prepared.method.as_str(),
             scope.redact(&prepared.url)
         ),

@@ -3,6 +3,7 @@ mod context_menu;
 pub(super) mod create_dialog;
 mod designs;
 mod dialog_ui;
+mod environments;
 mod home;
 pub(super) mod image_cropper;
 mod org_rail;
@@ -15,6 +16,7 @@ pub(super) mod tab_cycle;
 mod ws_style;
 pub(crate) use containers::ContainersPanel;
 pub(crate) use designs::DesignsPanel;
+pub(crate) use environments::{EnvironmentsPanel, ServiceLaunch};
 #[cfg(not(windows))]
 pub(crate) use source_control::discard_dialog as git_discard_dialog;
 pub(crate) use source_control::{
@@ -210,6 +212,9 @@ pub(crate) fn render(
     source_control: Option<source_control::SourceControl<'_>>,
     containers: Option<Box<dyn Element>>,
     designs: Option<Box<dyn Element>>,
+    environments: Option<Box<dyn Element>>,
+    // Takes the place of the project's content and side panel.
+    workbench: Option<Box<dyn Element>>,
     tabs_in_sidebar: bool,
     rename_editor: Option<(i32, Box<dyn Element>)>,
     settings_open: bool,
@@ -249,6 +254,7 @@ pub(crate) fn render(
                 source_control.is_some(),
                 containers.is_some(),
                 designs.is_some(),
+                environments.is_some(),
                 tabs_in_sidebar,
                 rename_editor,
                 git_status.map_or(0, |status| status.changed_path_count()),
@@ -256,7 +262,10 @@ pub(crate) fn render(
             .unwrap_or_else(|| Flex::row().finish());
             let has_open_project_tab =
                 project_has_open_terminal(model, project_id, available_workspace_tabs);
-            let project_content: Box<dyn Element> = if !has_open_project_tab {
+            let has_workbench = workbench.is_some();
+            let project_content: Box<dyn Element> = if let Some(workbench) = workbench {
+                workbench
+            } else if !has_open_project_tab {
                 let keys: Vec<&str> = new_tab_keys.iter().map(String::as_str).collect();
                 let mut empty = Flex::column()
                     .with_main_axis_size(MainAxisSize::Min)
@@ -298,8 +307,9 @@ pub(crate) fn render(
                 (Some(source_control), _) => {
                     Some(source_control::render(source_control, appearance))
                 }
-                (None, containers) => containers.or(designs),
-            };
+                (None, containers) => containers.or(designs).or(environments),
+            }
+            .filter(|_| !has_workbench);
             let body = match side_panel {
                 Some(side_panel) => Flex::row()
                     .with_main_axis_size(MainAxisSize::Max)

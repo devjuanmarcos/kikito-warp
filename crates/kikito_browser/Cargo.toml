@@ -15,6 +15,7 @@ base64.workspace = true
 chrono.workspace = true
 image.workspace = true
 kikito_designs.workspace = true
+kikito_environments.workspace = true
 local_control.workspace = true
 hex.workspace = true
 reqwest.workspace = true

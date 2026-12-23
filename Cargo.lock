@@ -7583,6 +7583,7 @@ dependencies = [
  "hex",
  "image",
  "kikito_designs",
+ "kikito_environments",
  "local_control",
  "reqwest",
  "serde_json",
@@ -7600,6 +7601,24 @@ dependencies = [
  "dirs 6.0.0",
  "serde",
  "serde_json",
+ "tempfile",
+ "url",
+]
+
+[[package]]
+name = "kikito_environments"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "command",
+ "dirs 6.0.0",
+ "hex",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml 0.8.26",
+ "sha2 0.10.9",
+ "sysinfo",
  "tempfile",
  "url",
 ]
@@ -15462,6 +15481,7 @@ dependencies = [
  "js-sys",
  "jsonschema",
  "kikito_designs",
+ "kikito_environments",
  "kmeans_colors",
  "languages",
  "lasso",

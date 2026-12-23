@@ -44,6 +44,7 @@ pub(super) fn render(
     source_control_open: bool,
     containers_open: bool,
     designs_open: bool,
+    environments_open: bool,
     tabs_in_sidebar: bool,
     mut rename_editor: Option<(i32, Box<dyn Element>)>,
     git_changes: usize,
@@ -244,6 +245,17 @@ pub(super) fn render(
             ("tab-api-client", 0),
             "API",
             |ctx, _| ctx.dispatch_typed_action(WorkspaceAction::OpenLocalApiClient),
+        ));
+    }
+    if FeatureFlag::KikitoEnvironments.is_enabled() {
+        bar.add_child(naked_icon_button(
+            appearance,
+            Icon::Rocket,
+            theme.foreground(),
+            environments_open.then(|| fg_overlay(theme, 10)),
+            WorkspaceAction::ToggleLocalWorkspaceEnvironments,
+            ("tab-environments", 0),
+            Some(("Ambientes", TooltipSide::BelowRight)),
         ));
     }
     if FeatureFlag::KikitoDesigns.is_enabled() {

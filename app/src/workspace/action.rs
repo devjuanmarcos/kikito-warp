@@ -179,6 +179,13 @@ pub enum WorkspaceAction {
     ToggleLocalWorkspaceSourceControlForProject(ProjectId),
     ToggleLocalWorkspaceContainers,
     ToggleLocalWorkspaceDesigns,
+    ToggleLocalWorkspaceEnvironments,
+    /// Runs a service of an environment in a terminal of its own.
+    OpenLocalEnvironmentService(crate::workspace::view::EnvironmentServiceLaunch),
+    /// Shows the tab with this workspace tab id.
+    ShowLocalEnvironmentService(String),
+    /// Interrupts what runs in the tab with this workspace tab id and closes it.
+    CloseLocalEnvironmentService(String),
     /// Types text into the coding agent running in the selected project, without submitting it.
     SendToLocalProjectAgent {
         text: String,
@@ -1436,6 +1443,10 @@ impl WorkspaceAction {
             | ToggleLocalWorkspaceSourceControlForProject(_)
             | ToggleLocalWorkspaceContainers
             | ToggleLocalWorkspaceDesigns
+            | ToggleLocalWorkspaceEnvironments
+            | OpenLocalEnvironmentService(_)
+            | ShowLocalEnvironmentService(_)
+            | CloseLocalEnvironmentService(_)
             | SendToLocalProjectAgent { .. }
             | StageLocalGitPath(_)
             | UnstageLocalGitPath(_)

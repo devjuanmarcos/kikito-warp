@@ -312,7 +312,7 @@ impl ApiClientView {
         let url_editor = Self::single_line(ctx, "{{baseUrl}}/caminho", true, false);
         let auth_primary = Self::single_line(ctx, "{{token}}", true, false);
         let auth_secondary = Self::single_line(ctx, "{{password}}", true, false);
-        let environment_name_editor = Self::single_line(ctx, "Nome do ambiente", false, true);
+        let environment_name_editor = Self::single_line(ctx, "Nome do conjunto", false, true);
         let variable_name_editor = Self::single_line(ctx, "nomeDaVariavel", true, false);
         let variable_value_editor = Self::single_line(ctx, "valor", true, false);
         let variable_request_editor = Self::single_line(ctx, "auth/login", true, false);
@@ -1290,7 +1290,7 @@ impl ApiClientView {
             |view, result, ctx| {
                 if let Err(error) = result {
                     view.show_toast(
-                        format!("Não foi possível salvar o ambiente: {error:#}"),
+                        format!("Não foi possível salvar as variáveis: {error:#}"),
                         ctx,
                     );
                 }
@@ -1329,11 +1329,11 @@ impl ApiClientView {
             .iter()
             .map(|env| env.id.as_str())
             .collect();
-        let id = std::iter::once("novo-ambiente".to_owned())
-            .chain((2..).map(|n| format!("novo-ambiente-{n}")))
+        let id = std::iter::once("novo-conjunto".to_owned())
+            .chain((2..).map(|n| format!("novo-conjunto-{n}")))
             .find(|candidate| !taken.contains(&candidate.as_str()))
-            .unwrap_or_else(|| "novo-ambiente".to_owned());
-        let mut environment = Environment::new(id.clone(), "Novo ambiente");
+            .unwrap_or_else(|| "novo-conjunto".to_owned());
+        let mut environment = Environment::new(id.clone(), "Novo conjunto");
         environment.color = Some(
             ENVIRONMENT_COLORS[collection.environments.len() % ENVIRONMENT_COLORS.len()].to_owned(),
         );
@@ -1371,7 +1371,7 @@ impl ApiClientView {
         }
         environment.name = name;
         self.persist_environment(environment, ctx);
-        self.show_toast("Ambiente renomeado", ctx);
+        self.show_toast("Conjunto renomeado", ctx);
     }
 
     fn delete_environment(&mut self, ctx: &mut ViewContext<Self>) {
@@ -1406,7 +1406,7 @@ impl ApiClientView {
             |view, result, ctx| {
                 if let Err(error) = result {
                     view.show_toast(
-                        format!("Não foi possível excluir o ambiente: {error:#}"),
+                        format!("Não foi possível excluir o conjunto: {error:#}"),
                         ctx,
                     );
                 }

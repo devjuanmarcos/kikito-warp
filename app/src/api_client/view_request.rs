@@ -596,7 +596,7 @@ impl ApiClientView {
             RequestTab::Params => self.editor_with_hint(
                 appearance,
                 ChildView::new(&self.params_editor).finish(),
-                "Um parâmetro por linha: nome=valor. Linhas com # ficam desativadas. Use {{variavel}} para valores do ambiente.",
+                "Um parâmetro por linha: nome=valor. Linhas com # ficam desativadas. Use {{variavel}} para usar as variáveis.",
                 None,
             ),
             RequestTab::Headers => self.editor_with_hint(
@@ -735,7 +735,7 @@ impl ApiClientView {
             BodyKind::Json => self.editor_with_hint(
                 appearance,
                 ChildView::new(&self.body_editor).finish(),
-                "Use {{variavel}} dentro do JSON para valores do ambiente.",
+                "Use {{variavel}} dentro do JSON para usar as variáveis.",
                 Some(toolbar),
             ),
             BodyKind::Text => self.editor_with_hint(
@@ -825,7 +825,7 @@ impl ApiClientView {
                 ));
                 content.add_child(paragraph(
                     appearance,
-                    "Enviado como Authorization: Bearer <token>. Guarde o token como segredo do Cofre no ambiente e use {{token}} aqui.",
+                    "Enviado como Authorization: Bearer <token>. Guarde o token como segredo do Cofre nas variáveis e use {{token}} aqui.",
                     11.,
                     theme.hint_text_color(theme.background()),
                 ));

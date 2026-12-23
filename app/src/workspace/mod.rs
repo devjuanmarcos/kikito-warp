@@ -357,6 +357,15 @@ pub fn init(app: &mut AppContext) {
     .with_linux_or_windows_key_binding("ctrl-alt-shift-C")]);
 
     app.register_editable_bindings([EditableBinding::new(
+        "workspace:toggle_environments_panel",
+        "Alternar painel de ambientes",
+        WorkspaceAction::ToggleLocalWorkspaceEnvironments,
+    )
+    .with_enabled(|| FeatureFlag::KikitoEnvironments.is_enabled())
+    .with_group(bindings::BindingGroup::Navigation.as_str())
+    .with_context_predicate(id!("Workspace"))]);
+
+    app.register_editable_bindings([EditableBinding::new(
         "workspace:toggle_designs_panel",
         "Alternar painel de designs",
         WorkspaceAction::ToggleLocalWorkspaceDesigns,

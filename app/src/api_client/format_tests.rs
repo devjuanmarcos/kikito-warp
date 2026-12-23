@@ -122,7 +122,7 @@ fn agent_message_redacts_and_includes_response() {
         Some(&response("{\"token\":\"t\",\"password\":\"p\"}")),
         &scope(),
     );
-    assert!(message.contains("Login (ambiente Local)"));
+    assert!(message.contains("Login (variáveis: Local)"));
     assert!(message.contains("POST http://localhost:4000/auth/login"));
     assert!(message.contains("Resposta: 200 OK · 84 ms"));
     assert!(!message.contains("hunter2"));

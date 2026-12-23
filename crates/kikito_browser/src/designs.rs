@@ -85,7 +85,7 @@ pub(crate) fn unlink_schema() -> Value {
 
 /// The given project, or the closest ancestor of the current directory that Kikito or git marks
 /// as one.
-fn project_folder(arguments: &Value) -> Result<PathBuf, String> {
+pub(crate) fn project_folder(arguments: &Value) -> Result<PathBuf, String> {
     if let Some(project) = string_arg(arguments, "project") {
         let project = PathBuf::from(project);
         return if project.is_dir() {

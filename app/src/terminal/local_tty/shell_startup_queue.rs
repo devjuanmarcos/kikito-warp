@@ -4,7 +4,7 @@
 //! stand-in tab are never shown until the user navigates to them, so spawning and bootstrapping
 //! their shells up front only competes with the visible terminals for CPU.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 
 use instant::Instant;
@@ -32,11 +32,14 @@ enum StartupDecision {
 }
 
 fn startup_decision(
+    starts_hidden: bool,
     window_has_frame: bool,
     view_painted: bool,
     time_queued: Duration,
 ) -> StartupDecision {
-    let should_start = if window_has_frame {
+    let should_start = if starts_hidden {
+        true
+    } else if window_has_frame {
         view_painted
     } else {
         time_queued >= FIRST_FRAME_GRACE_PERIOD
@@ -59,10 +62,18 @@ struct QueuedStartup {
 #[derive(Default)]
 pub struct ShellStartupQueue {
     queued: VecDeque<QueuedStartup>,
+    /// Terminals whose shell starts even if they are never shown.
+    start_hidden: HashSet<EntityId>,
     is_pump_scheduled: bool,
 }
 
 impl ShellStartupQueue {
+    /// Starts the shell of `terminal_view_id` without waiting for it to be painted, for terminals
+    /// opened in the background to run a command. Works before or after the startup is queued.
+    pub fn start_while_hidden(&mut self, terminal_view_id: EntityId) {
+        self.start_hidden.insert(terminal_view_id);
+    }
+
     /// Queues a shell startup until `terminal_view_id` is painted in `window_id`.
     pub fn enqueue(
         &mut self,
@@ -110,9 +121,11 @@ impl ShellStartupQueue {
         for startup in std::mem::take(&mut self.queued) {
             // Drops the startup's resources when its pane was closed before it was ever shown.
             if !(startup.is_alive)(ctx) {
+                self.start_hidden.remove(&startup.terminal_view_id);
                 continue;
             }
             let decision = startup_decision(
+                self.start_hidden.contains(&startup.terminal_view_id),
                 ctx.has_built_scene_for_window(startup.window_id),
                 ctx.was_view_painted_in_last_frame(startup.window_id, startup.terminal_view_id),
                 now.duration_since(startup.queued_at),
@@ -125,6 +138,7 @@ impl ShellStartupQueue {
         self.queued = remaining;
 
         for startup in ready {
+            self.start_hidden.remove(&startup.terminal_view_id);
             (startup.start)(ctx);
         }
 

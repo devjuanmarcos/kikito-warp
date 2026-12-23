@@ -14,9 +14,9 @@ use super::model::{Environment, VariableKind};
 use super::variables::REDACTED;
 use super::view::{ApiClientAction, ApiClientView, EnvironmentEditor, VariableForm};
 use super::view_style::{
-    button, column, dispatch, dot, fg_overlay, field, fixed_height, fixed_width, icon, icon_button,
-    label, mono, mouse_state, overline, paragraph, parse_color, radius, rgb, row, spacer, strong,
-    text_id, ButtonKind,
+    ButtonKind, button, column, dispatch, dot, fg_overlay, field, fixed_height, fixed_width, icon,
+    icon_button, label, mono, mouse_state, overline, paragraph, parse_color, radius, rgb, row,
+    spacer, strong, text_id,
 };
 use crate::appearance::Appearance;
 
@@ -42,7 +42,7 @@ impl ApiClientView {
             Some(environment) => self.environment_detail(appearance, editor, environment),
             None => Container::new(paragraph(
                 appearance,
-                "Ambiente não encontrado. Escolha outro na lista.",
+                "Conjunto não encontrado. Escolha outro na lista.",
                 12.,
                 theme.sub_text_color(theme.background()),
             ))
@@ -65,7 +65,7 @@ impl ApiClientView {
         let theme = appearance.theme();
         let mut list = column().with_spacing(2.);
         list.add_child(
-            Container::new(overline(appearance, "Ambientes"))
+            Container::new(overline(appearance, "Variáveis"))
                 .with_padding_left(8.)
                 .with_padding_bottom(6.)
                 .finish(),
@@ -127,7 +127,7 @@ impl ApiClientView {
             Container::new(button(
                 appearance,
                 ("env-new", 0),
-                "Novo ambiente",
+                "Novo conjunto",
                 Some(Icon::Plus),
                 ButtonKind::Outline,
                 26.,
@@ -207,7 +207,7 @@ impl ApiClientView {
             header.add_child(button(
                 appearance,
                 ("env-activate", 0),
-                "Usar este ambiente",
+                "Usar este conjunto",
                 None,
                 ButtonKind::Outline,
                 26.,
@@ -469,7 +469,7 @@ impl ApiClientView {
                 ));
                 content.add_child(paragraph(
                     appearance,
-                    "O valor vai para o Cofre do Windows. O arquivo do ambiente só guarda o nome.",
+                    "O valor vai para o Cofre do Windows. O arquivo de variáveis só guarda o nome.",
                     11.,
                     theme.hint_text_color(theme.surface_1()),
                 ));

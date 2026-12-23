@@ -2,10 +2,10 @@
 use local_control::discovery::InstanceRecord;
 use local_control::protocol::{
     Action, ActionKind, ActionNameParams, BindingNameParams, BooleanValueParams, ColorValueParams,
-    ControlError, DirectionParams, EmptyParams, ErrorCode, FileOpenParams, KeyParams,
-    KeyValueParams, PageQueryParams, QueryParams, RenameParams, RequestEnvelope, ResizeParams,
-    SettingListParams, TabActivateParams, TabActivationMode, TabCloseMode, TabCloseParams,
-    TabCreateParams, TextParams, ThemeNameParams,
+    ControlError, DirectionParams, EmptyParams, EnvironmentOperation, EnvironmentRunParams,
+    ErrorCode, FileOpenParams, KeyParams, KeyValueParams, PageQueryParams, QueryParams,
+    RenameParams, RequestEnvelope, ResizeParams, SettingListParams, TabActivateParams,
+    TabActivationMode, TabCloseMode, TabCloseParams, TabCreateParams, TextParams, ThemeNameParams,
 };
 use local_control::selection::select_instance;
 use serde::Serialize;
@@ -15,11 +15,12 @@ use crate::agent::OutputFormat;
 use crate::local_control::output::{write_json, write_json_line};
 use crate::local_control::selectors::{instance_selector, target_selector};
 use crate::local_control::{
-    ActionCatalogCommand, AppCommand, AppearanceCommand, CapabilityCommand, FileCommand,
-    InputCommand, InstanceCommand, KeybindingCommand, PaneCommand, SessionCommand, SettingCommand,
-    SurfaceCommand, SurfaceOpenCommand, SurfaceOpenToggleCommand, SurfaceQueryCommand,
-    SurfaceSettingsCommand, SurfaceToggleCommand, TabActivateArgs, TabCloseArgs, TabColorCommand,
-    TabCommand, TargetArgs, ThemeCommand, WindowCommand,
+    ActionCatalogCommand, AppCommand, AppearanceCommand, CapabilityCommand,
+    CliEnvironmentOperation, FileCommand, InputCommand, InstanceCommand, KeybindingCommand,
+    PaneCommand, SessionCommand, SettingCommand, SurfaceCommand, SurfaceOpenCommand,
+    SurfaceOpenToggleCommand, SurfaceQueryCommand, SurfaceSettingsCommand, SurfaceToggleCommand,
+    TabActivateArgs, TabCloseArgs, TabColorCommand, TabCommand, TargetArgs, ThemeCommand,
+    WindowCommand,
 };
 
 pub(super) fn run_surface_command(
@@ -132,6 +133,20 @@ pub(super) fn run_surface_command(
         SurfaceCommand::Browser(command) => {
             run_surface_query_command(command, ActionKind::SurfaceBrowserOpen, output_format)
         }
+        SurfaceCommand::Environment(args) => run_action_with_params(
+            args.target,
+            ActionKind::SurfaceEnvironmentRun,
+            EnvironmentRunParams {
+                operation: match args.operation {
+                    CliEnvironmentOperation::Status => EnvironmentOperation::Status,
+                    CliEnvironmentOperation::Start => EnvironmentOperation::Start,
+                    CliEnvironmentOperation::Stop => EnvironmentOperation::Stop,
+                },
+                project: args.project,
+                name: args.name,
+            },
+            output_format,
+        ),
     }
 }
 

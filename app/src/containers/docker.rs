@@ -1,6 +1,7 @@
 //! Asynchronous calls to the local `docker` CLI.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
@@ -89,14 +90,81 @@ fn which_docker() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// Set once known: some installs only have `docker-compose`, without the `docker compose` plugin.
+static HAS_ONLY_STANDALONE_COMPOSE: OnceLock<bool> = OnceLock::new();
+
+/// Finds out which form of compose this computer has, for [`compose_command`].
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn detect_compose() {
+    if HAS_ONLY_STANDALONE_COMPOSE.get().is_some() {
+        return;
+    }
+    let version = |program: PathBuf, arguments: &'static [&'static str]| async move {
+        run_program(program, arguments, None, &Default::default())
+            .await
+            .is_ok()
+    };
+    let only_standalone = !version(docker_program(), &["compose", "version"]).await
+        && version(PathBuf::from("docker-compose"), &["version"]).await;
+    let _ = HAS_ONLY_STANDALONE_COMPOSE.set(only_standalone);
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) async fn detect_compose() {}
+
+/// `command` in the form of compose that works on this computer.
+pub(crate) fn compose_command(command: &str) -> String {
+    if HAS_ONLY_STANDALONE_COMPOSE.get() == Some(&true) {
+        standalone_form(command)
+    } else {
+        command.to_owned()
+    }
+}
+
+fn standalone_form(command: &str) -> String {
+    let mut words = command.split_whitespace();
+    if words.next() != Some("docker") || words.next() != Some("compose") {
+        return command.to_owned();
+    }
+    let rest = command.split_once("compose").map_or("", |(_, rest)| rest);
+    format!("docker-compose{rest}")
+}
+
 #[cfg(not(target_family = "wasm"))]
 async fn run(arguments: &[&str], current_dir: Option<&Path>) -> Result<String, DockerError> {
+    run_in(arguments, current_dir, &std::collections::BTreeMap::new()).await
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn run_in(
+    arguments: &[&str],
+    current_dir: Option<&Path>,
+    variables: &std::collections::BTreeMap<String, String>,
+) -> Result<String, DockerError> {
+    if let ["compose", compose_arguments @ ..] = arguments {
+        detect_compose().await;
+        if HAS_ONLY_STANDALONE_COMPOSE.get() == Some(&true) {
+            let program = PathBuf::from("docker-compose");
+            return run_program(program, compose_arguments, current_dir, variables).await;
+        }
+    }
+    run_program(docker_program(), arguments, current_dir, variables).await
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn run_program(
+    program: PathBuf,
+    arguments: &[&str],
+    current_dir: Option<&Path>,
+    variables: &std::collections::BTreeMap<String, String>,
+) -> Result<String, DockerError> {
     use command::Stdio;
     use command::r#async::Command;
 
-    let mut command = Command::new(docker_program());
+    let mut command = Command::new(program);
     command
         .args(arguments)
+        .envs(variables)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -120,6 +188,28 @@ async fn run(arguments: &[&str], current_dir: Option<&Path>) -> Result<String, D
 
 #[cfg(target_family = "wasm")]
 async fn run(_arguments: &[&str], _current_dir: Option<&Path>) -> Result<String, DockerError> {
+    Err(DockerError::NotInstalled)
+}
+
+/// Runs `docker` in `folder` with extra variables, such as the ports a compose file reads.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn run_with_variables(
+    arguments: Vec<String>,
+    folder: PathBuf,
+    variables: std::collections::BTreeMap<String, String>,
+) -> Result<(), DockerError> {
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    run_in(&arguments, Some(&folder), &variables)
+        .await
+        .map(|_| ())
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) async fn run_with_variables(
+    _arguments: Vec<String>,
+    _folder: PathBuf,
+    _variables: std::collections::BTreeMap<String, String>,
+) -> Result<(), DockerError> {
     Err(DockerError::NotInstalled)
 }
 

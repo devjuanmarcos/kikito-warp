@@ -120,6 +120,7 @@ impl LocalControlBridge {
             | ActionKind::SurfaceVerticalTabsToggle
             | ActionKind::SurfaceAgentManagementOpen
             | ActionKind::SurfaceBrowserOpen
+            | ActionKind::SurfaceEnvironmentRun
             | ActionKind::FileOpen => app_state::handle(
                 &self.instance_id,
                 request.action.kind,

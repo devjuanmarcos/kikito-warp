@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{api, browser, designs, docker, kikito, update};
+use crate::{api, browser, designs, docker, environments, kikito, update};
 
 pub const INSTRUCTIONS: &str = "Servidor do Kikito Terminal. Ferramentas kikito_* controlam o Kikito \
 aberto (janelas, abas, painéis, entrada do terminal, tema, configurações) pelo canal de controle \
@@ -13,7 +13,9 @@ ou browser_status, depois browser_read. api_* leem as coleções \
 de API do projeto (.kikito/api) e enviam requisições HTTP. designs_* guardam os artefatos e design systems do Claude vinculados ao projeto: \
 antes de criar ou mudar uma tela, veja em designs_list qual é o design system principal; para \
 atualizar a lista, liste os artefatos da conta com a sua própria ferramenta de artefatos e envie-os \
-a designs_sync. docker_* consultam e operam containers Docker locais. kikito_update_check e kikito_update \
+a designs_sync. ambientes_* montam, iniciam e param os ambientes de desenvolvimento do projeto \
+(banco, API e front na ordem certa, salvos em .kikito/ambientes.yaml): prefira ambientes_start a \
+rodar cada serviço à mão, e acompanhe com ambientes_status. docker_* consultam e operam containers Docker locais. kikito_update_check e kikito_update \
 verificam e instalam novas versões do Kikito.";
 
 /// Output beyond this many characters is cut, keeping the end (where logs and errors are).
@@ -170,7 +172,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "api_list",
-        description: "Lista as coleções, pastas, requisições e ambientes de API salvos pelo \
+        description: "Lista as coleções, pastas, requisições e variáveis de API salvas pelo \
                       Kikito em <projeto>/.kikito/api.",
         input_schema: api::project_schema,
         run: Runner::Text(api::list),
@@ -178,7 +180,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "api_read",
         description: "Lê um arquivo da pasta .kikito/api do projeto (requisição, coleção ou \
-                      ambiente), pelo caminho relativo devolvido por api_list.",
+                      conjunto de variáveis), pelo caminho relativo devolvido por api_list.",
         input_schema: api::read_schema,
         run: Runner::Text(api::read),
     },
@@ -217,6 +219,49 @@ const TOOLS: &[Tool] = &[
         description: "Tira artefatos do projeto. O artefato continua na conta do usuário.",
         input_schema: designs::unlink_schema,
         run: Runner::Text(designs::unlink),
+    },
+    Tool {
+        name: "ambientes_list",
+        description: "Ambientes de desenvolvimento salvos no projeto (.kikito/ambientes.yaml): \
+                      serviços, ordem, portas, instruções e se o usuário já confiou nos comandos.",
+        input_schema: environments::project_schema,
+        run: Runner::Text(environments::list),
+    },
+    Tool {
+        name: "ambientes_detect",
+        description: "Procura no projeto o que dá para iniciar (Docker Compose, scripts de \
+                      package.json e outros), com portas e dependências sugeridas. Não salva nada.",
+        input_schema: environments::project_schema,
+        run: Runner::Text(environments::find),
+    },
+    Tool {
+        name: "ambientes_save",
+        description: "Salva um ambiente no projeto. Não inicia nada: na primeira vez, o usuário \
+                      confere os comandos no Kikito.",
+        input_schema: environments::save_schema,
+        run: Runner::Text(environments::save),
+    },
+    Tool {
+        name: "ambientes_status",
+        description: "Estado atual dos ambientes no Kikito aberto: cada serviço, porta, endereço \
+                      e erro.",
+        input_schema: environments::status_schema,
+        run: Runner::Text(environments::status),
+    },
+    Tool {
+        name: "ambientes_start",
+        description: "Inicia um ambiente no Kikito, cada serviço em uma aba e na ordem certa. \
+                      Volta logo; acompanhe com ambientes_status. Se o usuário ainda não confiou \
+                      nos comandos, abre o painel para ele conferir.",
+        input_schema: environments::run_schema,
+        run: Runner::Text(environments::start),
+    },
+    Tool {
+        name: "ambientes_stop",
+        description: "Para um ambiente iniciado no Kikito. O que outro ambiente ainda usa \
+                      continua rodando.",
+        input_schema: environments::run_schema,
+        run: Runner::Text(environments::stop),
     },
     Tool {
         name: "docker_ps",

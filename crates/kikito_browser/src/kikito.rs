@@ -144,6 +144,11 @@ fn params_example(spec: ActionParameterSpec) -> Value {
             "query": "opcional: URL ou busca",
             "terminal_session": "opcional: UUID da sessão de terminal (WARP_TERMINAL_SESSION_UUID)"
         }),
+        ActionParameterSpec::EnvironmentRun => json!({
+            "operation": "status|start|stop",
+            "project": "C:/pasta/do/projeto",
+            "name": "nome do ambiente (opcional em status)"
+        }),
         ActionParameterSpec::FileOpen => {
             json!({ "path": "C:/caminho/arquivo.rs", "line": 1, "column": 1, "new_tab": false })
         }
