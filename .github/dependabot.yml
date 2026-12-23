@@ -17,6 +17,8 @@ updates:
     directory: "/"
     schedule:
       interval: "daily"
+    # The workflows inherited from Warp do not run in this repository, so skip version updates.
+    open-pull-requests-limit: 0
     assignees:
       - "warpdotdev/tech-leads"
     cooldown:
