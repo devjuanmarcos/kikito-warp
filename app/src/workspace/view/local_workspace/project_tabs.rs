@@ -3,9 +3,11 @@ use std::collections::HashMap;
 use warp_core::ui::Icon;
 use warpui::elements::{
     Border, ConstrainedBox, Container, CrossAxisAlignment, DispatchEventResult, DragAxis, Element,
-    EventHandler, Expanded, Flex, Hoverable, MainAxisSize, ParentElement, Shrinkable, Text,
+    EventHandler, Expanded, Flex, Hoverable, MainAxisSize, ParentElement, SavePosition, Shrinkable,
+    Text,
 };
 use warpui::fonts::{Properties, Weight};
+use warpui::geometry::vector::Vector2F;
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
 
@@ -19,10 +21,7 @@ use super::ws_style::{
 use crate::appearance::Appearance;
 use crate::features::FeatureFlag;
 use crate::local_workspace::model::{DragItem, ProjectId, WorkspaceModel};
-use crate::workspace::action::NewSessionMenuAnchor;
-use crate::workspace::action::WorkspaceAction;
-use warpui::elements::SavePosition;
-use warpui::geometry::vector::Vector2F;
+use crate::workspace::action::{NewSessionMenuAnchor, WorkspaceAction};
 
 const BAR_HEIGHT: f32 = 34.;
 const CLOSE_SLOT: f32 = 16.;
@@ -44,6 +43,7 @@ pub(super) fn render(
     browser_workspace_tabs: &[String],
     source_control_open: bool,
     containers_open: bool,
+    designs_open: bool,
     tabs_in_sidebar: bool,
     mut rename_editor: Option<(i32, Box<dyn Element>)>,
     git_changes: usize,
@@ -244,6 +244,17 @@ pub(super) fn render(
             ("tab-api-client", 0),
             "API",
             |ctx, _| ctx.dispatch_typed_action(WorkspaceAction::OpenLocalApiClient),
+        ));
+    }
+    if FeatureFlag::KikitoDesigns.is_enabled() {
+        bar.add_child(naked_icon_button(
+            appearance,
+            Icon::PaintBrush,
+            theme.foreground(),
+            designs_open.then(|| fg_overlay(theme, 10)),
+            WorkspaceAction::ToggleLocalWorkspaceDesigns,
+            ("tab-designs", 0),
+            Some(("Designs", TooltipSide::BelowRight)),
         ));
     }
     if FeatureFlag::KikitoContainers.is_enabled() {

@@ -1,10 +1,12 @@
 mod containers;
 mod context_menu;
 pub(super) mod create_dialog;
+mod designs;
 mod dialog_ui;
 mod home;
 pub(super) mod image_cropper;
 mod org_rail;
+mod panel_widgets;
 mod project_sidebar;
 pub(super) mod project_switcher;
 mod project_tabs;
@@ -12,6 +14,7 @@ mod source_control;
 pub(super) mod tab_cycle;
 mod ws_style;
 pub(crate) use containers::ContainersPanel;
+pub(crate) use designs::DesignsPanel;
 #[cfg(not(windows))]
 pub(crate) use source_control::discard_dialog as git_discard_dialog;
 pub(crate) use source_control::{
@@ -40,7 +43,7 @@ pub(crate) fn maximum_source_control_width(model: &WorkspaceModel, window_width:
     (window_width - WINDOW_BORDERS_WIDTH - RAIL_TOTAL_WIDTH - sidebar - 200.).max(220.)
 }
 
-use crate::workspace::action::WorkspaceAction;
+pub(crate) use home::{HomeAsk, ask_placeholder, ask_results};
 use pathfinder_geometry::rect::RectF;
 use warpui::ViewHandle;
 use warpui::elements::{
@@ -48,7 +51,7 @@ use warpui::elements::{
     Flex, MainAxisSize, ParentElement, Shrinkable, Stack, Text,
 };
 
-pub(crate) use home::{HomeAsk, ask_placeholder, ask_results};
+use crate::workspace::action::WorkspaceAction;
 
 pub(super) fn preferred_open_project_tab(
     model: &WorkspaceModel,
@@ -75,12 +78,13 @@ fn project_has_open_terminal(
     preferred_open_project_tab(model, project_id, available_workspace_tabs).is_some()
 }
 
+use warp_core::ui::Icon;
+
 use crate::appearance::Appearance;
 use crate::editor::EditorView;
 use crate::local_git::RepositoryStatus;
 use crate::local_workspace::model::WorkspaceModel;
 use crate::workspace::header_toolbar_item::HeaderToolbarItemKind;
-use warp_core::ui::Icon;
 
 fn should_render_project_sidebar(model: &WorkspaceModel) -> bool {
     model.selected_organization().is_some()
@@ -205,6 +209,7 @@ pub(crate) fn render(
     git_status: Option<&RepositoryStatus>,
     source_control: Option<source_control::SourceControl<'_>>,
     containers: Option<Box<dyn Element>>,
+    designs: Option<Box<dyn Element>>,
     tabs_in_sidebar: bool,
     rename_editor: Option<(i32, Box<dyn Element>)>,
     settings_open: bool,
@@ -243,6 +248,7 @@ pub(crate) fn render(
                 browser_workspace_tabs,
                 source_control.is_some(),
                 containers.is_some(),
+                designs.is_some(),
                 tabs_in_sidebar,
                 rename_editor,
                 git_status.map_or(0, |status| status.changed_path_count()),
@@ -292,7 +298,7 @@ pub(crate) fn render(
                 (Some(source_control), _) => {
                     Some(source_control::render(source_control, appearance))
                 }
-                (None, containers) => containers,
+                (None, containers) => containers.or(designs),
             };
             let body = match side_panel {
                 Some(side_panel) => Flex::row()
@@ -619,10 +625,11 @@ pub(crate) fn context_menu_overlay(
     model: &WorkspaceModel,
     appearance: &Appearance,
 ) -> Option<(Box<dyn Element>, warpui::elements::OffsetPositioning)> {
-    use crate::local_workspace::model::ContextMenuTarget;
     use warpui::elements::{
         ChildAnchor, OffsetPositioning, PositionedElementAnchor, PositionedElementOffsetBounds,
     };
+
+    use crate::local_workspace::model::ContextMenuTarget;
     let target = model.context_menu()?;
     let menu = context_menu::render(
         target,

@@ -1,21 +1,17 @@
 use warp_core::ui::Icon;
 use warp_core::ui::theme::Fill;
-use warpui::elements::new_scrollable::{NewScrollable, ScrollableAppearance, SingleAxisConfig};
 use warpui::elements::{
-    Align, Border, ClippedScrollStateHandle, ConstrainedBox, Container, CrossAxisAlignment,
-    DragBarSide, Element, Expanded, Flex, Hoverable, MainAxisSize, ParentElement, Resizable,
-    ScrollbarWidth, Shrinkable,
+    Align, Border, ConstrainedBox, Container, CrossAxisAlignment, DragBarSide, Element, Expanded,
+    Flex, Hoverable, MainAxisSize, ParentElement, Resizable, Shrinkable,
 };
 use warpui::platform::Cursor;
-use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
-use warpui::ui_components::text_input::TextInput;
-use warpui::{AppContext, SingletonEntity, ViewHandle};
+use warpui::{AppContext, SingletonEntity};
 
-use super::super::ws_style::{fg_overlay, radius, sized_icon};
-use super::widgets::{
-    self, AMBER_DOT, AMBER_TEXT, ButtonVariant, GREEN_DOT, GREEN_TEXT, RED_BACKGROUND, RED_BORDER,
-    RED_TEXT, Tone,
+use super::super::panel_widgets::{
+    self as widgets, AMBER_DOT, AMBER_TEXT, ButtonVariant, GREEN_DOT, GREEN_TEXT, RED_BACKGROUND,
+    RED_BORDER, RED_TEXT, Tone,
 };
+use super::super::ws_style::{fg_overlay, radius, sized_icon};
 use super::{ContainersAction, ContainersPanel, detail};
 use crate::appearance::Appearance;
 use crate::containers::docker::{ContainerAction, DockerStatus};
@@ -23,7 +19,6 @@ use crate::containers::{
     ContainerGroup, ContainerRow, ContainerState, ProjectRef, Scope, group_rows, primary_port,
     status_label, summary_line,
 };
-use crate::editor::EditorView;
 
 const HEADER_HEIGHT: f32 = 40.;
 const MINIMUM_WIDTH: f32 = 300.;
@@ -277,53 +272,6 @@ fn not_installed(panel: &ContainersPanel, appearance: &Appearance) -> Box<dyn El
     )
 }
 
-pub(super) fn text_input(
-    appearance: &Appearance,
-    input: &ViewHandle<EditorView>,
-    focused: bool,
-) -> Box<dyn Element> {
-    let theme = appearance.theme();
-    let row = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(6.)
-        .with_child(sized_icon(
-            Icon::Search,
-            theme.hint_text_color(theme.background()),
-            12.,
-        ))
-        .with_child(
-            Expanded::new(
-                1.,
-                TextInput::new(
-                    input.clone(),
-                    UiComponentStyles::default()
-                        .set_height(14.)
-                        .set_padding(Coords::uniform(0.)),
-                )
-                .build()
-                .finish(),
-            )
-            .finish(),
-        )
-        .finish();
-    ConstrainedBox::new(
-        Container::new(row)
-            .with_background(theme.background())
-            .with_border(Border::all(1.).with_border_fill(if focused {
-                theme.accent()
-            } else {
-                fg_overlay(theme, 20)
-            }))
-            .with_padding_left(8.)
-            .with_padding_right(8.)
-            .with_corner_radius(radius(4.))
-            .finish(),
-    )
-    .with_height(24.)
-    .finish()
-}
-
 fn scope_bar(
     panel: &ContainersPanel,
     rows: &[ContainerRow],
@@ -362,7 +310,7 @@ fn scope_bar(
         .with_child(segments)
         .with_child(Expanded::new(1., Flex::row().finish()).finish())
         .with_child(
-            ConstrainedBox::new(text_input(
+            ConstrainedBox::new(widgets::text_input(
                 appearance,
                 &panel.filter_input,
                 panel.filter_input.is_focused(app),
@@ -458,7 +406,7 @@ fn running(
     let list: Box<dyn Element> = if groups.is_empty() {
         empty_list(panel, selected, appearance)
     } else {
-        scrollable(
+        widgets::scrollable(
             appearance,
             panel.list_scroll.clone(),
             container_list(panel, &groups, rows, selected, appearance),
@@ -469,23 +417,6 @@ fn running(
         Expanded::new(1., logs_section(panel, rows, selected, appearance, app)).finish(),
     );
     column.finish()
-}
-
-pub(super) fn scrollable(
-    appearance: &Appearance,
-    handle: ClippedScrollStateHandle,
-    child: Box<dyn Element>,
-) -> Box<dyn Element> {
-    let theme = appearance.theme();
-    let background = theme.surface_1();
-    NewScrollable::vertical(
-        SingleAxisConfig::Clipped { handle, child },
-        theme.sub_text_color(background).into(),
-        theme.font_color(background).into(),
-        warpui::elements::Fill::None,
-    )
-    .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, true))
-    .finish()
 }
 
 fn empty_list(
@@ -1023,7 +954,7 @@ pub(super) fn log_box(
         };
         column.add_child(widgets::mono(appearance, line, 11., line_color));
     }
-    Container::new(scrollable(
+    Container::new(widgets::scrollable(
         appearance,
         panel.log_scroll.clone(),
         Container::new(column.finish())

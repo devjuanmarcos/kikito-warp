@@ -61,6 +61,9 @@ if (-not $Notes) {
 
 $Commit = (git -C $RepoRoot rev-parse HEAD).Trim()
 Write-Output "Publishing $Tag ($Commit) to $Repo..."
-gh release create $Tag $Installer $HashFile -R $Repo --target $Commit --title "Kikito Terminal $Tag" --notes $Notes
+# Windows PowerShell splits native arguments that contain double quotes, so notes go in a file.
+$NotesFile = "$Installer.notes.md"
+[IO.File]::WriteAllText($NotesFile, $Notes)
+gh release create $Tag $Installer $HashFile -R $Repo --target $Commit --title "Kikito Terminal $Tag" --notes-file $NotesFile
 if (-not $?) { throw 'gh release create failed' }
 Write-Output "Published $Tag. SHA-256 $Hash"

@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{api, browser, docker, kikito, update};
+use crate::{api, browser, designs, docker, kikito, update};
 
 pub const INSTRUCTIONS: &str = "Servidor do Kikito Terminal. Ferramentas kikito_* controlam o Kikito \
 aberto (janelas, abas, painéis, entrada do terminal, tema, configurações) pelo canal de controle \
@@ -10,7 +10,10 @@ local; comece por kikito_status e kikito_actions. browser_* controlam o navegado
 Kikito (abrir, navegar, ler a página, clicar, digitar, executar JavaScript, capturar tela, console, \
 rede e fechar abas); comece por browser_open (as abas do agente ficam no grupo do terminal dele) \
 ou browser_status, depois browser_read. api_* leem as coleções \
-de API do projeto (.kikito/api) e enviam requisições HTTP. docker_* consultam e operam containers Docker locais. kikito_update_check e kikito_update \
+de API do projeto (.kikito/api) e enviam requisições HTTP. designs_* guardam os artefatos e design systems do Claude vinculados ao projeto: \
+antes de criar ou mudar uma tela, veja em designs_list qual é o design system principal; para \
+atualizar a lista, liste os artefatos da conta com a sua própria ferramenta de artefatos e envie-os \
+a designs_sync. docker_* consultam e operam containers Docker locais. kikito_update_check e kikito_update \
 verificam e instalam novas versões do Kikito.";
 
 /// Output beyond this many characters is cut, keeping the end (where logs and errors are).
@@ -186,6 +189,34 @@ const TOOLS: &[Tool] = &[
                       variáveis.",
         input_schema: api::request_schema,
         run: Runner::Text(api::request),
+    },
+    Tool {
+        name: "designs_list",
+        description: "Artefatos e design systems do Claude vinculados ao projeto, com o design \
+                      system principal, e sugestões da conta com nome parecido.",
+        input_schema: designs::list_schema,
+        run: Runner::Text(designs::list),
+    },
+    Tool {
+        name: "designs_sync",
+        description: "Entrega ao Kikito a lista de artefatos da conta do usuário no claude.ai, \
+                      obtida com a sua ferramenta de artefatos. Alimenta o painel Designs; não \
+                      vincula nada sozinha.",
+        input_schema: designs::sync_schema,
+        run: Runner::Text(designs::sync),
+    },
+    Tool {
+        name: "designs_link",
+        description: "Vincula artefatos ao projeto (salvo em .kikito/designs.json) e, com main, \
+                      define o design system principal.",
+        input_schema: designs::link_schema,
+        run: Runner::Text(designs::link),
+    },
+    Tool {
+        name: "designs_unlink",
+        description: "Tira artefatos do projeto. O artefato continua na conta do usuário.",
+        input_schema: designs::unlink_schema,
+        run: Runner::Text(designs::unlink),
     },
     Tool {
         name: "docker_ps",

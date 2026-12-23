@@ -3,7 +3,6 @@
 
 mod detail;
 mod render;
-mod widgets;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};

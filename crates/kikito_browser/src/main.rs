@@ -8,6 +8,7 @@
 
 mod api;
 mod browser;
+mod designs;
 mod docker;
 mod kikito;
 mod mcp;

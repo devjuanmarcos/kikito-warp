@@ -1,0 +1,19 @@
+[package]
+name = "kikito_designs"
+version = "0.1.0"
+edition = "2024"
+description = "Claude artifacts and design systems linked to Kikito projects"
+authors.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

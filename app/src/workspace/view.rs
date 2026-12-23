@@ -1185,6 +1185,8 @@ pub struct Workspace {
     local_workspace_source_control_open: bool,
     local_workspace_containers: Option<ViewHandle<local_workspace::ContainersPanel>>,
     local_workspace_containers_open: bool,
+    local_workspace_designs: Option<ViewHandle<local_workspace::DesignsPanel>>,
+    local_workspace_designs_open: bool,
     local_workspace_git_amend_confirmation: bool,
     local_workspace_git_undo_confirmation: bool,
     local_workspace_git_revert_confirmation: bool,
@@ -1422,6 +1424,78 @@ impl Workspace {
             panel.update(ctx, |panel, ctx| panel.set_visible(open, ctx));
         }
         ctx.notify();
+    }
+
+    /// Shows or hides the Designs panel, creating it on first use.
+    fn set_local_workspace_designs_open(&mut self, open: bool, ctx: &mut ViewContext<Self>) {
+        let open = open && FeatureFlag::KikitoDesigns.is_enabled();
+        if open && self.local_workspace_designs.is_none() {
+            let model = self.local_workspace.clone();
+            self.local_workspace_designs = Some(
+                ctx.add_typed_action_view(|ctx| local_workspace::DesignsPanel::new(model, ctx)),
+            );
+        }
+        self.local_workspace_designs_open = open;
+        if let Some(panel) = &self.local_workspace_designs {
+            panel.update(ctx, |panel, ctx| panel.set_visible(open, ctx));
+        }
+        ctx.notify();
+    }
+
+    fn send_to_local_project_agent(
+        &mut self,
+        text: &str,
+        launch: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let model = self.local_workspace.as_ref(ctx);
+        let selected = model.selected_project();
+        let agent = std::iter::once(self.active_tab_index)
+            .chain((0..self.tabs.len()).filter(|index| *index != self.active_tab_index))
+            .filter(|index| {
+                self.tabs.get(*index).is_some_and(|tab| {
+                    local_workspace::can_activate_tab_in_selected_project(
+                        model,
+                        selected,
+                        &tab.workspace_tab_id,
+                    )
+                })
+            })
+            .find_map(|index| {
+                self.tabs[index]
+                    .pane_group
+                    .as_ref(ctx)
+                    .terminal_views(ctx)
+                    .into_iter()
+                    .find(|terminal| terminal.as_ref(ctx).active_cli_agent(ctx).is_some())
+                    .map(|terminal| (index, terminal))
+            });
+        let notice = if let Some((index, terminal)) = agent {
+            self.activate_tab(index, ctx);
+            terminal.update(ctx, |terminal, ctx| {
+                terminal.try_send_text_to_cli_agent_or_rich_input(text.to_owned(), ctx)
+            });
+            "Texto no terminal do agente. Confira e aperte Enter."
+        } else if launch {
+            self.add_local_workspace_terminal(ctx);
+            let terminal = self
+                .active_tab_pane_group()
+                .as_ref(ctx)
+                .active_session_view(ctx);
+            if let Some(terminal) = terminal {
+                terminal.update(ctx, |terminal, ctx| {
+                    terminal.set_pending_command(&format!("claude \"{text}\""), ctx)
+                });
+            }
+            "Abrindo o Claude em um terminal novo."
+        } else {
+            ctx.clipboard()
+                .write(ClipboardContent::plain_text(text.to_owned()));
+            "Nenhum agente aberto neste projeto. Texto copiado."
+        };
+        if let Some(panel) = &self.local_workspace_designs {
+            panel.update(ctx, |panel, ctx| panel.set_notice(notice, ctx));
+        }
     }
 
     fn local_workspace_home_ask_input(ctx: &mut ViewContext<Self>) -> ViewHandle<EditorView> {
@@ -2639,6 +2713,7 @@ impl Workspace {
         self.local_workspace_source_control_open = open;
         if open {
             self.set_local_workspace_containers_open(false, ctx);
+            self.set_local_workspace_designs_open(false, ctx);
             #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
             self.refresh_selected_local_workspace_git(ctx);
         } else {
@@ -7081,6 +7156,8 @@ impl Workspace {
             local_workspace_source_control_open: false,
             local_workspace_containers: None,
             local_workspace_containers_open: false,
+            local_workspace_designs: None,
+            local_workspace_designs_open: false,
             local_workspace_git_amend_confirmation: false,
             local_workspace_git_undo_confirmation: false,
             local_workspace_git_revert_confirmation: false,
@@ -28335,8 +28412,20 @@ impl TypedActionView for Workspace {
                 let open = !self.local_workspace_containers_open;
                 if open {
                     self.set_local_workspace_source_control_open(false, ctx);
+                    self.set_local_workspace_designs_open(false, ctx);
                 }
                 self.set_local_workspace_containers_open(open, ctx);
+            }
+            ToggleLocalWorkspaceDesigns => {
+                let open = !self.local_workspace_designs_open;
+                if open {
+                    self.set_local_workspace_source_control_open(false, ctx);
+                    self.set_local_workspace_containers_open(false, ctx);
+                }
+                self.set_local_workspace_designs_open(open, ctx);
+            }
+            SendToLocalProjectAgent { text, launch } => {
+                self.send_to_local_project_agent(text, *launch, ctx);
             }
             ToggleLocalWorkspaceSourceControlForProject(project_id) => {
                 if let Some(organization_id) = self
@@ -32384,6 +32473,10 @@ impl View for Workspace {
                 self.local_workspace_containers
                     .as_ref()
                     .filter(|_| self.local_workspace_containers_open)
+                    .map(|panel| ChildView::new(panel).finish()),
+                self.local_workspace_designs
+                    .as_ref()
+                    .filter(|_| self.local_workspace_designs_open)
                     .map(|panel| ChildView::new(panel).finish()),
                 *TabSettings::as_ref(app).local_workspace_tabs_in_sidebar,
                 self.local_workspace_rename_editor(app),

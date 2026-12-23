@@ -7579,13 +7579,29 @@ name = "kikito_browser"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "hex",
  "image",
+ "kikito_designs",
  "local_control",
  "reqwest",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "tungstenite",
+]
+
+[[package]]
+name = "kikito_designs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs 6.0.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
 ]
 
 [[package]]
@@ -15445,6 +15461,7 @@ dependencies = [
  "jemalloc_pprof",
  "js-sys",
  "jsonschema",
+ "kikito_designs",
  "kmeans_colors",
  "languages",
  "lasso",

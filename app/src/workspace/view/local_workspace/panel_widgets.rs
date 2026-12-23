@@ -1,21 +1,26 @@
-//! Kit pieces of the Containers panel (buttons, tags, pills), dispatching [`ContainersAction`].
+//! Kit pieces shared by the project side panels (buttons, tags, pills, inputs).
 
 use pathfinder_color::ColorU;
 use warp_core::ui::Icon;
 use warp_core::ui::theme::Fill;
+use warpui::elements::new_scrollable::{NewScrollable, ScrollableAppearance, SingleAxisConfig};
 use warpui::elements::{
-    Border, ConstrainedBox, Container, CrossAxisAlignment, Element, Flex, Hoverable,
-    MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Text,
+    Border, ClippedScrollStateHandle, ConstrainedBox, Container, CrossAxisAlignment, Element,
+    Expanded, Flex, Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement,
+    ScrollbarWidth, Text,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
+use warpui::ui_components::components::{Coords, UiComponent as _, UiComponentStyles};
+use warpui::ui_components::text_input::TextInput;
+use warpui::{Action, ViewHandle};
 
-use super::super::ws_style::{
+use super::ws_style::{
     TooltipSide, fg_overlay, neutral, radius, sized_icon, tooltip, with_tooltip,
 };
-use super::ContainersAction;
 use crate::appearance::Appearance;
+use crate::editor::EditorView;
 use crate::ui_components::kikito_style::ghost_background;
 
 pub(super) const GREEN_DOT: ColorU = ColorU {
@@ -209,12 +214,12 @@ pub(super) fn pill(appearance: &Appearance, text: &str, monospace: bool) -> Box<
 }
 
 /// Pill that toggles a log view option, highlighted while on.
-pub(super) fn toggle_pill(
+pub(super) fn toggle_pill<A: Action + Clone>(
     appearance: &Appearance,
     text: &str,
     on: bool,
     state: MouseStateHandle,
-    action: ContainersAction,
+    action: A,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
     let text = text.to_owned();
@@ -254,11 +259,11 @@ pub(super) fn toggle_pill(
 }
 
 /// 24px square button with a 14px icon; `active` keeps the hover background on.
-pub(super) fn icon_button(
+pub(super) fn icon_button<A: Action + Clone>(
     appearance: &Appearance,
     icon: Icon,
     state: MouseStateHandle,
-    action: ContainersAction,
+    action: A,
     tooltip_label: Option<&str>,
     active: bool,
 ) -> Box<dyn Element> {
@@ -297,13 +302,13 @@ pub(super) fn icon_button(
 }
 
 /// Small (24px) text button of the kit, optionally with a leading 12px icon.
-pub(super) fn button(
+pub(super) fn button<A: Action + Clone>(
     appearance: &Appearance,
     icon: Option<Icon>,
     text: &str,
     variant: ButtonVariant,
     state: MouseStateHandle,
-    action: ContainersAction,
+    action: A,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
     let text = text.to_owned();
@@ -374,12 +379,12 @@ pub(super) fn button(
 }
 
 /// Segmented control item ("Este projeto", "Todos", detail tabs).
-pub(super) fn segment(
+pub(super) fn segment<A: Action + Clone>(
     appearance: &Appearance,
     text: &str,
     on: bool,
     state: MouseStateHandle,
-    action: ContainersAction,
+    action: A,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
     let text = text.to_owned();
@@ -427,12 +432,12 @@ pub(super) fn segment(
 }
 
 /// Underlined tab of the container detail.
-pub(super) fn detail_tab(
+pub(super) fn detail_tab<A: Action + Clone>(
     appearance: &Appearance,
     text: &str,
     on: bool,
     state: MouseStateHandle,
-    action: ContainersAction,
+    action: A,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
     let text = text.to_owned();
@@ -495,4 +500,68 @@ pub(super) fn overline(appearance: &Appearance, text: &str) -> Box<dyn Element> 
         10.,
         theme.hint_text_color(theme.surface_1()),
     )
+}
+
+pub(super) fn text_input(
+    appearance: &Appearance,
+    input: &ViewHandle<EditorView>,
+    focused: bool,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(6.)
+        .with_child(sized_icon(
+            Icon::Search,
+            theme.hint_text_color(theme.background()),
+            12.,
+        ))
+        .with_child(
+            Expanded::new(
+                1.,
+                TextInput::new(
+                    input.clone(),
+                    UiComponentStyles::default()
+                        .set_height(14.)
+                        .set_padding(Coords::uniform(0.)),
+                )
+                .build()
+                .finish(),
+            )
+            .finish(),
+        )
+        .finish();
+    ConstrainedBox::new(
+        Container::new(row)
+            .with_background(theme.background())
+            .with_border(Border::all(1.).with_border_fill(if focused {
+                theme.accent()
+            } else {
+                fg_overlay(theme, 20)
+            }))
+            .with_padding_left(8.)
+            .with_padding_right(8.)
+            .with_corner_radius(radius(4.))
+            .finish(),
+    )
+    .with_height(24.)
+    .finish()
+}
+
+pub(super) fn scrollable(
+    appearance: &Appearance,
+    handle: ClippedScrollStateHandle,
+    child: Box<dyn Element>,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let background = theme.surface_1();
+    NewScrollable::vertical(
+        SingleAxisConfig::Clipped { handle, child },
+        theme.sub_text_color(background).into(),
+        theme.font_color(background).into(),
+        warpui::elements::Fill::None,
+    )
+    .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, true))
+    .finish()
 }

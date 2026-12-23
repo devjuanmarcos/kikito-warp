@@ -405,7 +405,12 @@ if ($SIGN_TOOL_CMD) {
     $ISCC_ARGS += '/DSIGN_TOOL=1'
     $ISCC_ARGS += "/Scodesign=$SIGN_TOOL_CMD"
 }
-& ISCC @ISCC_ARGS
+# The per-user Inno Setup install does not add itself to PATH.
+$ISCC = (Get-Command ISCC -ErrorAction SilentlyContinue).Source
+if (-not $ISCC) {
+    $ISCC = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+}
+& $ISCC @ISCC_ARGS
 if (-Not $?) {
     Write-Error "Failed to build $APP_NAME installer"
     exit 1

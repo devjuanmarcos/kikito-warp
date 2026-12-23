@@ -178,6 +178,13 @@ pub enum WorkspaceAction {
     ToggleLocalWorkspaceSourceControl,
     ToggleLocalWorkspaceSourceControlForProject(ProjectId),
     ToggleLocalWorkspaceContainers,
+    ToggleLocalWorkspaceDesigns,
+    /// Types text into the coding agent running in the selected project, without submitting it.
+    SendToLocalProjectAgent {
+        text: String,
+        /// Starts Claude Code with the text in a new terminal when no agent is running.
+        launch: bool,
+    },
     StageLocalGitPath(String),
     UnstageLocalGitPath(String),
     StageAllLocalGit,
@@ -1428,6 +1435,8 @@ impl WorkspaceAction {
             | ToggleLocalWorkspaceSourceControl
             | ToggleLocalWorkspaceSourceControlForProject(_)
             | ToggleLocalWorkspaceContainers
+            | ToggleLocalWorkspaceDesigns
+            | SendToLocalProjectAgent { .. }
             | StageLocalGitPath(_)
             | UnstageLocalGitPath(_)
             | StageAllLocalGit

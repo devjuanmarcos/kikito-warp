@@ -2,18 +2,14 @@
 
 use warp_core::ui::Icon;
 use warp_core::ui::theme::Fill;
+use warpui::AppContext;
 use warpui::elements::{
     Border, ConstrainedBox, Container, CrossAxisAlignment, Element, Expanded, Flex, MainAxisSize,
     ParentElement, Shrinkable,
 };
 
-use warpui::AppContext;
-
-use super::render::{
-    action_buttons, empty_log_text, log_box, remove_confirmation, scrollable, state_colors,
-    text_input,
-};
-use super::widgets::{self, AMBER_DOT, ButtonVariant, GREEN_DOT, Tone};
+use super::super::panel_widgets::{self as widgets, AMBER_DOT, ButtonVariant, GREEN_DOT, Tone};
+use super::render::{action_buttons, empty_log_text, log_box, remove_confirmation, state_colors};
 use super::{ContainersAction, ContainersPanel, DetailState, DetailTab};
 use crate::appearance::Appearance;
 use crate::containers::{
@@ -86,7 +82,7 @@ fn scrolled(
     appearance: &Appearance,
     content: Box<dyn Element>,
 ) -> Box<dyn Element> {
-    scrollable(appearance, panel.detail_scroll.clone(), content)
+    widgets::scrollable(appearance, panel.detail_scroll.clone(), content)
 }
 
 fn header(
@@ -226,7 +222,7 @@ fn logs_tab(
     appearance: &Appearance,
     app: &AppContext,
 ) -> Box<dyn Element> {
-    let input = ConstrainedBox::new(text_input(
+    let input = ConstrainedBox::new(widgets::text_input(
         appearance,
         &panel.log_filter_input,
         panel.log_filter_input.is_focused(app),

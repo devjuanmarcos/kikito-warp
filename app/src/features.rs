@@ -47,6 +47,7 @@ pub fn init_feature_flags() {
             flag.set_user_preference(false);
         }
         FeatureFlag::KikitoContainers.set_enabled(true);
+        FeatureFlag::KikitoDesigns.set_enabled(true);
         FeatureFlag::KikitoApiClient.set_enabled(true);
         // Publishes the local control plane that `kikito-browser mcp` drives.
         FeatureFlag::WarpControlCli.set_enabled(true);
