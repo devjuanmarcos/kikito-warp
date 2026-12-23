@@ -67,3 +67,10 @@ $NotesFile = "$Installer.notes.md"
 gh release create $Tag $Installer $HashFile -R $Repo --target $Commit --title "Kikito Terminal $Tag" --notes-file $NotesFile
 if (-not $?) { throw 'gh release create failed' }
 Write-Output "Published $Tag. SHA-256 $Hash"
+
+# The release is already out, so a cleanup problem must not report it as failed.
+try {
+    & "$PSScriptRoot\clean_build_artifacts.ps1"
+} catch {
+    Write-Warning "Build cleanup failed: $($_.Exception.Message)"
+}
