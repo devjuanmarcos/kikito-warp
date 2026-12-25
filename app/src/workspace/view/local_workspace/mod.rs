@@ -302,10 +302,6 @@ pub(crate) fn render(
     archive: Option<Box<dyn Element>>,
     copies: Option<Box<dyn Element>>,
     tasks: Option<Box<dyn Element>>,
-    .with_group(bindings::BindingGroup::Navigation.as_str())
-    .with_context_predicate(id!("Workspace"))]);
-
-    app.register_editable_bindings([EditableBinding::new(
     database: Option<Box<dyn Element>>,
     // Takes the place of the project's content and side panel.
     workbench: Option<Box<dyn Element>>,
@@ -362,10 +358,6 @@ pub(crate) fn render(
                 usage.is_some(),
                 archive.is_some(),
                 tasks.is_some(),
-    .with_group(bindings::BindingGroup::Navigation.as_str())
-    .with_context_predicate(id!("Workspace"))]);
-
-    app.register_editable_bindings([EditableBinding::new(
                 database.is_some(),
                 tabs_in_sidebar,
                 rename_editor,
@@ -426,11 +418,7 @@ pub(crate) fn render(
                     .or(usage)
                     .or(archive)
                     .or(copies)
-                    .or(tasks),
-    .with_group(bindings::BindingGroup::Navigation.as_str())
-    .with_context_predicate(id!("Workspace"))]);
-
-    app.register_editable_bindings([EditableBinding::new(
+                    .or(tasks)
                     .or(database),
             }
             .filter(|_| !has_workbench);
