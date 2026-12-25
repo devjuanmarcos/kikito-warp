@@ -4,6 +4,7 @@ use std::io::{self, BufRead, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
+use std::time::Instant;
 
 use serde_json::{Value, json};
 
@@ -51,12 +52,16 @@ pub fn serve(mut input: impl BufRead, output: impl Write + Send) -> io::Result<(
                 }
                 continue;
             };
+            let arrival = Instant::now();
             let turn = queue.enter(needs, browser::current_page());
             let output = &output;
             scope.spawn(move || {
                 turn.wait();
                 let reply = catch_unwind(AssertUnwindSafe(|| {
-                    browser::on_page(turn.page(), || handle_message(&message))
+                    browser::on_page(turn.page(), || {
+                        browser::arrived(arrival);
+                        handle_message(&message)
+                    })
                 }))
                 .unwrap_or_else(|_| {
                     let id = message.get("id").cloned().unwrap_or(Value::Null);

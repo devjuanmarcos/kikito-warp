@@ -174,6 +174,100 @@ fn a_click_is_retried_only_before_the_press() {
 }
 
 #[test]
+fn a_late_answer_leaves_the_result_unknown() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut target = page("mute", "https://a.dev/");
+    target.ws_url = format!("ws://{}/", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        while socket.read().is_ok() {}
+    });
+    let mut session = Session::connect(target).unwrap();
+    let mut ask = |method: &str| {
+        ACTION_DEADLINE.set(Some(Instant::now() + Duration::from_millis(100)));
+        let error = session.call(method, json!({})).unwrap_err();
+        ACTION_DEADLINE.set(None);
+        error
+    };
+    let started = Instant::now();
+    assert!(!ask("Runtime.evaluate").contains(UNKNOWN));
+    assert!(ask("Input.insertText").starts_with(UNKNOWN));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(session.spent);
+}
+
+#[test]
+fn the_time_in_line_counts() {
+    let long_ago = Instant::now().checked_sub(ACTION_LIMIT).unwrap();
+    let run = |name| {
+        arrived(long_ago);
+        limited(name, &json!({}), || Ok(ACTION_DEADLINE.get()))
+    };
+    assert!(run("browser_click").unwrap_err().contains("pode repetir"));
+    assert!(run("browser_open").unwrap().is_some());
+    assert!(run("browser_wait").unwrap().is_some());
+    assert_eq!(run("browser_batch").unwrap(), None);
+    // The first step of a batch takes the time the batch waited, and the next ones do not.
+    assert!(limited("browser_click", &json!({}), || Ok(())).is_err());
+    assert!(limited("browser_click", &json!({}), || Ok(())).is_ok());
+    assert_eq!(ACTION_DEADLINE.get(), None);
+}
+
+#[test]
+fn the_next_call_finds_the_connection_open() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut target = page("kept", "https://a.dev/");
+    target.ws_url = format!("ws://{}/", listener.local_addr().unwrap());
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = sent.clone();
+    thread::spawn(move || {
+        // Only one connection is ever accepted.
+        let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        while let Ok(Message::Text(text)) = socket.read() {
+            let request: Value = serde_json::from_str(text.as_str()).unwrap();
+            log.lock().unwrap().push((
+                request["method"].as_str().unwrap().to_owned(),
+                request["params"]["enabled"].clone(),
+            ));
+            let reply = json!({ "id": request["id"], "result": {} });
+            socket.send(Message::text(reply.to_string())).unwrap();
+        }
+    });
+    let mut session = Session::connect(target).unwrap();
+    session.kept = true;
+    session.acting = true;
+    session.probe().unwrap();
+    drop(session);
+
+    let mut session = idle::take("kept").unwrap();
+    assert!(!session.acting);
+    session.probe().unwrap();
+    let sent = sent.lock().unwrap().clone();
+    let last = |method: &str| sent.iter().rev().find(|(name, _)| name == method).unwrap();
+    assert_eq!(last(INTERCEPT_FILES).1, false);
+    assert_eq!(last(EMULATE_FOCUS).1, false);
+    assert!(sent.iter().any(|(method, _)| method == "Page.disable"));
+
+    assert!(idle::take("kept").is_none());
+    session.spent = true;
+    drop(session);
+    assert!(idle::take("kept").is_none());
+}
+
+#[test]
+fn element_numbers_only_grow() {
+    note_refs(
+        "numbered",
+        &json!({ "elements": [{ "ref": 4 }, { "ref": 9 }] }),
+    );
+    note_refs("numbered", &json!({ "states": [{ "ref": 2 }] }));
+    note_refs("numbered", &json!("nada visível mudou até agora"));
+    assert_eq!(highest_ref("numbered"), 9);
+    replace_current("numbered", "numbered again");
+    assert_eq!(highest_ref("numbered again"), 9);
+}
+
+#[test]
 fn only_dialogs_with_a_choice_follow_the_agent_setting() {
     for accept_dialogs in [false, true] {
         assert!(accepts_dialog("alert", accept_dialogs));
@@ -210,7 +304,7 @@ fn answer_to_confirm(accept_dialogs: Option<bool>) -> (Option<bool>, Vec<Value>)
     let mut session = Session::connect(target).unwrap();
     session.accept_dialogs = accept_dialogs;
     session.call("Runtime.evaluate", json!({})).unwrap();
-    (server.join().unwrap(), session.dialogs)
+    (server.join().unwrap(), std::mem::take(&mut session.dialogs))
 }
 
 #[test]
@@ -380,12 +474,14 @@ fn a_crashed_page_is_reported_at_once() {
         ] {
             socket.send(Message::text(message.to_string())).unwrap();
         }
+        while socket.read().is_ok() {}
     });
     let started = Instant::now();
     let mut session = Session::connect(target).unwrap();
     assert_eq!(session.probe().unwrap_err(), CRASHED);
     assert!(session.crashed);
     assert!(started.elapsed() < PROBE_TIMEOUT);
+    drop(session);
     server.join().unwrap();
 }
 

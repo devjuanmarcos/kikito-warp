@@ -32,7 +32,7 @@ const UNUSED: Duration = Duration::from_secs(60);
 /// How long it stays open for agents that have no page. Closing it ends their test sign-ins.
 const FORGOTTEN: Duration = Duration::from_secs(15 * 60);
 /// Below this much free memory new pages wait, before Windows starts refusing memory to programs.
-const SPARE_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
+pub(super) const SPARE_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
 
 /// How many pages may be open at once, for all agents.
 fn page_limit() -> usize {
@@ -93,7 +93,7 @@ fn end_children_with_this_process() -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn free_memory() -> u64 {
+pub(super) fn free_memory() -> u64 {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
     let mut status = MEMORYSTATUSEX {
@@ -108,7 +108,7 @@ fn free_memory() -> u64 {
 }
 
 #[cfg(not(windows))]
-fn free_memory() -> u64 {
+pub(super) fn free_memory() -> u64 {
     u64::MAX
 }
 

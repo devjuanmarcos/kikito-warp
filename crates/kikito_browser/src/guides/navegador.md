@@ -62,6 +62,9 @@ Use a aba comum quando o usuário precisa ver a página ou quando ela depende do
 
 ## Quando algo dá errado
 
+- **"O elemento 7 mudou desde a leitura":** a lista trocou o que estava naquela linha. Leia de novo e confira o número. Um `ref` nunca passa a valer para outro elemento, nem depois de navegar.
+- **"Resultado desconhecido":** a ação foi enviada e a página não confirmou. Ela pode ter sido feita: confira com `browser_read` antes de repetir. Qualquer outro erro de tempo quer dizer que a ação não chegou a ser enviada.
+- **"Não começou":** a chamada passou do prazo na fila da mesma página. Nada foi feito; pode repetir.
 - **A página mostra erro:** `browser_console({"only_errors":true})`, depois `browser_network({"only_failed":true})`.
 - **Ver o corpo de uma resposta:** pegue o `id` em `browser_network` e chame `browser_network({"id":"..."})`. Só há corpo das requisições feitas depois que você abriu ou leu a página.
 - **"A página caiu":** ela já foi recarregada. Rode `browser_read` e siga.

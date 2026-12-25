@@ -553,9 +553,11 @@ fn annotations(name: &str) -> Value {
 pub fn call(name: &str, arguments: &Value) -> Option<RichResult> {
     let tool = TOOLS.iter().find(|tool| tool.name == name)?;
     Some(
-        arguments::check(&schema(tool), arguments).and_then(|arguments| match tool.run {
-            Runner::Text(run) => run(&arguments).map(|text| vec![Content::Text(text)]),
-            Runner::Rich(run) => run(&arguments),
+        arguments::check(&schema(tool), arguments).and_then(|arguments| {
+            browser::limited(name, &arguments, || match tool.run {
+                Runner::Text(run) => run(&arguments).map(|text| vec![Content::Text(text)]),
+                Runner::Rich(run) => run(&arguments),
+            })
         }),
     )
 }

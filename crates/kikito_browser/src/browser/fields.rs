@@ -62,9 +62,11 @@ pub(crate) fn type_text(arguments: &Value) -> ToolResult {
     let mut note = None;
     match field["kind"].as_str() {
         Some("select") => {
+            session.acted = true;
             session.run(&format!("__kikito.choose({element}, {})", js_string(text)))?;
         }
         Some("native") => {
+            session.acted = true;
             session.run(&format!("__kikito.assign({element}, {})", js_string(text)))?;
         }
         Some("text" | "editable") => {

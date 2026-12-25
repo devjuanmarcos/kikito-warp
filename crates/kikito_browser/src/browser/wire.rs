@@ -125,8 +125,8 @@ pub(super) fn dial(address: &str) -> Result<(Incoming, Outgoing), String> {
         .map_err(|err| failed(err.to_string()))
 }
 
-/// Accepts a client that asks for a path `admits` knows, and returns that path. Web pages can reach this machine too, but they always send
-/// their origin, which scripts do not.
+/// Accepts a client that asks for a path `admits` knows, and returns that path. Web pages can reach
+/// this machine too, but they always send their origin, which scripts do not.
 pub(super) fn welcome(
     stream: TcpStream,
     admits: impl Fn(&str) -> bool,
@@ -152,6 +152,8 @@ pub(super) fn welcome(
 }
 
 type Answer = Result<Value, String>;
+
+pub(super) const NO_ANSWER: &str = "a página não respondeu";
 
 /// Commands sent over a connection whose answers another thread reads.
 pub(super) struct Commands {
@@ -209,7 +211,7 @@ impl Commands {
         self.send(method, params, session, answer)?;
         answered
             .recv_timeout(timeout)
-            .map_err(|_| "a página não respondeu".to_owned())?
+            .map_err(|_| NO_ANSWER.to_owned())?
     }
 
     /// Hands `message` to whoever asked for it. Returns whether it answers one of these commands.

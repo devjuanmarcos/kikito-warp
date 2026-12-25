@@ -10,7 +10,8 @@ use image::{ImageFormat, RgbaImage, imageops};
 use serde_json::{Value, json};
 
 use super::{
-    Session, has_element, is_apart, locate_element, pages, screen, session, target_expression,
+    Session, has_element, heavy, is_apart, locate_element, pages, screen, session,
+    target_expression,
 };
 use crate::tools::{Content, RichResult, flag};
 
@@ -232,6 +233,7 @@ pub(crate) fn screenshot(arguments: &Value) -> RichResult {
     }
     let mut session = session(arguments)?;
     ensure_visible(&mut session, arguments)?;
+    let _place = heavy::place();
     let mut contents = Vec::new();
     let mut failure = None;
     for screen in &screens {

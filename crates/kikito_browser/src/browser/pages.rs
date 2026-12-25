@@ -12,7 +12,7 @@ use local_control::{ActionKind, TargetSelector};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::screen;
+use super::{idle, screen};
 
 /// Kikito keeps a page running for a few minutes after each request, so asking on every call would
 /// only slow the agent down.
@@ -62,6 +62,7 @@ pub(super) fn latest(target: &str) -> String {
 }
 
 pub(super) fn forget(target: &str) {
+    idle::forget(target);
     if let Ok(mut opened) = OPENED.lock() {
         opened.retain(|page| page.target != target);
     }

@@ -168,6 +168,13 @@ fn agents_share_the_browser_and_nothing_else() {
     assert_eq!(screen["screen"]["width"], 500, "{screen}");
 
     let started = Instant::now();
+    for _ in 0..50 {
+        ana.call("browser_eval", json!({ "expression": "1" }))
+            .unwrap();
+    }
+    log(&format!("cada browser_eval: {:?}", started.elapsed() / 50));
+
+    let started = Instant::now();
     bia.json("browser_open", json!({ "url": site, "test": true }));
     log(&format!(
         "primeira aba de outro agente: {:?}",

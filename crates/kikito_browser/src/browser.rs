@@ -9,6 +9,8 @@ mod broker;
 mod capture;
 mod edge;
 mod fields;
+mod heavy;
+mod idle;
 mod keys;
 mod pages;
 mod playwright;
@@ -18,7 +20,8 @@ mod testing;
 mod watch;
 mod wire;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::net::TcpStream;
@@ -60,6 +63,10 @@ static CURRENT_TARGET: Mutex<Option<String>> = Mutex::new(None);
 thread_local! {
     /// The current page as the call on this thread sees it, whatever other calls open meanwhile.
     static CALL_TARGET: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// When the call on this thread arrived, until its first action takes it.
+    static ARRIVAL: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// When the action on this thread has to answer.
+    static ACTION_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// Runs `call` with `page` as its current page.
@@ -68,6 +75,113 @@ pub(crate) fn on_page<T>(page: Option<String>, call: impl FnOnce() -> T) -> T {
     let result = call();
     CALL_TARGET.set(before);
     result
+}
+
+/// The call this thread is about to run arrived at `when` and may have waited in line since.
+pub(crate) fn arrived(when: Instant) {
+    ARRIVAL.set(Some(when));
+}
+
+const ACTION_LIMIT: Duration = Duration::from_secs(60);
+/// For actions that may wait for a place in the test browser, or take several captures.
+const LONG_ACTION_LIMIT: Duration = Duration::from_secs(120);
+
+/// How long the tool `name` has to answer. `None` for those that act through others or not at all.
+fn action_limit(name: &str, arguments: &Value) -> Option<Duration> {
+    match name {
+        "browser_batch" | "browser_playwright" | "browser_status" => None,
+        "browser_wait" => Some(wait_timeout(arguments) + COMMAND_TIMEOUT),
+        "browser_open" | "browser_screenshot" | "browser_close" => Some(LONG_ACTION_LIMIT),
+        name if name.starts_with("browser_") => Some(ACTION_LIMIT),
+        _ => None,
+    }
+}
+
+/// Runs the tool `name` with a single deadline for everything it does, counting its time in line.
+pub(crate) fn limited<T>(
+    name: &str,
+    arguments: &Value,
+    call: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let Some(limit) = action_limit(name, arguments) else {
+        return call();
+    };
+    let now = Instant::now();
+    // The agent chose how long a wait takes, and that is about the page.
+    let start = ARRIVAL
+        .take()
+        .filter(|_| name != "browser_wait")
+        .unwrap_or(now);
+    let deadline = start + limit;
+    if now >= deadline {
+        return Err(format!(
+            "{name} não começou: passou {}s na fila, atrás de outras chamadas na mesma página. \
+             Nada foi feito; pode repetir.",
+            limit.as_secs()
+        ));
+    }
+    let before = ACTION_DEADLINE.replace(Some(deadline));
+    let result = call();
+    ACTION_DEADLINE.set(before);
+    result
+}
+
+const UNKNOWN: &str = "resultado desconhecido";
+
+/// The error of an action that was sent and may have been done.
+fn unknown(error: String) -> String {
+    if error.starts_with(UNKNOWN) {
+        return error;
+    }
+    format!(
+        "{UNKNOWN}: a ação foi enviada, mas a página não confirmou ({error}). Ela pode ter sido \
+         feita; confira com browser_read antes de repetir."
+    )
+}
+
+/// Whether repeating `method` could do something twice.
+fn is_action(method: &str, params: &Value) -> bool {
+    match method {
+        "Input.dispatchMouseEvent" => params["type"] != "mouseMoved",
+        "Input.dispatchKeyEvent"
+        | "Input.insertText"
+        | "DOM.setFileInputFiles"
+        | "Page.navigate"
+        | "Page.navigateToHistoryEntry"
+        | "Page.reload" => true,
+        _ => false,
+    }
+}
+
+/// The highest element number given on each page.
+static HIGHEST_REF: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
+
+fn highest_ref(target: &str) -> u64 {
+    HIGHEST_REF
+        .lock()
+        .ok()
+        .and_then(|highest| highest.get(target).copied())
+        .unwrap_or_default()
+}
+
+fn raise_refs(target: &str, given: u64) {
+    if let Ok(mut highest) = HIGHEST_REF.lock() {
+        let highest = highest.entry(target.to_owned()).or_default();
+        *highest = given.max(*highest);
+    }
+}
+
+/// Notes the element numbers in what the page answered.
+fn note_refs(target: &str, answer: &Value) {
+    let given = ["elements", "elements_added", "states"]
+        .into_iter()
+        .filter_map(|list| answer[list].as_array())
+        .flatten()
+        .filter_map(|element| element["ref"].as_u64())
+        .max();
+    if let Some(given) = given {
+        raise_refs(target, given);
+    }
 }
 
 // --- Endpoint discovery ---------------------------------------------------------------------
@@ -207,8 +321,14 @@ fn list_pages(endpoint: &str) -> Result<Vec<PageTarget>, String> {
 
 // --- CDP session ----------------------------------------------------------------------------
 
+type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
+
+const INTERCEPT_FILES: &str = "Page.setInterceptFileChooserDialog";
+const EMULATE_FOCUS: &str = "Emulation.setFocusEmulationEnabled";
+
 struct Session {
-    socket: WebSocket<MaybeTlsStream<TcpStream>>,
+    /// Present until the session ends.
+    socket: Option<Socket>,
     next_id: u64,
     target: PageTarget,
     /// How to answer JavaScript dialogs the agent's own action opens; `None` leaves them to the user.
@@ -225,6 +345,37 @@ struct Session {
     /// Another document or address arrived since [`Session::mark`].
     arrived: bool,
     loaded: bool,
+    /// Takes input as if the page had the focus, and keeps its file pickers from opening.
+    acting: bool,
+    /// Something was sent that must not be repeated without looking at the page.
+    acted: bool,
+    /// Leaves the connection for the next call.
+    kept: bool,
+    /// The connection dropped or still owes an answer, so it is of no use to another call.
+    spent: bool,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if !self.kept || self.spent || self.crashed || thread::panicking() {
+            return;
+        }
+        // Between calls the page is the user's: dialogs and file pickers have to open for them.
+        let acting: &[&str] = if self.acting {
+            &[INTERCEPT_FILES, EMULATE_FOCUS]
+        } else {
+            &[]
+        };
+        let rested = acting
+            .iter()
+            .try_for_each(|method| self.send(method, json!({ "enabled": false })).map(|_| ()))
+            .and_then(|()| self.send("Page.disable", json!({})));
+        if rested.is_ok()
+            && let Some(socket) = self.socket.take()
+        {
+            idle::keep(self.target.clone(), socket, self.next_id);
+        }
+    }
 }
 
 /// How long after a click or key a page may still start to navigate because of it.
@@ -256,9 +407,13 @@ impl Session {
                 .set_read_timeout(Some(COMMAND_TIMEOUT))
                 .map_err(|err| err.to_string())?;
         }
-        Ok(Self {
-            socket,
-            next_id: 0,
+        Ok(Self::over(target, socket, 0))
+    }
+
+    fn over(target: PageTarget, socket: Socket, next_id: u64) -> Self {
+        Self {
+            socket: Some(socket),
+            next_id,
             target,
             accept_dialogs: None,
             dialogs: Vec::new(),
@@ -268,28 +423,49 @@ impl Session {
             leaving: false,
             arrived: false,
             loaded: false,
-        })
+            acting: false,
+            acted: false,
+            kept: false,
+            spent: false,
+        }
     }
 
     /// Fails fast when the page is stuck, and has its dialogs reported from then on.
     fn probe(&mut self) -> Result<(), String> {
         // Reports at once a page that has already crashed, which answers nothing else.
-        let _ = self.call_within("Inspector.enable", json!({}), PROBE_TIMEOUT);
+        self.send("Inspector.enable", json!({}))?;
+        let enabled = self.send("Page.enable", json!({}))?;
+        let mut last = None;
+        if self.acting {
+            // Input to a page without the focus is dropped, and its window may well be behind
+            // another.
+            for method in [EMULATE_FOCUS, INTERCEPT_FILES] {
+                last = Some((method, self.send(method, json!({ "enabled": true }))?));
+            }
+        }
+        let answer = self.answer(enabled, "Page.enable", PROBE_TIMEOUT);
         if self.crashed {
             return Err(CRASHED.to_owned());
         }
-        self.call_within("Page.enable", json!({}), PROBE_TIMEOUT)
-            .map(|_| ())
-            .map_err(|error| {
-                if error.contains("tempo esgotado") {
-                    "a página não responde: há um diálogo aberto nela (alert, confirm) ou um \
+        answer.map_err(|error| {
+            if error.contains("tempo esgotado") {
+                "a página não responde: há um diálogo aberto nela (alert, confirm) ou um \
                      script que não termina. Peça ao usuário para fechar o diálogo, ou feche a \
                      aba com browser_close e abra outra."
-                        .to_owned()
-                } else {
-                    error
-                }
-            })
+                    .to_owned()
+            } else {
+                error
+            }
+        })?;
+        // Whatever came before that answer is from an earlier call.
+        self.leaving = false;
+        self.arrived = false;
+        self.loaded = false;
+        self.file_chooser = None;
+        if let Some((method, id)) = last {
+            let _ = self.answer(id, method, PROBE_TIMEOUT);
+        }
+        Ok(())
     }
 
     /// Reloads a crashed page, which starts a new process for it.
@@ -305,6 +481,8 @@ impl Session {
         self.call_within("Page.reload", json!({}), PROBE_TIMEOUT)
             .map_err(failed)?;
         self.wait_until_loaded(DEFAULT_WAIT);
+        // The reload was not what the agent asked for.
+        self.acted = false;
         self.call_within("Page.enable", json!({}), PROBE_TIMEOUT)
             .map(|_| ())
             .map_err(failed)
@@ -321,15 +499,8 @@ impl Session {
             "message": dialog["message"],
             "accepted": accept,
         }));
-        self.next_id += 1;
-        let answer = json!({
-            "id": self.next_id,
-            "method": "Page.handleJavaScriptDialog",
-            "params": { "accept": accept },
-        });
-        self.socket
-            .send(Message::text(answer.to_string()))
-            .map_err(|err| format!("Page.handleJavaScriptDialog: {err}"))
+        self.send("Page.handleJavaScriptDialog", json!({ "accept": accept }))
+            .map(|_| ())
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
@@ -337,7 +508,7 @@ impl Session {
     }
 
     fn stream(&self) -> Option<&TcpStream> {
-        match self.socket.get_ref() {
+        match self.socket.as_ref()?.get_ref() {
             MaybeTlsStream::Plain(stream) => Some(stream),
             _ => None,
         }
@@ -353,7 +524,10 @@ impl Session {
             }
         }
         let read = loop {
-            match self.socket.read() {
+            let Some(socket) = &mut self.socket else {
+                break Err(tungstenite::Error::ConnectionClosed);
+            };
+            match socket.read() {
                 Ok(message) => break Ok(Some(message)),
                 Err(tungstenite::Error::Io(error))
                     if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
@@ -420,26 +594,57 @@ impl Session {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
+        let id = self.send(method, params)?;
+        self.answer(id, method, timeout)
+    }
+
+    /// The error of a connection that can no longer tell what happened on the page.
+    fn lost(&mut self, method: &str, error: &str) -> String {
+        self.spent = true;
+        let error = format!("{method}: {error}");
+        if self.acted { unknown(error) } else { error }
+    }
+
+    /// Sends a command and returns the id of its answer.
+    fn send(&mut self, method: &str, params: Value) -> Result<u64, String> {
+        // Nothing new starts once the action is out of time.
+        if ACTION_DEADLINE
+            .get()
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            return Err(self.lost(method, "tempo esgotado para a ação"));
+        }
         self.next_id += 1;
         let id = self.next_id;
+        self.acted |= is_action(method, &params);
         let request = json!({ "id": id, "method": method, "params": params });
-        self.socket
-            .send(Message::text(request.to_string()))
-            .map_err(|err| format!("{method}: {err}"))?;
-        let deadline = Instant::now() + timeout;
+        let sent = match &mut self.socket {
+            Some(socket) => socket.send(Message::text(request.to_string())),
+            None => Err(tungstenite::Error::ConnectionClosed),
+        };
+        sent.map_err(|err| self.lost(method, &err.to_string()))?;
+        Ok(id)
+    }
+
+    fn answer(&mut self, id: u64, method: &str, timeout: Duration) -> Result<Value, String> {
+        let now = Instant::now();
+        let deadline = ACTION_DEADLINE
+            .get()
+            .map_or(now + timeout, |deadline| deadline.min(now + timeout));
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let reply = if left.is_zero() {
                 None
             } else {
                 self.receive(left)
-                    .map_err(|error| format!("{method}: {error}"))?
+                    .map_err(|error| self.lost(method, &error))?
             };
             let Some(reply) = reply else {
-                return Err(format!("{method}: tempo esgotado ({}s)", timeout.as_secs()));
+                let waited = now.elapsed().as_secs();
+                return Err(self.lost(method, &format!("tempo esgotado ({waited}s)")));
             };
-            if self.crashed && method != "Inspector.enable" {
-                return Err(format!("{method}: {CRASHED}"));
+            if self.crashed {
+                return Err(self.lost(method, CRASHED));
             }
             if reply["id"].as_u64() != Some(id) {
                 continue;
@@ -460,12 +665,18 @@ impl Session {
         let dialogs = std::mem::take(&mut self.dialogs);
         let file_chooser = self.file_chooser.take();
         let recovered = self.recovered;
+        let (acting, acted, kept) = (self.acting, self.acted, self.kept);
+        self.spent = true;
         *self = Self::connect(self.target.clone())?;
+        self.acting = acting;
+        self.acted = acted;
+        self.kept = kept;
         self.accept_dialogs = accept_dialogs;
         self.dialogs = dialogs;
-        self.file_chooser = file_chooser;
         self.recovered = recovered;
-        self.probe()
+        self.probe()?;
+        self.file_chooser = file_chooser;
+        Ok(())
     }
 
     /// Evaluates `expression` in the page and returns its JSON value.
@@ -518,6 +729,8 @@ impl Session {
 
     /// The DevTools handle of the element `expression` evaluates to.
     fn handle(&mut self, expression: &str) -> Result<Value, String> {
+        // The page keeps the element for as long as the connection that asked for it lasts.
+        self.kept = false;
         let result = self.call(
             "Runtime.evaluate",
             json!({ "expression": with_helpers(expression) }),
@@ -570,7 +783,8 @@ impl Session {
     /// Takes note of what the page shows, for [`Session::outcome`] to compare after an action.
     fn mark(&mut self) {
         self.arrived = false;
-        let _ = self.run("__kikito.mark()");
+        let first = highest_ref(&self.target.id);
+        let _ = self.run(&format!("__kikito.mark({first})"));
     }
 
     /// The page after an action, with what changed on it.
@@ -583,7 +797,10 @@ impl Session {
             Ok(Value::Null) => {
                 info["changed"] = json!("Outra página foi carregada: leia com browser_read.");
             }
-            Ok(changed) => info["changed"] = changed,
+            Ok(changed) => {
+                note_refs(&self.target.id, &changed);
+                info["changed"] = changed;
+            }
             Err(_) => {}
         }
         info
@@ -637,6 +854,7 @@ fn remember(target: &str) {
 
 /// Keeps the current page current after Kikito gave its tab another page.
 fn replace_current(released: &str, page: &str) {
+    raise_refs(page, highest_ref(released));
     if CALL_TARGET.with_borrow(|current| current.as_deref() == Some(released)) {
         CALL_TARGET.set(Some(page.to_owned()));
     }
@@ -690,6 +908,7 @@ fn choose_page<'a>(
 /// from opening, and it takes input as if it had the focus.
 fn acting_session(arguments: &Value) -> Result<Session, String> {
     let mut session = find_session(arguments)?;
+    session.acting = true;
     if let Err(error) = session.probe() {
         if !session.crashed {
             return Err(error);
@@ -698,13 +917,6 @@ fn acting_session(arguments: &Value) -> Result<Session, String> {
         return Err(RELOADED.to_owned());
     }
     session.accept_dialogs = Some(flag(arguments, "accept_dialogs"));
-    // Input to a page without the focus is dropped, and its window may well be behind another.
-    for method in [
-        "Emulation.setFocusEmulationEnabled",
-        "Page.setInterceptFileChooserDialog",
-    ] {
-        let _ = session.call(method, json!({ "enabled": true }));
-    }
     Ok(session)
 }
 
@@ -743,14 +955,22 @@ fn find_session(arguments: &Value) -> Result<Session, String> {
     {
         return test_session(page);
     }
-    let (_, mut pages) = live_pages(arguments)?;
-    if pages.is_empty() && external {
-        return Err("Esse navegador não tem nenhuma página aberta.".to_owned());
-    }
     let mut wanted = string_arg(arguments, "target_id")
         .map(str::to_owned)
         .or_else(remembered)
         .map(|target| pages::latest(&target));
+    if !external
+        && let Some(target) = &wanted
+        && let Some(session) = idle::take(target)
+    {
+        pages::claim(target)?;
+        watch::watch(&session.target);
+        return Ok(session);
+    }
+    let (_, mut pages) = live_pages(arguments)?;
+    if pages.is_empty() && external {
+        return Err("Esse navegador não tem nenhuma página aberta.".to_owned());
+    }
     let mut reloading = false;
     if !external {
         let Some(target) = &wanted else {
@@ -776,6 +996,7 @@ fn find_session(arguments: &Value) -> Result<Session, String> {
         }
         watch::watch(page);
         let mut session = Session::connect(page.clone())?;
+        session.kept = !external;
         if reloading {
             session.wait_until_loaded(DEFAULT_WAIT);
         }
@@ -799,11 +1020,16 @@ fn find_session(arguments: &Value) -> Result<Session, String> {
 
 fn test_session(page: PageTarget) -> Result<Session, String> {
     watch::watch(&page);
+    if let Some(session) = idle::take(&page.id) {
+        return Ok(session);
+    }
     let target = page.id.clone();
-    Session::connect(page).map_err(|_| {
+    let mut session = Session::connect(page).map_err(|_| {
         testing::forget(&target);
         format!("a aba de teste {target} não existe mais. Abra outra com browser_open.")
-    })
+    })?;
+    session.kept = true;
+    Ok(session)
 }
 
 fn pretty(value: &Value) -> ToolResult {
@@ -911,6 +1137,7 @@ pub(crate) fn open_test_page(url: &str, context: &str) -> Result<String, String>
         return Err(LOCAL_FILE.to_owned());
     }
     let page = testing::open(context)?;
+    let _place = heavy::place();
     let target = page.id.clone();
     let loaded = test_session(page).and_then(|mut session| {
         session.probe()?;
@@ -972,6 +1199,7 @@ pub(crate) fn open(arguments: &Value) -> ToolResult {
     if is_local_file(url) {
         return Err(LOCAL_FILE.to_owned());
     }
+    let _place = heavy::place();
     let target = pages::open(url, &arguments["instance_id"])?;
     remember(&target);
     if flag(arguments, "show") {
@@ -1036,7 +1264,13 @@ pub(crate) fn cdp(arguments: &Value) -> ToolResult {
     let session = session(arguments)?;
     let watcher = watch::watcher(&session.target.id)
         .ok_or("a página acabou de fechar; abra outra com browser_open")?;
-    pretty(&watcher.ask(method, params)?)
+    pretty(&watcher.ask(method, params).map_err(|error| {
+        if error == wire::NO_ANSWER {
+            unknown(error)
+        } else {
+            error
+        }
+    })?)
 }
 
 /// Schemes passed through as typed; anything else is a host, given `http://` when local.
@@ -1117,6 +1351,7 @@ pub(crate) fn navigate(arguments: &Value) -> ToolResult {
     let mut session = session(arguments)?;
     session.accept_dialogs = Some(false);
     session.arrived = false;
+    let _place = heavy::place();
     match url {
         "back" => step_history(&mut session, -1)?,
         "forward" => step_history(&mut session, 1)?,
@@ -1139,10 +1374,12 @@ pub(crate) fn read(arguments: &Value) -> ToolResult {
     };
     let offset = arguments["offset"].as_u64().unwrap_or_default();
     let query = js_string(string_arg(arguments, "query").unwrap_or_default());
+    let first = highest_ref(&session.target.id);
     let mut page = session.run(&format!(
         "__kikito.read({{ offset: {offset}, query: {query}, scope: {scope}, \
-         maxText: {MAX_PAGE_TEXT}, maxElements: {MAX_ELEMENTS} }})"
+         maxText: {MAX_PAGE_TEXT}, maxElements: {MAX_ELEMENTS}, first: {first} }})"
     ))?;
+    note_refs(&session.target.id, &page);
     page["target_id"] = json!(session.target.id);
     if session.recovered {
         page["note"] = json!(RELOADED);
@@ -1190,12 +1427,7 @@ fn gesture_at(session: &mut Session, x: f64, y: f64, gesture: Gesture) -> Result
         .iter()
         .flat_map(|count| [("mousePressed", *count), ("mouseReleased", *count)])
         .try_for_each(|(kind, count)| dispatch(session, kind, button, count))
-        .map_err(|error| {
-            format!(
-                "o clique foi enviado, mas a página não confirmou ({error}). Ela pode ter navegado \
-                 ou aberto um diálogo; confira com browser_read antes de clicar de novo."
-            )
-        })
+        .map_err(unknown)
 }
 
 /// Where an element sits on screen, in CSS pixels.
@@ -1244,11 +1476,14 @@ fn is_final(expression: &str, error: &str) -> bool {
             .any(|lookup| expression.starts_with(lookup))
 }
 
-/// Waits until the element of `expression` exists.
+/// Waits until the element of `expression` exists, and refuses a number whose element is now about
+/// something else.
 fn await_element(session: &mut Session, expression: &str) -> Result<(), String> {
+    let by_number =
+        expression.starts_with("__kikito.find(") && !expression.starts_with("__kikito.find(null");
     let deadline = Instant::now() + ELEMENT_WAIT;
     loop {
-        match session.run(&format!("!!{expression}")) {
+        match session.run(&format!("__kikito.same({expression}, {by_number})")) {
             Ok(_) => return Ok(()),
             Err(error)
                 if session.crashed || is_final(expression, &error) || Instant::now() > deadline =>
@@ -1343,6 +1578,7 @@ pub(crate) fn click(arguments: &Value) -> ToolResult {
         match (&place.cover, gesture) {
             (None, _) => gesture_at(&mut session, place.x, place.y, gesture)?,
             (Some(cover), Gesture::Click) => {
+                session.acted = true;
                 session.run(&format!("__kikito.click({element})"))?;
                 note = Some(format!(
                     "{cover} estava na frente, então o clique foi feito por JavaScript. Se nada \
@@ -1451,6 +1687,7 @@ fn received_key(session: &mut Session) -> Result<Received, String> {
 pub(crate) fn eval(arguments: &Value) -> ToolResult {
     let expression = required_string(arguments, "expression")?;
     let mut session = acting_session(arguments)?;
+    session.acted = true;
     let value = session.eval(expression)?;
     let output = match value {
         Value::String(text) => truncate_output(text),
@@ -1466,7 +1703,7 @@ pub(crate) fn eval(arguments: &Value) -> ToolResult {
 }
 
 pub(crate) fn console(arguments: &Value) -> ToolResult {
-    let session = session(arguments)?;
+    let mut session = session(arguments)?;
     let only_errors = flag(arguments, "only_errors");
     let entries: Vec<Value> = watch::watcher(&session.target.id)
         .map(|watcher| {
@@ -1479,7 +1716,7 @@ pub(crate) fn console(arguments: &Value) -> ToolResult {
         .collect();
     let mut report = json!({
         "target_id": session.target.id,
-        "url": session.target.url,
+        "url": session.page_info()["url"],
         "entries": entries,
     });
     if entries.is_empty() {
@@ -1617,6 +1854,7 @@ fn close_page(arguments: &Value) -> ToolResult {
         return Ok(format!("Aba de teste {} fechada.", page.id));
     }
     let mut session = find_session(arguments)?;
+    session.kept = false;
     let (endpoint, _) = live_pages(arguments)?;
     let target = session.target.id.clone();
     if is_external(arguments) || session.probe().is_err() {

@@ -1,5 +1,5 @@
 if (!window.__kikito) {
-  const kikito = { refs: [], key: null, before: null, picked: null };
+  const kikito = { refs: [], base: null, key: null, before: null, picked: null, touched: null };
   Object.defineProperty(window, '__kikito', { value: kikito, enumerable: false });
 
   const INTERACTIVE = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],' +
@@ -110,20 +110,59 @@ if (!window.__kikito) {
   const kindOf = el => [el.tagName, el.getAttribute('type') || el.getAttribute('role') || '', label(el),
     el.id, el.getAttribute('name') || '', el.getAttribute('href') || ''].join('\u0001');
 
+  const rowText = el => clean(el.closest(REPEATED)?.textContent, 300);
+
   // What tells an element from the others, including the row or item it is in.
-  const signature = el => `${kindOf(el)}\u0001${clean(el.closest(REPEATED)?.textContent, 300)}`;
+  const signature = el => `${kindOf(el)}\u0001${rowText(el)}`;
+
+  // Lists that recycle their rows show another item in the same element. Its own name is left out:
+  // a button may well go from "Seguir" to "Seguindo".
+  const subject = el => `${el.getAttribute('href') || ''}\u0001${rowText(el)}`;
+
+  // Numbers go on from those of the documents this page had before, so an old one never names an
+  // element of this one.
+  kikito.start = first => { kikito.base ??= first; };
+  const entryOf = ref => kikito.refs[ref - 1 - kikito.base];
 
   // An element keeps its number for as long as the document lasts.
   const numbers = new WeakMap();
   const number = el => {
-    if (!numbers.has(el)) numbers.set(el, kikito.refs.push({ el: new WeakRef(el), signature: null }));
+    if (!numbers.has(el)) {
+      const place = kikito.refs.push({ el: new WeakRef(el), signature: null, subject: subject(el) });
+      numbers.set(el, kikito.base + place);
+    }
     return numbers.get(el);
+  };
+
+  // Notes the element about to be used. One named by number has to be about what it was when the
+  // agent read it.
+  kikito.same = (el, byNumber) => {
+    const ref = byNumber ? numbers.get(el) : null;
+    if (ref && entryOf(ref).subject !== subject(el)) {
+      const row = clean(rowText(el), 80);
+      throw new Error(`o elemento ${ref} mudou desde a leitura: agora é ${describe(el)}`
+        + `${row ? ` em "${row}"` : ''}. Rode browser_read e confira o número`);
+    }
+    kikito.touched = el;
+    return true;
+  };
+
+  // The agent is told what its own action changed around the element it used.
+  const acknowledge = () => {
+    const el = kikito.touched;
+    kikito.touched = null;
+    if (!el) return;
+    const row = el.closest(REPEATED);
+    for (const entry of kikito.refs) {
+      const other = entry.el.deref();
+      if (other && (other === el || row?.contains(other))) entry.subject = subject(other);
+    }
   };
 
   // Pages often replace an element by an equal one. Only one that had no equal when it was read
   // can be found again: with two alike, the number could end up on the wrong one.
   const again = ref => {
-    const entry = kikito.refs[ref - 1];
+    const entry = entryOf(ref);
     if (!entry?.signature) return null;
     const alike = [];
     for (const el of interactive(document)) if (signature(el) === entry.signature) alike.push(el);
@@ -135,7 +174,7 @@ if (!window.__kikito) {
 
   kikito.find = (ref, selector) => {
     if (ref !== null) {
-      const known = kikito.refs[ref - 1]?.el.deref();
+      const known = entryOf(ref)?.el.deref();
       const el = known?.isConnected ? known : again(ref);
       if (!el) {
         throw new Error(`o elemento ${ref} não existe mais nesta página: rode browser_read e use os números novos`);
@@ -207,7 +246,8 @@ if (!window.__kikito) {
     multiple: !!el.multiple,
   });
 
-  kikito.read = ({ offset, query, scope, maxText, maxElements }) => {
+  kikito.read = ({ offset, query, scope, maxText, maxElements, first }) => {
+    kikito.start(first);
     const base = scope || document;
     const wanted = plain(query);
     const elements = [];
@@ -244,7 +284,9 @@ if (!window.__kikito) {
     }
     // A partial reading does not know whether there are equal elements elsewhere.
     for (const [ref, own] of listed) {
-      kikito.refs[ref - 1].signature = !scope && alike.get(own) === 1 ? own : null;
+      const entry = entryOf(ref);
+      entry.signature = !scope && alike.get(own) === 1 ? own : null;
+      entry.subject = subject(entry.el.deref());
     }
     const text = fullText(base);
     const page = {
@@ -387,13 +429,18 @@ if (!window.__kikito) {
     observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
   });
 
-  kikito.mark = () => { kikito.before = survey(); return true; };
+  kikito.mark = first => {
+    kikito.start(first);
+    kikito.before = survey();
+    return true;
+  };
 
   // What the page shows now that it did not at `mark`, and the reverse.
   kikito.changes = async () => {
     const before = kikito.before;
     kikito.before = null;
     await quiet();
+    acknowledge();
     const now = survey();
     const result = {};
     const added = beyond(now.lines, before.lines);

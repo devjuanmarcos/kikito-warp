@@ -85,7 +85,8 @@ const PAGE: &str = r#"<!doctype html><meta charset=utf-8><title>Teste</title>
 <span id=lugar><button>Enviar</button></span>
 <a href="/devagar">Devagar</a>
 <input id=nome style="position:absolute;left:100px;top:200px;width:200px;height:30px">
-<p id=aviso></p>"#;
+<p id=aviso></p>
+<table><tr><td id=quem>Ana</td><td><button>Excluir</button></td></tr></table>"#;
 
 /// A site where `/devagar` takes a while to answer.
 pub(super) fn site() -> String {
@@ -157,6 +158,22 @@ fn the_tools_drive_a_real_browser() {
     run(click, json!({ "ref": number("Trocar") }));
     run(click, json!({ "ref": number("Enviar") }));
     assert_eq!(run(read, json!({}))["elements"], page["elements"]);
+
+    // The row shows someone else, and later the document is another one.
+    let refused = |number: &Value| {
+        click(&json!({ "endpoint": browser.endpoint, "target_id": target, "ref": number }))
+            .unwrap_err()
+    };
+    run(eval, json!({ "expression": "quem.textContent = 'Bia'" }));
+    let error = refused(&number("Excluir"));
+    assert!(error.contains("mudou") && error.contains("Bia"), "{error}");
+    run(read, json!({}));
+    run(click, json!({ "ref": number("Excluir") }));
+    run(navigate, json!({ "url": "reload" }));
+    let reloaded = run(read, json!({}));
+    assert!(reloaded["elements"][0]["ref"].as_u64() > number("Excluir").as_u64());
+    let error = refused(&number("Salvar"));
+    assert!(error.contains("não existe mais"), "{error}");
 
     let typed = run(type_text, json!({ "x": 150, "y": 215, "text": "Ana" }));
     assert_eq!(typed["value"], "Ana", "{typed}");

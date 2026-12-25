@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::PageTarget;
 use super::broker::{self, PLACE_TIMEOUT, READY, TAKEN};
 use super::wire::{self, Commands};
+use super::{PageTarget, idle};
 use crate::update::spawn_detached;
 
 /// The browser may have to start.
@@ -197,6 +197,7 @@ fn note(client: &Client, target: &str) -> PageTarget {
 }
 
 pub(super) fn forget(target: &str) {
+    idle::forget(target);
     PAGES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -204,6 +205,7 @@ pub(super) fn forget(target: &str) {
 }
 
 fn forget_all() {
+    idle::forget_all();
     PAGES.lock().unwrap_or_else(PoisonError::into_inner).clear();
 }
 
