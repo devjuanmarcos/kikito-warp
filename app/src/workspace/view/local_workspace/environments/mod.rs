@@ -40,9 +40,8 @@ use self::logs::{EnvironmentLogs, KEPT_LINES, LogsEvent, ServiceLog, joined_text
 pub(super) use self::render::{GRAY_DOT, RED_DOT};
 pub(crate) use self::run::ServiceLaunch;
 use self::run::{
-    ActiveEnvironment, CommandProgress, Overall, Phase, Preflight, Restarts, ServiceRun, Step,
-    can_start, command_progress, commands_in, containers_of, last_run, new_lines, next_step,
-    overall, phase_from_containers, preflight, probe,
+    ActiveEnvironment, Overall, Phase, Preflight, Restarts, ServiceRun, Step, can_start,
+    containers_of, new_lines, next_step, overall, phase_from_containers, preflight, probe,
 };
 pub(super) use self::run::{CommandProgress, command_progress, commands_in, last_run};
 use self::screen::{Screen, Showing};
