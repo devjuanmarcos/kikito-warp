@@ -25,8 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: kikito-windows-${{ github.ref }}
-  cancel-in-progress: true
+  group: kikito-windows-${{ github.sha }}
 
 env:
   CARGO_INCREMENTAL: "0"
