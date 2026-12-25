@@ -95,12 +95,99 @@ pub enum RequestAuth {
         #[serde(default)]
         password: String,
     },
+    OAuth2(OAuth2Config),
 }
 
 impl RequestAuth {
     pub fn is_none(&self) -> bool {
         matches!(self, RequestAuth::None)
     }
+
+    /// Everything written in it, where variables may be.
+    pub fn texts(&self) -> Vec<&String> {
+        match self {
+            RequestAuth::None => Vec::new(),
+            RequestAuth::Bearer { token } => vec![token],
+            RequestAuth::Basic { username, password } => vec![username, password],
+            RequestAuth::OAuth2(config) => vec![
+                &config.authorize_url,
+                &config.token_url,
+                &config.client_id,
+                &config.client_secret,
+                &config.scope,
+                &config.audience,
+                &config.redirect_url,
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuth2Grant {
+    /// The user signs in with the browser. Always with PKCE.
+    #[default]
+    AuthorizationCode,
+    ClientCredentials,
+}
+
+impl OAuth2Grant {
+    pub const ALL: [OAuth2Grant; 2] = [
+        OAuth2Grant::AuthorizationCode,
+        OAuth2Grant::ClientCredentials,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OAuth2Grant::AuthorizationCode => "Código com PKCE",
+            OAuth2Grant::ClientCredentials => "Credenciais do cliente",
+        }
+    }
+}
+
+/// How the client secret goes to the token endpoint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OAuth2ClientAuth {
+    #[default]
+    Header,
+    Body,
+}
+
+impl OAuth2ClientAuth {
+    pub const ALL: [OAuth2ClientAuth; 2] = [OAuth2ClientAuth::Header, OAuth2ClientAuth::Body];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OAuth2ClientAuth::Header => "Header",
+            OAuth2ClientAuth::Body => "Corpo",
+        }
+    }
+}
+
+/// How to get a token. The token itself never goes to the request file, see `oauth`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuth2Config {
+    #[serde(default)]
+    pub grant: OAuth2Grant,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub authorize_url: String,
+    #[serde(default)]
+    pub token_url: String,
+    #[serde(default)]
+    pub client_id: String,
+    /// Empty for a public client.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client_secret: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub audience: String,
+    /// Loopback address the browser goes back to. Without a port, or empty, a free one is used.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub redirect_url: String,
+    #[serde(default)]
+    pub client_auth: OAuth2ClientAuth,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -137,6 +137,7 @@ fn auth_name(auth: &RequestAuth) -> &'static str {
         RequestAuth::None => "none",
         RequestAuth::Bearer { .. } => "bearer",
         RequestAuth::Basic { .. } => "basic",
+        RequestAuth::OAuth2(_) => "oauth2",
     }
 }
 

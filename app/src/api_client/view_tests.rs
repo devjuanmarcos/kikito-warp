@@ -62,6 +62,48 @@ fn auth_kind_follows_stored_auth() {
         }),
         AuthKind::Basic
     );
+    assert_eq!(
+        AuthKind::of(&RequestAuth::OAuth2(OAuth2Config::default())),
+        AuthKind::OAuth2
+    );
+}
+
+#[test]
+fn a_client_secret_typed_in_the_tab_stays_out_of_the_files() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let project = tempfile::tempdir().unwrap();
+        let (_, view) = app.add_window(WindowStyle::NotStealFocus, |ctx| {
+            ApiClientView::new(project.path().to_owned(), "Loja", ctx)
+        });
+        wait_until(&mut app, &view, |view| view.collection.is_some()).await;
+        let request = ApiRequest {
+            name: "Perfil".to_owned(),
+            url: "{{baseUrl}}/perfil".to_owned(),
+            auth: RequestAuth::OAuth2(OAuth2Config {
+                token_url: "https://login.exemplo.com/token".to_owned(),
+                client_id: "kikito".to_owned(),
+                client_secret: "segredo-do-cliente".to_owned(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        view.update(&mut app, |view, ctx| {
+            view.load_request(request.clone(), ctx);
+            assert_eq!(view.current_request(ctx), request);
+            assert!(view.login_key.is_ok());
+            view.handle_action(&ApiClientAction::Save, ctx);
+        });
+        wait_until(&mut app, &view, |view| view.selected.is_some()).await;
+        let folder = project.path().join(".kikito/api/loja-api");
+        let saved = std::fs::read_to_string(folder.join("perfil.yaml")).unwrap();
+        assert!(saved.contains("{{clientSecret}}"), "{saved}");
+        assert!(!saved.contains("segredo-do-cliente"), "{saved}");
+        view.read(&app, |view, _| {
+            let base = view.collection.as_ref().unwrap().base_environment();
+            assert!(base.unwrap().variable("clientSecret").unwrap().secret);
+        });
+    });
 }
 
 #[test]
@@ -305,6 +347,8 @@ fn nothing_leaves_the_pane_at_any_width() {
         assert_fits(&mut app, window_id, &view);
 
         for action in [
+            ApiClientAction::SelectRequestTab(RequestTab::Auth),
+            ApiClientAction::SetAuthKind(AuthKind::OAuth2),
             ApiClientAction::ToggleTree,
             ApiClientAction::OpenEnvironments,
         ] {

@@ -53,7 +53,7 @@ impl ValueSource for PreviewValues<'_> {
     }
 }
 
-fn below_left() -> OffsetPositioning {
+pub(super) fn below_left() -> OffsetPositioning {
     OffsetPositioning::offset_from_parent(
         vec2f(0., 4.),
         ParentOffsetBounds::WindowByPosition,
@@ -72,7 +72,7 @@ fn below_right() -> OffsetPositioning {
 }
 
 /// `anchor` with `overlay` floating under it while `open`.
-fn with_menu(
+pub(super) fn with_menu(
     anchor: Box<dyn Element>,
     open: bool,
     overlay: impl FnOnce() -> Box<dyn Element>,
@@ -590,6 +590,7 @@ impl ApiClientView {
                     AuthKind::None => None,
                     AuthKind::Bearer => Some("Bearer".to_owned()),
                     AuthKind::Basic => Some("Básica".to_owned()),
+                    AuthKind::OAuth2 => Some("OAuth 2.0".to_owned()),
                 },
             ),
             (
@@ -784,121 +785,5 @@ impl ApiClientView {
                 Some(toolbar),
             ),
         }
-    }
-
-    fn auth_tab(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
-        let theme = appearance.theme();
-        let sub = theme.sub_text_color(theme.background());
-        let kind = self.auth_kind;
-        let open = self.open_menu == Some(MenuKind::AuthKind);
-        let mut content = column().with_spacing(10.);
-        let mut selector = row().with_spacing(8.);
-        selector.add_child(label(appearance, "Tipo", 12., sub));
-        selector.add_child(with_menu(
-            button(
-                appearance,
-                ("auth-kind", 0),
-                kind.label(),
-                Some(Icon::ChevronDown),
-                if open {
-                    ButtonKind::OutlineOn
-                } else {
-                    ButtonKind::Outline
-                },
-                26.,
-                true,
-                ApiClientAction::ToggleMenu(MenuKind::AuthKind),
-            ),
-            open,
-            || {
-                let entries = AuthKind::ALL
-                    .iter()
-                    .map(|candidate| {
-                        MenuEntry::Item(
-                            MenuItem::new(
-                                candidate.label(),
-                                Some(ApiClientAction::SetAuthKind(*candidate)),
-                            )
-                            .checked(*candidate == kind),
-                        )
-                    })
-                    .collect();
-                menu(
-                    appearance,
-                    "auth-kind-menu",
-                    240.,
-                    entries,
-                    ApiClientAction::CloseMenus,
-                )
-            },
-            below_left(),
-        ));
-        selector.add_child(spacer());
-        content.add_child(selector.finish());
-        let labeled = |text: &str, editor: Box<dyn Element>| {
-            let mut line = row().with_spacing(8.);
-            line.add_child(fixed_width(
-                label(appearance, text.to_owned(), 12., sub),
-                80.,
-            ));
-            line.add_child(Expanded::new(1., field(theme, editor, 30.)).finish());
-            line.finish()
-        };
-        match kind {
-            AuthKind::None => content.add_child(paragraph(
-                appearance,
-                "Nenhum header de autenticação é adicionado.",
-                12.,
-                sub,
-            )),
-            AuthKind::Bearer => {
-                content.add_child(labeled(
-                    "Token",
-                    ChildView::new(&self.auth_primary).finish(),
-                ));
-                content.add_child(paragraph(
-                    appearance,
-                    "Enviado como Authorization: Bearer <token>. Guarde o token como segredo do Cofre nas variáveis e use {{token}} aqui.",
-                    11.,
-                    theme.hint_text_color(theme.background()),
-                ));
-            }
-            AuthKind::Basic => {
-                content.add_child(labeled(
-                    "Usuário",
-                    ChildView::new(&self.auth_primary).finish(),
-                ));
-                content.add_child(labeled(
-                    "Senha",
-                    ChildView::new(&self.auth_secondary).finish(),
-                ));
-                content.add_child(paragraph(
-                    appearance,
-                    "Enviado como Authorization: Basic <base64>. Prefira {{password}} vindo de um segredo do Cofre.",
-                    11.,
-                    theme.hint_text_color(theme.background()),
-                ));
-            }
-        }
-        let headers = code_text(&self.headers_editor, app);
-        if kind != AuthKind::None
-            && headers.lines().any(|line| {
-                line.trim_start()
-                    .to_lowercase()
-                    .starts_with("authorization")
-            })
-        {
-            content.add_child(paragraph(
-                appearance,
-                "Há um header Authorization na aba Headers: ele tem prioridade.",
-                11.,
-                rgb(0xF0C062),
-            ));
-        }
-        Container::new(content.finish())
-            .with_padding_left(16.)
-            .with_padding_right(12.)
-            .with_padding_top(10.)
-            .finish()
     }
 }

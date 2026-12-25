@@ -109,3 +109,30 @@ fn a_secret_without_a_local_value_is_explained() {
     let error = run(&json!({ "project": folder, "request": "A" })).unwrap_err();
     assert!(error.contains("Cofre"), "{error}");
 }
+
+#[test]
+fn an_oauth2_token_is_asked_for_and_stays_hidden() {
+    let project = tempfile::tempdir().unwrap();
+    let folder = json!(project.path());
+    let (address, received) = server(vec![
+        r#"{"access_token":"token-da-maquina","expires_in":3600}"#,
+        r#"{"eco":"token-da-maquina"}"#,
+    ]);
+    save(&json!({
+        "project": folder,
+        "requests": [{ "name": "Perfil", "url": format!("{address}/perfil"), "auth": {
+            "type": "oauth2",
+            "grant": "client_credentials",
+            "token_url": format!("{address}/token"),
+            "client_id": "kikito",
+        } }],
+    }))
+    .unwrap();
+    let shown = run(&json!({ "project": folder, "request": "Perfil" })).unwrap();
+    assert!(shown.contains("\"status\": \"200 OK\""), "{shown}");
+    assert!(!shown.contains("token-da-maquina"), "{shown}");
+    let received = received.join().unwrap();
+    assert!(received[1].contains("Bearer token-da-maquina"));
+    let history = std::fs::read_to_string(project.path().join(".kikito/api/.local/history.json"));
+    assert!(!history.unwrap().contains("token-da-maquina"));
+}

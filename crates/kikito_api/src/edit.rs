@@ -1280,6 +1280,13 @@ pub fn delete(
     if forgets {
         storage::save_local_secrets(project, &secrets)?;
     }
+    if deletion.whole_collection {
+        storage::forget_sessions(project, &info.slug, None)?;
+    }
+    for name in &deletion.environments {
+        let environment = find_environment(&collection, name)?;
+        storage::forget_sessions(project, &info.slug, Some(&environment.id))?;
+    }
     Ok((items, trash))
 }
 

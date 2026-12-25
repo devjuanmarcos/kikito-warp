@@ -196,6 +196,9 @@ impl Vault {
             RequestAuth::None => {}
             RequestAuth::Bearer { token } => *token = self.replace(token, "token"),
             RequestAuth::Basic { password, .. } => *password = self.replace(password, "password"),
+            RequestAuth::OAuth2(config) => {
+                config.client_secret = self.replace(&config.client_secret, "clientSecret");
+            }
         }
         for header in &mut request.headers {
             if !is_credential_header(&header.name) || header.name.eq_ignore_ascii_case("host") {
@@ -368,15 +371,11 @@ fn free_text(request: &mut ApiRequest) -> Vec<&mut String> {
 
 /// Variables `request` refers to, in order of first use.
 pub fn names_used(request: &ApiRequest) -> Vec<String> {
-    let auth = match &request.auth {
-        RequestAuth::None => String::new(),
-        RequestAuth::Bearer { token } => token.clone(),
-        RequestAuth::Basic { username, password } => format!("{username} {password}"),
-    };
     let fields = request.params.iter().chain(&request.headers);
     let mut names: Vec<String> = Vec::new();
-    for name in [&request.url, &request.body.content, &auth]
+    for name in [&request.url, &request.body.content]
         .into_iter()
+        .chain(request.auth.texts())
         .chain(
             fields
                 .filter(|field| field.enabled)

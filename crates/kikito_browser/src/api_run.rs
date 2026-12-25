@@ -9,6 +9,7 @@ use kikito_api::model::{
     Collection, Environment, HistoryEntry, HistorySource, StoredRequest, VariableKind,
 };
 use kikito_api::secrets::is_secret_name;
+use kikito_api::session::Session;
 use kikito_api::variables::{ChainedValues, Scope, ValueSource, capture_chained};
 use kikito_api::{assertions, edit, storage};
 use serde_json::{Value, json};
@@ -106,7 +107,7 @@ pub(crate) fn run(arguments: &Value) -> ToolResult {
             .default_environment()
             .ok_or("a coleção não tem ambientes")?,
     };
-    let scope = scope(
+    let mut scope = scope(
         &project,
         &collection,
         environment,
@@ -133,8 +134,15 @@ pub(crate) fn run(arguments: &Value) -> ToolResult {
         prepared.method.as_str(),
         scope.redact(&prepared.url)
     );
-    let result =
-        futures::executor::block_on(http::execute_within(prepared, Duration::from_secs(timeout)));
+    let session = Session::new(project.clone(), &collection.slug, &environment.id);
+    let exchange = futures::executor::block_on(session.send(
+        &stored.request.auth,
+        &scope,
+        prepared,
+        Duration::from_secs(timeout),
+    ));
+    exchange.hidden.iter().for_each(|value| scope.hide(value));
+    let result = exchange.result;
     let mut notes = Vec::new();
     if let Err(error) =
         storage::append_history(&project, history_entry(stored, environment, &result))

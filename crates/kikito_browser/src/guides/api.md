@@ -56,7 +56,11 @@ enviar fica como está. api_import só preenche o que está vazio.
   do próprio valor.
 - body: o JSON direto; ou { "type": "json" | "text" | "form" | "none", "content": … }. Se a
   ordem dos campos importar, envie o JSON como texto. Não existe multipart nem envio de arquivo.
-- auth: none, bearer ou basic. Chave de API vai em headers ou params, como {{apiKey}}.
+- auth: none, bearer, basic ou oauth2. Chave de API vai em headers ou params, como {{apiKey}}.
+- auth oauth2: grant client_credentials (o Kikito pede o token ao enviar) ou authorization_code
+  com PKCE (o usuário entra uma vez pelo navegador, na aba Auth da requisição). O token fica fora
+  do git, um por ambiente, é renovado sozinho e nunca aparece nas respostas. Se api_run disser que
+  falta entrar, peça ao usuário; não tente fazer o login por ele.
 - A autenticação é por requisição: não há herança de pasta ou coleção.
 
 ## Asserções (tests), uma por linha

@@ -32,7 +32,6 @@ pub struct PreparedRequest {
 }
 
 impl PreparedRequest {
-    #[cfg(test)]
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -114,6 +113,20 @@ pub fn prepare(request: &ApiRequest, scope: &Scope) -> Result<PreparedRequest, S
                     "Authorization".to_owned(),
                     format!("Basic {}", general_purpose::STANDARD.encode(credentials)),
                 ));
+            }
+        }
+        // The token comes when the request is sent, and the secret may not be needed for it.
+        RequestAuth::OAuth2(config) => {
+            if !has_header(&headers, "authorization") {
+                for text in [
+                    &config.authorize_url,
+                    &config.token_url,
+                    &config.client_id,
+                    &config.scope,
+                    &config.audience,
+                ] {
+                    resolve(text);
+                }
             }
         }
     }
@@ -303,7 +316,7 @@ impl StatusClass {
     }
 }
 
-fn client() -> &'static reqwest::Client {
+pub(crate) fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -380,7 +393,7 @@ fn redirected(
 }
 
 /// Adds `chunk` to `body` up to `limit`; returns whether something was left out.
-fn append_up_to(body: &mut Vec<u8>, chunk: &[u8], limit: usize) -> bool {
+pub(crate) fn append_up_to(body: &mut Vec<u8>, chunk: &[u8], limit: usize) -> bool {
     let room = limit.saturating_sub(body.len());
     if chunk.len() <= room {
         body.extend_from_slice(chunk);
@@ -495,7 +508,7 @@ pub async fn execute_within(
     .await
 }
 
-fn describe_error(error: reqwest::Error, timeout: Duration) -> String {
+pub(crate) fn describe_error(error: reqwest::Error, timeout: Duration) -> String {
     if error.is_timeout() {
         format!("Tempo esgotado: sem resposta em {} s.", timeout.as_secs())
     } else if error.is_connect() {

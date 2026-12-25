@@ -14,7 +14,19 @@ const SENSITIVE_HEADERS: [&str; 4] = [
     "x-api-key",
 ];
 /// JSON keys whose values are redacted in agent messages.
-const SENSITIVE_KEYS: [&str; 5] = ["password", "senha", "apikey", "api_key", "secret"];
+const SENSITIVE_KEYS: [&str; 11] = [
+    "password",
+    "senha",
+    "apikey",
+    "api_key",
+    "secret",
+    "access_token",
+    "accesstoken",
+    "refresh_token",
+    "refreshtoken",
+    "id_token",
+    "idtoken",
+];
 
 pub fn size(bytes: usize) -> String {
     const KB: f64 = 1024.;

@@ -11,7 +11,8 @@ use kikito_api::edit::{
 };
 use kikito_api::import::{self, Source};
 use kikito_api::model::{
-    BodyKind, ChainedSource, HttpMethod, KeyValue, RequestAuth, RequestBody, Variable,
+    BodyKind, ChainedSource, HttpMethod, KeyValue, OAuth2ClientAuth, OAuth2Config, OAuth2Grant,
+    RequestAuth, RequestBody, Variable,
 };
 use kikito_api::postman::Imported;
 use serde_json::{Map, Value, json};
@@ -62,13 +63,22 @@ fn requests_schema() -> Value {
                 "params": fields_schema("Query string: [{\"name\": \"pagina\", \"value\": \"1\"}]."),
                 "headers": fields_schema("Cabeçalhos: [{\"name\": \"X-Tenant\", \"value\": \"{{tenant}}\"}]. Content-Type e Authorization saem sozinhos de body e auth."),
                 "auth": {
-                    "description": "{\"type\":\"bearer\",\"token\":\"{{token}}\"}, {\"type\":\"basic\",\"username\":\"…\",\"password\":\"{{password}}\"} ou {\"type\":\"none\"}.",
+                    "description": "{\"type\":\"bearer\",\"token\":\"{{token}}\"}, {\"type\":\"basic\",\"username\":\"…\",\"password\":\"{{password}}\"}, {\"type\":\"oauth2\",\"grant\":\"client_credentials\",\"token_url\":\"…\",\"client_id\":\"…\",\"client_secret\":\"{{clientSecret}}\"} ou {\"type\":\"none\"}.",
                     "type": "object",
                     "properties": {
-                        "type": { "type": "string", "enum": ["none", "bearer", "basic"], "description": "Tipo de autenticação." },
+                        "type": { "type": "string", "enum": ["none", "bearer", "basic", "oauth2"], "description": "Tipo de autenticação." },
                         "token": { "type": "string", "description": "Só em bearer. Padrão: {{token}}." },
                         "username": { "type": "string", "description": "Só em basic. Padrão: {{username}}." },
                         "password": { "type": "string", "description": "Só em basic. Padrão: {{password}}." },
+                        "grant": { "type": "string", "enum": ["authorization_code", "client_credentials"], "description": "Só em oauth2. authorization_code (padrão, com PKCE) pede que o usuário entre pelo navegador na aba Auth; client_credentials não pede nada." },
+                        "authorize_url": { "type": "string", "description": "Só em oauth2 com authorization_code: página de login." },
+                        "token_url": { "type": "string", "description": "Só em oauth2, obrigatório: endereço que dá o token." },
+                        "client_id": { "type": "string", "description": "Só em oauth2, obrigatório." },
+                        "client_secret": { "type": "string", "description": "Só em oauth2; não envie para cliente público. Use {{variavel}} secreta." },
+                        "scope": { "type": "string", "description": "Só em oauth2: escopos separados por espaço." },
+                        "audience": { "type": "string", "description": "Só em oauth2, se o servidor pedir." },
+                        "redirect_url": { "type": "string", "description": "Só em oauth2: retorno em http://127.0.0.1 ou http://localhost. Vazio usa uma porta livre." },
+                        "client_auth": { "type": "string", "enum": ["header", "body"], "description": "Só em oauth2: como o client secret vai. Padrão: header." },
                     },
                     "required": ["type"],
                     "additionalProperties": false,
@@ -301,12 +311,27 @@ fn auth(value: Option<&Value>) -> Result<Option<RequestAuth>, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(None);
     };
-    let map = object(value, &["type", "token", "username", "password"])
-        .map_err(|error| format!("auth: {error}"))?;
+    let kind = value.get("type").and_then(Value::as_str);
+    let allowed: &[&str] = match kind {
+        Some("oauth2") => &[
+            "type",
+            "grant",
+            "authorize_url",
+            "token_url",
+            "client_id",
+            "client_secret",
+            "scope",
+            "audience",
+            "redirect_url",
+            "client_auth",
+        ],
+        Some(_) | None => &["type", "token", "username", "password"],
+    };
+    let map = object(value, allowed).map_err(|error| format!("auth: {error}"))?;
     let field = |name: &str, default: &str| {
         optional_text(map, name).map(|text| text.unwrap_or_else(|| default.to_owned()))
     };
-    match map.get("type").and_then(Value::as_str) {
+    match kind {
         Some("none") => Ok(Some(RequestAuth::None)),
         Some("bearer") => Ok(Some(RequestAuth::Bearer {
             token: field("token", "{{token}}")?,
@@ -315,11 +340,48 @@ fn auth(value: Option<&Value>) -> Result<Option<RequestAuth>, String> {
             username: field("username", "{{username}}")?,
             password: field("password", "{{password}}")?,
         })),
+        Some("oauth2") => oauth2(map).map(|config| Some(RequestAuth::OAuth2(config))),
         Some(_) | None => Err(
-            "auth.type precisa ser none, bearer ou basic; para chave de API use headers ou params"
+            "auth.type precisa ser none, bearer, basic ou oauth2; para chave de API use headers \
+             ou params"
                 .to_owned(),
         ),
     }
+}
+
+fn oauth2(map: &Map<String, Value>) -> Result<OAuth2Config, String> {
+    let text = |name: &str| optional_text(map, name).map(Option::unwrap_or_default);
+    let config = OAuth2Config {
+        grant: match text("grant")?.as_str() {
+            "" | "authorization_code" => OAuth2Grant::AuthorizationCode,
+            "client_credentials" => OAuth2Grant::ClientCredentials,
+            other => {
+                return Err(format!(
+                    "auth.grant «{other}» não existe na aba API; use authorization_code ou \
+                     client_credentials"
+                ));
+            }
+        },
+        authorize_url: text("authorize_url")?,
+        token_url: text("token_url")?,
+        client_id: text("client_id")?,
+        client_secret: text("client_secret")?,
+        scope: text("scope")?,
+        audience: text("audience")?,
+        redirect_url: text("redirect_url")?,
+        client_auth: match text("client_auth")?.as_str() {
+            "" | "header" => OAuth2ClientAuth::Header,
+            "body" => OAuth2ClientAuth::Body,
+            _ => return Err("auth.client_auth precisa ser header ou body".to_owned()),
+        },
+    };
+    if config.token_url.is_empty() || config.client_id.is_empty() {
+        return Err("auth oauth2 precisa de token_url e client_id".to_owned());
+    }
+    if config.grant == OAuth2Grant::AuthorizationCode && config.authorize_url.is_empty() {
+        return Err("auth oauth2 com authorization_code precisa de authorize_url".to_owned());
+    }
+    Ok(config)
 }
 
 fn body(value: Option<&Value>) -> Result<Option<RequestBody>, String> {
