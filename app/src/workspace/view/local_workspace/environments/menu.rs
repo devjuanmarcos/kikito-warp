@@ -104,7 +104,7 @@ pub(super) fn service_items(
 /// How to call running the service again, when that makes sense in `phase`.
 pub(super) fn run_again_label(phase: &Phase) -> Option<&'static str> {
     match phase {
-        Phase::Waiting | Phase::Checking | Phase::External => None,
+        Phase::Waiting | Phase::Checking | Phase::External { .. } => None,
         Phase::Starting | Phase::Ready => Some("Reiniciar"),
         Phase::Restarting { .. } => Some("Reiniciar já"),
         Phase::Busy { .. } | Phase::DockerClosed | Phase::Failed { .. } => Some("Tentar de novo"),

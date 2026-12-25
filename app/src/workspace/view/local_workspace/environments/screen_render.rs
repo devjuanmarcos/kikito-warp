@@ -669,7 +669,11 @@ impl EnvironmentView<'_> {
             .is_some_and(|run| run.terminal.is_some());
         let text = phase_label(service, phase);
         let (text, mark, color) = match phase {
-            Phase::Waiting | Phase::Checking | Phase::Starting | Phase::Ready | Phase::External => {
+            Phase::Waiting
+            | Phase::Checking
+            | Phase::Starting
+            | Phase::Ready
+            | Phase::External { .. } => {
                 return None;
             }
             // Without a terminal, the space below says it.
@@ -718,18 +722,28 @@ impl EnvironmentView<'_> {
                  juntos.",
                 None,
             ),
-            Some(Phase::External) => (
-                "Já rodava antes".to_owned(),
-                "Este serviço foi aberto fora do ambiente, então a saída está onde ele foi aberto. \
-                 Parar o ambiente não o encerra.",
-                self.open_address(service).map(|address| {
+            Some(Phase::External { program, .. }) => {
+                let take_over = (
+                    Icon::Refresh,
+                    "Encerrar e abrir aqui",
+                    EnvironmentsAction::TakeOver(self.key.clone(), service.name.clone()),
+                );
+                let open = self.open_address(service).map(|address| {
                     (
                         Icon::Globe,
                         "Abrir no navegador",
                         EnvironmentsAction::OpenAddress(address),
                     )
-                }),
-            ),
+                });
+                return self.empty(
+                    "Já rodava antes".to_owned(),
+                    format!(
+                        "{program} foi aberto fora do ambiente, e só mostra a saída onde foi \
+                         aberto. Para ver a saída aqui, encerre e abra de novo."
+                    ),
+                    [take_over].into_iter().chain(open),
+                );
+            }
             Some(
                 Phase::Busy { .. }
                 | Phase::DockerClosed
@@ -785,7 +799,7 @@ impl EnvironmentView<'_> {
         &self,
         title: String,
         text: String,
-        button: Option<(Icon, &str, EnvironmentsAction)>,
+        buttons: impl IntoIterator<Item = (Icon, &'static str, EnvironmentsAction)>,
     ) -> Box<dyn Element> {
         let mut content = Flex::column()
             .with_main_axis_size(MainAxisSize::Min)
@@ -804,15 +818,27 @@ impl EnvironmentView<'_> {
                     .finish(),
             );
         }
-        if let Some((icon, label, action)) = button {
-            content.add_child(widgets::button(
-                self.appearance,
-                Some(icon),
-                label,
-                ButtonVariant::Primary,
-                self.panel.mouse("empty", "action"),
-                action,
-            ));
+        let buttons: Vec<Box<dyn Element>> = buttons
+            .into_iter()
+            .enumerate()
+            .map(|(index, (icon, label, action))| {
+                let variant = if index == 0 {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Outline
+                };
+                widgets::button(
+                    self.appearance,
+                    Some(icon),
+                    label,
+                    variant,
+                    self.panel.mouse("empty", label),
+                    action,
+                )
+            })
+            .collect();
+        if !buttons.is_empty() {
+            content.add_child(button_row(buttons));
         }
         Align::new(padded(content.finish(), 20., 0., 0.)).finish()
     }
@@ -901,9 +927,11 @@ fn remedies(
             }));
             buttons
         }
-        Phase::Waiting | Phase::Checking | Phase::Starting | Phase::Ready | Phase::External => {
-            Vec::new()
-        }
+        Phase::Waiting
+        | Phase::Checking
+        | Phase::Starting
+        | Phase::Ready
+        | Phase::External { .. } => Vec::new(),
     }
 }
 

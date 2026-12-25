@@ -57,11 +57,18 @@ fn service_menu_lists_only_what_can_be_done_now() {
     assert_eq!(labels(&stopped), ["Iniciar serviço", "Mudar porta…"]);
 }
 
+fn external() -> Phase {
+    Phase::External {
+        program: "node.exe".to_owned(),
+        pid: 1,
+    }
+}
+
 #[test]
 fn what_runs_outside_kikito_is_neither_restarted_nor_stopped() {
     let address = Some("http://localhost:3000".to_owned());
-    let external = service_items(&key(), &service(), Some(&Phase::External), address, true);
-    assert_eq!(labels(&external), ["Abrir no navegador", "Mudar porta…"]);
+    let items = service_items(&key(), &service(), Some(&external()), address, true);
+    assert_eq!(labels(&items), ["Abrir no navegador", "Mudar porta…"]);
 }
 
 #[test]

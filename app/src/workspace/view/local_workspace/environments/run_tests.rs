@@ -92,7 +92,7 @@ fn waits_for_everything_it_starts_after() {
     assert!(!can_start(&api, |_| None));
     assert!(!can_start(&api, |_| Some(Phase::Starting)));
     assert!(can_start(&api, |_| Some(Phase::Ready)));
-    assert!(can_start(&api, |_| Some(Phase::External)));
+    assert!(can_start(&api, |_| Some(external())));
 }
 
 #[test]
@@ -291,7 +291,7 @@ fn summarizes_the_environment() {
         Overall::Starting { ready: 1, total: 2 }
     );
     assert_eq!(
-        overall(&[ready.clone(), Some(Phase::External)]),
+        overall(&[ready.clone(), Some(external())]),
         Overall::Running { total: 2 }
     );
     assert_eq!(
@@ -311,11 +311,18 @@ fn a_service_the_user_stopped_is_left_out_of_the_summary() {
     assert_eq!(overall(&[stopped]), Overall::Running { total: 0 });
 }
 
+fn external() -> Phase {
+    Phase::External {
+        program: "node.exe".to_owned(),
+        pid: 1,
+    }
+}
+
 #[test]
 fn only_what_the_kikito_runs_can_be_stopped() {
     assert!(Phase::Ready.can_stop());
     assert!(Phase::Starting.can_stop());
-    assert!(!Phase::External.can_stop());
+    assert!(!external().can_stop());
     assert!(!Phase::Stopped.can_stop());
     assert!(!Phase::Waiting.can_stop());
 }

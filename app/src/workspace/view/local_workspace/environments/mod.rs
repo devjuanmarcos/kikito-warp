@@ -19,8 +19,9 @@ use chrono::Local;
 use futures::StreamExt as _;
 use instant::Instant;
 use kikito_environments::{
-    Environment, Ports, Ready, Service, ServiceKind, compose_stop_arguments, is_trusted,
-    load_project, port_free, port_owner, suggest_port, trust, update_project,
+    Environment, Ports, Ready, Service, ServiceKind, compose_stop_arguments, end_program,
+    is_trusted, load_project, port_free, port_owner, service_mark, suggest_port, trust,
+    update_project,
 };
 use local_control::protocol::{EnvironmentOperation, EnvironmentRunParams};
 use pathfinder_color::ColorU;
@@ -95,6 +96,8 @@ pub(crate) enum EnvironmentsAction {
         save: bool,
     },
     UsePortNow(EnvironmentKey, String, u16),
+    /// Ends what already runs the service and opens it in a terminal of the environment.
+    TakeOver(EnvironmentKey, String),
     New,
     Edit(EnvironmentKey),
     ResumeWorkbench,
@@ -717,12 +720,14 @@ impl EnvironmentsPanel {
                     .into_iter()
                     .chain([run.typed_command()])
                     .collect();
+                let mut variables = run.service.environment_variables(&run.ports);
+                variables.extend([service_mark(&run.service.name, &folder)]);
                 ctx.dispatch_typed_action_deferred(WorkspaceAction::OpenLocalEnvironmentService(
                     ServiceLaunch {
                         run_id: id,
                         folder,
                         commands,
-                        variables: run.service.environment_variables(&run.ports),
+                        variables,
                     },
                 ));
             }
@@ -1181,6 +1186,51 @@ impl EnvironmentsPanel {
         ctx.notify();
     }
 
+    fn take_over(&mut self, key: &EnvironmentKey, name: &str, ctx: &mut ViewContext<Self>) {
+        let Some(service) = self.service(key, name) else {
+            return;
+        };
+        let project = key.project;
+        let Some(run) = self
+            .runs
+            .iter_mut()
+            .find(|run| run.project == project && run.service.runs_like(&service))
+        else {
+            return;
+        };
+        let Phase::External { program, pid } = run.phase.clone() else {
+            return;
+        };
+        run.phase = Phase::Checking;
+        let id = run.id;
+        ctx.spawn(
+            async move { end_program(pid, &program) },
+            move |me, result, ctx| {
+                let Some(run) = me
+                    .runs
+                    .iter_mut()
+                    .find(|run| run.id == id && run.phase == Phase::Checking)
+                else {
+                    return;
+                };
+                match result {
+                    Ok(()) => {
+                        me.last_closed = Some(Instant::now());
+                        me.restart(project, &service, None, ctx);
+                    }
+                    Err(error) => {
+                        run.phase = Phase::Failed {
+                            message: format!("{error:#}"),
+                            install: None,
+                        };
+                        me.refresh_signals(ctx);
+                        ctx.notify();
+                    }
+                }
+            },
+        );
+    }
+
     // ---- Ports --------------------------------------------------------------------------------
 
     fn edit_port(&mut self, key: &EnvironmentKey, service: &str, ctx: &mut ViewContext<Self>) {
@@ -1471,7 +1521,7 @@ impl EnvironmentsPanel {
                 Phase::Waiting
                 | Phase::Checking
                 | Phase::Restarting { .. }
-                | Phase::External
+                | Phase::External { .. }
                 | Phase::Busy { .. }
                 | Phase::DockerClosed
                 | Phase::Stopped => false,
@@ -1720,9 +1770,10 @@ impl EnvironmentsPanel {
             });
         let note = match (&output, run.map(|run| &run.phase)) {
             (Some(_), _) => None,
-            (None, Some(Phase::External)) => {
-                Some("Este serviço já rodava fora do Kikito; a saída está onde ele foi aberto.")
-            }
+            (None, Some(Phase::External { .. })) => Some(
+                "Este serviço já rodava fora do Kikito; a saída está onde ele foi aberto. O \
+                 usuário pode trazê-lo para cá em Ambientes, no botão Encerrar e abrir aqui.",
+            ),
             (None, Some(Phase::Stopped)) => Some("O usuário parou este serviço."),
             (None, None) => Some("O ambiente não foi iniciado."),
             (
@@ -1871,6 +1922,7 @@ impl EnvironmentsPanel {
                     self.restart(key.project, &service, None, ctx);
                 }
             }
+            EnvironmentsAction::TakeOver(key, service) => self.take_over(key, service, ctx),
             EnvironmentsAction::InstallAndRetry(key, service) => {
                 let Some(service) = self.service(key, service) else {
                     return;
@@ -1884,7 +1936,7 @@ impl EnvironmentsPanel {
                         | Phase::Starting
                         | Phase::Ready
                         | Phase::Restarting { .. }
-                        | Phase::External
+                        | Phase::External { .. }
                         | Phase::Busy { .. }
                         | Phase::DockerClosed
                         | Phase::ContainerStopped { .. }

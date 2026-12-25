@@ -572,7 +572,7 @@ pub(super) fn phase_colors(
         None | Some(Phase::Waiting | Phase::Checking | Phase::Stopped) => {
             (GRAY_DOT, theme.sub_text_color(theme.surface_1()))
         }
-        Some(Phase::Ready | Phase::External) => (GREEN_DOT, Fill::Solid(GREEN_TEXT)),
+        Some(Phase::Ready | Phase::External { .. }) => (GREEN_DOT, Fill::Solid(GREEN_TEXT)),
         Some(
             Phase::Starting
             | Phase::Restarting { .. }
@@ -731,7 +731,7 @@ pub(super) fn phase_label(service: &Service, phase: &Phase) -> String {
             "caiu; volta sozinho (tentativa {attempt} de {})",
             service.restarts
         ),
-        Phase::External => "já aberto por você; continua ao parar".to_owned(),
+        Phase::External { .. } => "já aberto por você; continua ao parar".to_owned(),
         Phase::Busy { owner, .. } => format!("a porta está em uso por {owner}"),
         Phase::DockerClosed => "o Docker não está aberto".to_owned(),
         Phase::ContainerStopped { container } => format!("o container {container} foi parado"),

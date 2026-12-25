@@ -4,6 +4,7 @@
 mod detect;
 mod model;
 mod ports;
+mod processes;
 mod saves;
 mod storage;
 mod task_trust;
@@ -15,6 +16,7 @@ pub use model::{
     compose_stop_arguments,
 };
 pub use ports::{PortOwner, http_ready, port_free, port_open, port_owner, suggest_port};
+pub use processes::{end_leftover, end_program, service_mark};
 pub use saves::{SavedFiles, is_watched};
 pub use storage::{
     environment_yaml, install_command, is_trusted, load_project, missing_install, project_file,

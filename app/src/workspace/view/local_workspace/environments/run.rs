@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use instant::Instant;
 use kikito_environments::{
-    Environment, Ports, Ready, Service, ServiceKind, compose_services, http_ready, missing_install,
-    port_free, port_open, port_owner, suggest_port,
+    Environment, Ports, Ready, Service, ServiceKind, compose_services, end_leftover, http_ready,
+    missing_install, port_free, port_open, port_owner, suggest_port,
 };
 use warpui::r#async::Timer;
 use warpui::{AppContext, ViewHandle, WeakViewHandle};
@@ -28,6 +28,8 @@ const MAX_ERROR_CHARS: usize = 220;
 /// A service that stayed up this long gets all its restarts back.
 const STABLE_AFTER: Duration = Duration::from_secs(60);
 const LONGEST_RESTART_DELAY: Duration = Duration::from_secs(30);
+/// How long a program that was ended may take to free its port.
+const LEFTOVER_RELEASE: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Phase {
@@ -43,7 +45,10 @@ pub(super) enum Phase {
         at: Instant,
     },
     /// Something started elsewhere from the same folder already answers.
-    External,
+    External {
+        program: String,
+        pid: u32,
+    },
     Busy {
         owner: String,
         suggestion: Option<u16>,
@@ -64,7 +69,7 @@ pub(super) enum Phase {
 
 impl Phase {
     pub(super) fn is_ready(&self) -> bool {
-        matches!(self, Self::Ready | Self::External)
+        matches!(self, Self::Ready | Self::External { .. })
     }
 
     pub(super) fn needs_attention(&self) -> bool {
@@ -686,7 +691,20 @@ pub(super) async fn preflight(
             busy(format!("o container {}", container.name))
         };
     }
-    match port_owner(port) {
+    let owner = port_owner(port);
+    if kind == ServiceKind::Command
+        && let Some(owner) = &owner
+        && end_leftover(owner.pid, &service.name, &folder)
+    {
+        let ended = Instant::now();
+        while !port_free(port) && ended.elapsed() < LEFTOVER_RELEASE {
+            Timer::after(Duration::from_millis(300)).await;
+        }
+        if port_free(port) {
+            return Preflight::Go;
+        }
+    }
+    match owner {
         Some(owner)
             if kind == ServiceKind::Command
                 && owner
@@ -694,7 +712,10 @@ pub(super) async fn preflight(
                     .as_deref()
                     .is_some_and(|owner| same_folder(owner, &folder)) =>
         {
-            Preflight::Stop(Phase::External)
+            Preflight::Stop(Phase::External {
+                program: owner.program,
+                pid: owner.pid,
+            })
         }
         Some(owner) => busy(match owner.folder.as_deref().and_then(Path::file_name) {
             Some(name) => format!("{} (pasta {})", owner.program, name.to_string_lossy()),
@@ -732,7 +753,7 @@ pub(super) fn phase_from_containers(
             | Phase::Starting
             | Phase::Ready
             | Phase::Restarting { .. }
-            | Phase::External
+            | Phase::External { .. }
             | Phase::Busy { .. }
             | Phase::DockerClosed
             | Phase::ContainerStopped { .. }
