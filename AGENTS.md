@@ -52,6 +52,8 @@ Run the full presubmit only when the user, task, or approved spec explicitly req
 ### Build Output Location
 - Every build artifact stays inside this checkout. `.cargo/config.toml` pins `target-dir` to `./target`, and `app/build.rs` fails when the output folder is outside the workspace.
 - Never set `CARGO_TARGET_DIR` (or `--target-dir`) to a folder outside the project. For an isolated build use a subfolder such as `target/<name>`.
+- Never write to drive C:. Logs, scratch files, lab repositories, screenshots and downloads go to `target/rascunho/`, never to `%TEMP%`, `/tmp` or an agent's scratchpad folder.
+- Run cargo in Git Bash through `./script/windows/cargo_local.sh <cargo arguments>`: it keeps the temporary files of the build and of the tests in `target/temp/` and uses one job at low priority (`CARGO_BUILD_JOBS=4` asks for more).
 - Create git worktrees, temporary bundles, installers and scratch builds only under the project folder (for example `.claude/worktrees/` or `target/`), and delete them when done.
 - `script/windows/clean_build_artifacts.ps1` removes superseded build output from `target/` and old installers (`-WhatIf` only lists them). `publish_kikito_release.ps1` runs it at the end; run it yourself when `target/` grows during development. It skips `target/` while a cargo build is running.
 - Test runs with `WARP_DATA_PROFILE` create `%LOCALAPPDATA%\warp\WarpOss-<profile>`; remove that folder when the run ends.

@@ -1,0 +1,136 @@
+name: Kikito Windows
+
+# Tests Kikito Terminal and builds its installer away from the developer's computer. The installer
+# is only uploaded as a workflow artifact; publishing it in a release is a separate, manual step.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version to embed (vYYYY.MM.DD.N). Defaults to today's date.
+        required: false
+        type: string
+      tests:
+        description: Run Clippy and the tests
+        default: true
+        type: boolean
+      installer:
+        description: Build the installer
+        default: true
+        type: boolean
+  push:
+    branches: ["build/**"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kikito-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  tests:
+    if: ${{ github.ref_type == 'branch' && (github.event_name == 'push' || inputs.tests) }}
+    runs-on: windows-2022
+    timeout-minutes: 330
+    env:
+      APP_FEATURES: gui,project-browser,local_fs
+      KIKITO_PACKAGES: >-
+        -p kikito_api -p kikito_browser -p kikito_conversation -p kikito_copies -p local_control
+      # Full debug information does not fit on the disk of the hosted machine.
+      RUSTFLAGS: -C debuginfo=0 -C symbol-mangling-version=v0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - name: Fetch classifier models
+        run: git lfs pull --include "crates/input_classifier/models/**"
+
+      - name: Install dependencies
+        run: |
+          choco install protoc --no-progress -y
+          ./script/install_cargo_build_deps
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          key: kikito-windows-tests
+          cache-on-failure: true
+
+      - name: Test the Kikito crates
+        run: cargo test $KIKITO_PACKAGES
+
+      - name: Test the app
+        if: ${{ !cancelled() }}
+        run: cargo test -p warp --lib --features "$APP_FEATURES" -- --test-threads=2
+
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: |
+          cargo clippy $KIKITO_PACKAGES --all-targets -- -D warnings
+          cargo clippy -p warp --features "$APP_FEATURES" --all-targets -- -D warnings
+
+  installer:
+    if: ${{ github.event_name == 'push' || inputs.installer }}
+    runs-on: windows-2022
+    timeout-minutes: 330
+    env:
+      REQUESTED_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - name: Fetch classifier models
+        run: git lfs pull --include "crates/input_classifier/models/**"
+
+      - name: Choose version
+        run: |
+          tag="${REQUESTED_TAG:-v$(date -u +%Y.%m.%d).0}"
+          [[ "$tag" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$ ]]
+          echo "GIT_RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          choco install protoc innosetup --no-progress -y
+          echo 'C:\Program Files (x86)\Inno Setup 6' >> "$GITHUB_PATH"
+          ./script/install_cargo_build_deps
+          ./script/install_cargo_release_deps --no-build-deps
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          key: kikito-windows-installer
+          cache-on-failure: true
+
+      - name: Build installer
+        id: bundle
+        shell: pwsh
+        run: ./script/windows/bundle.ps1 -CHANNEL oss -RELEASE_TAG $env:GIT_RELEASE_TAG
+
+      - name: Checksum
+        working-directory: script/windows/Output
+        run: |
+          hash="$(sha256sum KikitoTerminalSetup.exe | cut -d' ' -f1)"
+          printf '%s  KikitoTerminalSetup.exe' "$hash" > KikitoTerminalSetup.exe.sha256
+          echo "$GIT_RELEASE_TAG: $hash" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: KikitoTerminal-windows-x64
+          path: |
+            script/windows/Output/KikitoTerminalSetup.exe
+            script/windows/Output/KikitoTerminalSetup.exe.sha256
+          if-no-files-found: error
+          retention-days: 14
