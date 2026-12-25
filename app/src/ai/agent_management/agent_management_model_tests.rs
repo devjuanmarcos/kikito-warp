@@ -1,9 +1,13 @@
+use std::time::Duration;
+
+use instant::Instant;
+use kikito_conversation::{Observation, Situation};
 use settings::Setting as _;
 use warp_core::features::FeatureFlag;
 use warp_errors::report_if_error;
 use warpui::{App, EntityId, ModelHandle, SingletonEntity};
 
-use super::AgentNotificationsModel;
+use super::{AgentNotificationsModel, ClaudeObserved};
 use crate::BlocklistAIHistoryModel;
 use crate::ai::active_agent_views_model::ActiveAgentViewsModel;
 use crate::ai::agent::conversation::{AIConversation, AIConversationId, ConversationStatus};
@@ -13,8 +17,16 @@ use crate::ai::agent_management::notifications::{
 use crate::ai::artifacts::Artifact;
 use crate::ai::blocklist::BlocklistAIHistoryEvent;
 use crate::settings::AISettings;
-use crate::terminal::cli_agent_sessions::CLIAgentSessionsModel;
+use crate::terminal::CLIAgent;
+use crate::terminal::cli_agent_sessions::event::{
+    CLIAgentEvent, CLIAgentEventPayload, CLIAgentEventSource, CLIAgentEventType,
+};
+use crate::terminal::cli_agent_sessions::{
+    CLIAgentInputState, CLIAgentSession, CLIAgentSessionContext, CLIAgentSessionStatus,
+    CLIAgentSessionsModel,
+};
 use crate::test_util::settings::initialize_settings_for_tests;
+use crate::workspace::WorkspaceRegistry;
 
 fn setup_app(
     app: &mut App,
@@ -437,5 +449,202 @@ fn in_progress_resume_clears_stale_notification_and_adds_none() {
                  (covers PRODUCT.md (18))"
             );
         });
+    });
+}
+
+fn start_claude(app: &mut App, terminal_view_id: EntityId, received_rich_notification: bool) {
+    CLIAgentSessionsModel::handle(app).update(app, |sessions, ctx| {
+        sessions.set_session(
+            terminal_view_id,
+            CLIAgentSession {
+                agent: CLIAgent::Claude,
+                status: CLIAgentSessionStatus::InProgress,
+                session_context: CLIAgentSessionContext::default(),
+                input_state: CLIAgentInputState::Closed,
+                should_auto_toggle_input: false,
+                listener: None,
+                plugin_version: None,
+                remote_host: None,
+                draft_text: None,
+                custom_command_prefix: None,
+                received_rich_notification,
+            },
+            ctx,
+        );
+    });
+}
+
+fn plugin_reports(app: &mut App, terminal_view_id: EntityId, event: CLIAgentEventType) {
+    let event = CLIAgentEvent {
+        v: 1,
+        agent: CLIAgent::Claude,
+        event,
+        session_id: None,
+        cwd: None,
+        project: None,
+        payload: CLIAgentEventPayload::default(),
+        source: CLIAgentEventSource::RichPlugin,
+    };
+    CLIAgentSessionsModel::handle(app).update(app, |sessions, ctx| {
+        sessions.update_from_event(terminal_view_id, &event, ctx);
+    });
+}
+
+/// Moves on to the moment when any stop or request has settled.
+fn settle(
+    notifications: &ModelHandle<AgentNotificationsModel>,
+    app: &mut App,
+    terminal_view_id: EntityId,
+) {
+    notifications.update(app, |model, ctx| {
+        let settled = Instant::now() + Duration::from_secs(5);
+        model.settle_notice(terminal_view_id, settled, ctx);
+    });
+}
+
+fn unread(notifications: &ModelHandle<AgentNotificationsModel>, app: &App) -> usize {
+    notifications.read(app, |model, _| {
+        model
+            .notifications()
+            .filtered_count(NotificationFilter::Unread)
+    })
+}
+
+#[test]
+fn a_stop_notifies_only_after_it_settles() {
+    App::test((), |mut app| async move {
+        let _guard = FeatureFlag::HOANotifications.override_enabled(true);
+        let (_history, notifications) = setup_app(&mut app);
+        app.add_singleton_model(|_| WorkspaceRegistry::new());
+        let terminal_view_id = EntityId::new();
+        start_claude(&mut app, terminal_view_id, true);
+
+        plugin_reports(&mut app, terminal_view_id, CLIAgentEventType::Stop);
+        assert_eq!(unread(&notifications, &app), 0);
+        settle(&notifications, &mut app, terminal_view_id);
+        assert_eq!(unread(&notifications, &app), 1);
+    });
+}
+
+#[test]
+fn an_agent_that_goes_on_after_a_pause_does_not_notify() {
+    App::test((), |mut app| async move {
+        let _guard = FeatureFlag::HOANotifications.override_enabled(true);
+        let (_history, notifications) = setup_app(&mut app);
+        app.add_singleton_model(|_| WorkspaceRegistry::new());
+        let terminal_view_id = EntityId::new();
+        start_claude(&mut app, terminal_view_id, true);
+
+        plugin_reports(&mut app, terminal_view_id, CLIAgentEventType::Stop);
+        plugin_reports(&mut app, terminal_view_id, CLIAgentEventType::PromptSubmit);
+        settle(&notifications, &mut app, terminal_view_id);
+        assert_eq!(unread(&notifications, &app), 0);
+    });
+}
+
+#[test]
+fn an_agent_that_ends_before_settling_does_not_notify() {
+    App::test((), |mut app| async move {
+        let _guard = FeatureFlag::HOANotifications.override_enabled(true);
+        let (_history, notifications) = setup_app(&mut app);
+        app.add_singleton_model(|_| WorkspaceRegistry::new());
+        let terminal_view_id = EntityId::new();
+        start_claude(&mut app, terminal_view_id, true);
+
+        plugin_reports(&mut app, terminal_view_id, CLIAgentEventType::Stop);
+        CLIAgentSessionsModel::handle(&app).update(&mut app, |sessions, ctx| {
+            sessions.remove_session(terminal_view_id, ctx);
+        });
+        settle(&notifications, &mut app, terminal_view_id);
+        assert_eq!(unread(&notifications, &app), 0);
+    });
+}
+
+#[test]
+fn a_repeated_stop_updates_the_same_notification() {
+    App::test((), |mut app| async move {
+        let _guard = FeatureFlag::HOANotifications.override_enabled(true);
+        let (_history, notifications) = setup_app(&mut app);
+        app.add_singleton_model(|_| WorkspaceRegistry::new());
+        let terminal_view_id = EntityId::new();
+        start_claude(&mut app, terminal_view_id, true);
+        let first_id = |app: &App| {
+            notifications.read(app, |model, _| {
+                model
+                    .notifications()
+                    .items_filtered(NotificationFilter::All)
+                    .next()
+                    .map(|item| item.id)
+            })
+        };
+
+        plugin_reports(&mut app, terminal_view_id, CLIAgentEventType::Stop);
+        settle(&notifications, &mut app, terminal_view_id);
+        let announced = first_id(&app);
+        assert!(announced.is_some());
+        plugin_reports(&mut app, terminal_view_id, CLIAgentEventType::Stop);
+        settle(&notifications, &mut app, terminal_view_id);
+        assert_eq!(first_id(&app), announced);
+        assert_eq!(unread(&notifications, &app), 1);
+    });
+}
+
+fn observed(terminal_view_id: EntityId, situation: Situation) -> ClaudeObserved {
+    ClaudeObserved {
+        terminal_view_id,
+        observation: Observation {
+            situation,
+            prompt: Some("Corrija o teste".to_owned()),
+        },
+    }
+}
+
+#[test]
+fn a_session_without_a_plugin_notifies_from_its_files() {
+    App::test((), |mut app| async move {
+        let _guard = FeatureFlag::HOANotifications.override_enabled(true);
+        let (_history, notifications) = setup_app(&mut app);
+        app.add_singleton_model(|_| WorkspaceRegistry::new());
+        let terminal_view_id = EntityId::new();
+        start_claude(&mut app, terminal_view_id, false);
+
+        let question = Situation::Question("Qual banco?".to_owned());
+        notifications.update(&mut app, |model, ctx| {
+            model.handle_claude_observed(&observed(terminal_view_id, question), ctx);
+        });
+        settle(&notifications, &mut app, terminal_view_id);
+        notifications.read(&app, |model, _| {
+            let item = model
+                .notifications()
+                .items_filtered(NotificationFilter::Unread)
+                .next()
+                .expect("the question notifies");
+            assert_eq!(item.title, "Corrija o teste");
+            assert_eq!(item.message, "Qual banco?");
+            assert_eq!(item.category, NotificationCategory::Request);
+            assert_eq!(item.terminal_view_id, terminal_view_id);
+        });
+
+        notifications.update(&mut app, |model, ctx| {
+            model.handle_claude_observed(&observed(terminal_view_id, Situation::Interrupted), ctx);
+        });
+        assert_eq!(unread(&notifications, &app), 0);
+    });
+}
+
+#[test]
+fn files_do_not_repeat_what_the_plugin_tells() {
+    App::test((), |mut app| async move {
+        let _guard = FeatureFlag::HOANotifications.override_enabled(true);
+        let (_history, notifications) = setup_app(&mut app);
+        app.add_singleton_model(|_| WorkspaceRegistry::new());
+        let terminal_view_id = EntityId::new();
+        start_claude(&mut app, terminal_view_id, true);
+
+        notifications.update(&mut app, |model, ctx| {
+            model.handle_claude_observed(&observed(terminal_view_id, Situation::Waiting), ctx);
+        });
+        settle(&notifications, &mut app, terminal_view_id);
+        assert_eq!(unread(&notifications, &app), 0);
     });
 }

@@ -11,7 +11,7 @@ use crate::terminal::TerminalView;
 use crate::ui_components::icons::Icon;
 use crate::window_settings::WindowSettings;
 use crate::workspace::tab_group::TabGroupId;
-use crate::workspace::{Workspace, WorkspaceAction};
+use crate::workspace::{Workspace, WorkspaceAction, WorkspaceRegistry};
 use crate::workspaces::team::Team;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -19,6 +19,32 @@ use crate::workspaces::team::Team;
 pub struct PaneViewLocator {
     pub pane_group_id: EntityId,
     pub pane_id: PaneId,
+}
+
+/// Where the pane is now, since it may have moved to another tab or window.
+pub(crate) fn current_pane_location(
+    window_id: WindowId,
+    locator: PaneViewLocator,
+    app: &AppContext,
+) -> (WindowId, PaneViewLocator) {
+    WorkspaceRegistry::as_ref(app)
+        .all_workspaces(app)
+        .into_iter()
+        .find_map(|(window_id, workspace)| {
+            let pane_group_id = workspace
+                .as_ref(app)
+                .tab_views()
+                .find(|pane_group| pane_group.as_ref(app).has_pane_id(locator.pane_id))?
+                .id();
+            Some((
+                window_id,
+                PaneViewLocator {
+                    pane_group_id,
+                    ..locator
+                },
+            ))
+        })
+        .unwrap_or((window_id, locator))
 }
 
 #[derive(Default)]

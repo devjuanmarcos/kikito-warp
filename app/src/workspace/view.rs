@@ -1977,6 +1977,17 @@ impl Workspace {
             .filter(|panel| panel.as_ref(app).has_screen())
     }
 
+    /// Whether the panes of the active tab are on screen, rather than Home or a screen of the
+    /// project.
+    pub(crate) fn shows_active_tab(&self, app: &AppContext) -> bool {
+        self.local_workspace
+            .as_ref(app)
+            .selected_project()
+            .is_some()
+            && self.environment_screen(app).is_none()
+            && !self.shows_local_project_empty_state(app)
+    }
+
     /// The coding agent running in the selected project, starting from the tabs used last.
     fn local_project_agent(&self, ctx: &AppContext) -> Option<(usize, ViewHandle<TerminalView>)> {
         let model = self.local_workspace.as_ref(ctx);

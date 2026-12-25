@@ -1,8 +1,15 @@
 use std::collections::HashMap;
 
+use instant::Instant;
+use kikito_conversation::{Observation, Situation, StepKind};
 use warp_core::features::FeatureFlag;
-use warpui::{AppContext, Entity, EntityId, ModelContext, SingletonEntity, ViewHandle, WindowId};
+use warpui::r#async::{SpawnedFutureHandle, Timer};
+use warpui::{
+    AppContext, Entity, EntityId, ModelContext, ModelHandle, SingletonEntity, ViewHandle, WindowId,
+};
 
+use super::attention::{Activity, Announced, Decision, Moment, decide, outlives_work};
+use super::claude_watch::{ClaudeObserved, ClaudeWatch};
 use crate::BlocklistAIHistoryModel;
 use crate::ai::active_agent_views_model::{ActiveAgentViewsEvent, ActiveAgentViewsModel};
 use crate::ai::agent::conversation::{AIConversationId, ConversationStatus};
@@ -13,8 +20,10 @@ use crate::ai::agent_management::notifications::{
 use crate::ai::artifacts::Artifact;
 use crate::ai::blocklist::{BlocklistAIHistoryEvent, ConversationStatusUpdate, QueuedQueryModel};
 use crate::terminal::cli_agent_sessions::{
-    CLIAgentSessionStatus, CLIAgentSessionsModel, CLIAgentSessionsModelEvent,
+    BlockedSource, CLIAgentSessionContext, CLIAgentSessionStatus, CLIAgentSessionsModel,
+    CLIAgentSessionsModelEvent,
 };
+use crate::terminal::view::NotificationsTrigger;
 use crate::terminal::{CLIAgent, TerminalView};
 use crate::workspace::util::is_terminal_view_in_same_tab;
 use crate::workspace::{Workspace, WorkspaceRegistry};
@@ -28,6 +37,9 @@ pub struct AgentNotificationsModel {
     /// Artifacts accumulated during the current turn for each conversation.
     /// Drained into the notification when a terminal state fires, cleared on InProgress.
     pub(crate) pending_artifacts: HashMap<AIConversationId, Vec<Artifact>>,
+    /// By the terminal where the agent runs.
+    attention: HashMap<EntityId, Attention>,
+    claude_watch: ModelHandle<ClaudeWatch>,
 }
 
 impl Entity for AgentNotificationsModel {
@@ -53,9 +65,16 @@ impl AgentNotificationsModel {
             me.handle_active_agent_views_changed(event, ctx);
         });
 
+        let claude_watch = ctx.add_model(ClaudeWatch::new);
+        ctx.subscribe_to_model(&claude_watch, |me, _, event, ctx| {
+            me.handle_claude_observed(event, ctx);
+        });
+
         Self {
             notifications: NotificationItems::default(),
             pending_artifacts: HashMap::new(),
+            attention: HashMap::new(),
+            claude_watch,
         }
     }
 
@@ -81,6 +100,9 @@ impl AgentNotificationsModel {
         terminal_view_id: EntityId,
         ctx: &mut ModelContext<Self>,
     ) {
+        if let Some(attention) = self.attention.get_mut(&terminal_view_id) {
+            attention.announced = None;
+        }
         if !FeatureFlag::HOANotifications.is_enabled() {
             return;
         }
@@ -124,14 +146,11 @@ impl AgentNotificationsModel {
         event: &CLIAgentSessionsModelEvent,
         ctx: &mut ModelContext<Self>,
     ) {
-        if !FeatureFlag::HOANotifications.is_enabled() {
-            return;
-        }
-
         match event {
             CLIAgentSessionsModelEvent::Ended {
                 terminal_view_id, ..
             } => {
+                self.forget_agent(*terminal_view_id);
                 self.remove_notification_by_source(
                     NotificationOrigin::CLISession(*terminal_view_id),
                     ctx,
@@ -146,110 +165,158 @@ impl AgentNotificationsModel {
                 status,
                 session_context,
                 ..
-            } => match status {
-                // When the agent resumes its work we can assume that the previous notification is stale.
-                CLIAgentSessionStatus::InProgress => {
-                    self.remove_notification_by_source(
-                        NotificationOrigin::CLISession(*terminal_view_id),
-                        ctx,
-                    );
-                }
-                CLIAgentSessionStatus::Success => {
-                    let title = session_context
-                        .display_title()
-                        .unwrap_or_else(|| format!("{} completed", agent.display_name()));
-                    let message = match agent {
-                        CLIAgent::Codex => "Notification from Codex",
-                        _ => "Task completed.",
-                    };
-                    let metadata = TerminalViewMetadata::lookup(*terminal_view_id, ctx);
-                    self.add_notification(
-                        title,
-                        message.to_owned(),
-                        NotificationCategory::Complete,
-                        NotificationSourceAgent::CLI {
-                            agent: *agent,
-                            is_ambient: metadata.is_ambient,
-                        },
-                        NotificationOrigin::CLISession(*terminal_view_id),
-                        *terminal_view_id,
-                        vec![],
-                        metadata.branch,
-                        ctx,
-                    );
-                }
-                CLIAgentSessionStatus::Failed {
-                    error_type,
-                    message,
-                } => {
-                    let title = session_context
-                        .display_title()
-                        .unwrap_or_else(|| format!("{} failed", agent.display_name()));
-                    let body = match (message.as_deref(), error_type.as_deref()) {
-                        (Some(msg), Some(kind)) => format!("{kind}: {msg}"),
-                        (Some(msg), None) => msg.to_owned(),
-                        (None, Some(kind)) => kind.to_owned(),
-                        (None, None) => "The agent encountered an error.".to_owned(),
-                    };
-                    let metadata = TerminalViewMetadata::lookup(*terminal_view_id, ctx);
-                    self.add_notification(
-                        title,
-                        body,
-                        NotificationCategory::Error,
-                        NotificationSourceAgent::CLI {
-                            agent: *agent,
-                            is_ambient: metadata.is_ambient,
-                        },
-                        NotificationOrigin::CLISession(*terminal_view_id),
-                        *terminal_view_id,
-                        vec![],
-                        metadata.branch,
-                        ctx,
-                    );
-                }
-                CLIAgentSessionStatus::Blocked { message, .. } => {
-                    let title = session_context
-                        .display_title()
-                        .unwrap_or_else(|| format!("{} needs attention", agent.display_name()));
-                    let metadata = TerminalViewMetadata::lookup(*terminal_view_id, ctx);
-                    self.add_notification(
-                        title,
-                        message
-                            .clone()
-                            .unwrap_or_else(|| "Waiting for input.".to_owned()),
-                        NotificationCategory::Request,
-                        NotificationSourceAgent::CLI {
-                            agent: *agent,
-                            is_ambient: metadata.is_ambient,
-                        },
-                        NotificationOrigin::CLISession(*terminal_view_id),
-                        *terminal_view_id,
-                        vec![],
-                        metadata.branch,
-                        ctx,
-                    );
-                }
-                CLIAgentSessionStatus::Cancelled => {
-                    let title = session_context
-                        .display_title()
-                        .unwrap_or_else(|| format!("{} cancelled", agent.display_name()));
-                    let metadata = TerminalViewMetadata::lookup(*terminal_view_id, ctx);
-                    self.add_notification(
-                        title,
-                        "Cancelled by user.".to_owned(),
-                        NotificationCategory::Complete,
-                        NotificationSourceAgent::CLI {
-                            agent: *agent,
-                            is_ambient: metadata.is_ambient,
-                        },
-                        NotificationOrigin::CLISession(*terminal_view_id),
-                        *terminal_view_id,
-                        vec![],
-                        metadata.branch,
-                        ctx,
-                    );
-                }
+            } => {
+                let notice = AgentNotice::from_status(*agent, status, session_context);
+                self.receive_notice(*terminal_view_id, notice, Instant::now(), ctx);
+            }
+        }
+    }
+
+    fn handle_claude_observed(&mut self, event: &ClaudeObserved, ctx: &mut ModelContext<Self>) {
+        // A plugin tells the same news with more detail.
+        let relies_on_files = CLIAgentSessionsModel::as_ref(ctx)
+            .session(event.terminal_view_id)
+            .is_some_and(|session| !session.supports_rich_status());
+        if relies_on_files && let Some(notice) = AgentNotice::from_observation(&event.observation) {
+            self.receive_notice(event.terminal_view_id, notice, Instant::now(), ctx);
+        }
+    }
+
+    fn forget_agent(&mut self, terminal_view_id: EntityId) {
+        if let Some(Attention {
+            pending: Some(pending),
+            ..
+        }) = self.attention.remove(&terminal_view_id)
+        {
+            pending.abort_timer();
+        }
+    }
+
+    fn receive_notice(
+        &mut self,
+        terminal_view_id: EntityId,
+        notice: AgentNotice,
+        now: Instant,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let attention = self.attention.entry(terminal_view_id).or_default();
+        let mut since = now;
+        if let Some(pending) = attention.pending.take() {
+            if pending.notice.activity == notice.activity {
+                since = pending.since;
+            }
+            pending.abort_timer();
+        }
+        attention.pending = Some(PendingNotice {
+            notice,
+            since,
+            timer: None,
+        });
+        self.settle_notice(terminal_view_id, now, ctx);
+    }
+
+    fn settle_notice(
+        &mut self,
+        terminal_view_id: EntityId,
+        now: Instant,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let watched = is_terminal_view_watched(terminal_view_id, ctx);
+        let still_busy = self.claude_watch.as_ref(ctx).is_busy(terminal_view_id);
+        let Some(attention) = self.attention.get_mut(&terminal_view_id) else {
+            return;
+        };
+        let Some(mut pending) = attention.pending.take() else {
+            return;
+        };
+        let decision = decide(&Moment {
+            activity: pending.notice.activity,
+            prompt: pending.notice.prompt.as_deref(),
+            held: now.saturating_duration_since(pending.since),
+            still_busy,
+            watched,
+            announced: attention.announced.as_ref().map(|(notice, at)| Announced {
+                activity: notice.activity,
+                prompt: notice.prompt.clone(),
+                age: now.saturating_duration_since(*at),
+            }),
+        });
+        match decision {
+            Decision::Withdraw => {
+                attention
+                    .announced
+                    .take_if(|(notice, _)| !outlives_work(notice.activity, watched));
+                self.remove_notification_by_source(
+                    NotificationOrigin::CLISession(terminal_view_id),
+                    ctx,
+                );
+            }
+            Decision::Wait(time) => {
+                pending.abort_timer();
+                pending.timer = Some(ctx.spawn_abortable(
+                    Timer::after(time),
+                    move |me, _, ctx| me.settle_notice(terminal_view_id, Instant::now(), ctx),
+                    |_, _| {},
+                ));
+                attention.pending = Some(pending);
+            }
+            Decision::Record => {
+                attention.announced = None;
+                self.show_notice(terminal_view_id, pending.notice, decision, ctx);
+            }
+            Decision::Merge => self.show_notice(terminal_view_id, pending.notice, decision, ctx),
+            Decision::Announce => {
+                attention.announced = Some((pending.notice.clone(), now));
+                self.show_notice(terminal_view_id, pending.notice, decision, ctx);
+            }
+        }
+    }
+
+    fn show_notice(
+        &mut self,
+        terminal_view_id: EntityId,
+        notice: AgentNotice,
+        decision: Decision,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        if decision == Decision::Announce
+            && let Some(terminal) = find_terminal_view_by_id(terminal_view_id, ctx)
+        {
+            terminal.update(ctx, |terminal, ctx| {
+                terminal.send_cli_agent_desktop_notification(
+                    notice.agent,
+                    notice.trigger(),
+                    notice.title.clone(),
+                    notice.message.clone(),
+                    ctx,
+                );
+            });
+        }
+        if !FeatureFlag::HOANotifications.is_enabled() {
+            return;
+        }
+        let metadata = TerminalViewMetadata::lookup(terminal_view_id, ctx);
+        let item = NotificationItem::new(
+            notice.title,
+            notice.message,
+            notice.category,
+            NotificationSourceAgent::CLI {
+                agent: notice.agent,
+                is_ambient: metadata.is_ambient,
             },
+            NotificationOrigin::CLISession(terminal_view_id),
+            decision == Decision::Record,
+            terminal_view_id,
+            vec![],
+            metadata.branch,
+        );
+        if decision == Decision::Merge {
+            self.notifications.merge(item);
+            ctx.emit(AgentManagementEvent::NotificationUpdated);
+        } else {
+            let id = item.id;
+            self.notifications.push(item);
+            ctx.emit(AgentManagementEvent::NotificationAdded { id });
         }
     }
 
@@ -503,6 +570,158 @@ impl AgentNotificationsModel {
     }
 }
 
+/// What an agent of a terminal has to tell.
+#[derive(Clone, Debug)]
+struct AgentNotice {
+    agent: CLIAgent,
+    activity: Activity,
+    category: NotificationCategory,
+    prompt: Option<String>,
+    title: String,
+    message: String,
+}
+
+struct PendingNotice {
+    notice: AgentNotice,
+    since: Instant,
+    timer: Option<SpawnedFutureHandle>,
+}
+
+impl PendingNotice {
+    fn abort_timer(&self) {
+        if let Some(timer) = &self.timer {
+            timer.abort();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Attention {
+    pending: Option<PendingNotice>,
+    /// The last notice that interrupted the person, until they look at the terminal.
+    announced: Option<(AgentNotice, Instant)>,
+}
+
+impl AgentNotice {
+    fn new(
+        agent: CLIAgent,
+        activity: Activity,
+        prompt: Option<String>,
+        title: Option<String>,
+        message: Option<String>,
+    ) -> Self {
+        let name = agent.display_name();
+        let (category, default_title, default_message) = match activity {
+            Activity::NeedsPermission | Activity::NeedsAnswer => (
+                NotificationCategory::Request,
+                format!("{name} precisa de você"),
+                "Esperando sua resposta.",
+            ),
+            Activity::Failed => (
+                NotificationCategory::Error,
+                format!("{name} parou com erro"),
+                "O agente encontrou um erro.",
+            ),
+            Activity::Working | Activity::Finished | Activity::Interrupted => (
+                NotificationCategory::Complete,
+                format!("{name} terminou"),
+                "Tarefa concluída.",
+            ),
+        };
+        Self {
+            agent,
+            activity,
+            category,
+            title: title.unwrap_or(default_title),
+            message: message
+                .filter(|message| !message.trim().is_empty())
+                .unwrap_or_else(|| default_message.to_owned()),
+            prompt,
+        }
+    }
+
+    fn from_status(
+        agent: CLIAgent,
+        status: &CLIAgentSessionStatus,
+        context: &CLIAgentSessionContext,
+    ) -> Self {
+        let (activity, message) = match status {
+            CLIAgentSessionStatus::InProgress => (Activity::Working, None),
+            CLIAgentSessionStatus::Cancelled => (Activity::Interrupted, None),
+            CLIAgentSessionStatus::Success => (Activity::Finished, context.response.clone()),
+            CLIAgentSessionStatus::Failed {
+                error_type,
+                message,
+            } => {
+                let message = match (message, error_type) {
+                    (Some(message), Some(kind)) => Some(format!("{kind}: {message}")),
+                    (Some(text), None) | (None, Some(text)) => Some(text.clone()),
+                    (None, None) => None,
+                };
+                (Activity::Failed, message)
+            }
+            CLIAgentSessionStatus::Blocked { message, source } => {
+                let activity = match source {
+                    BlockedSource::PermissionRequest => Activity::NeedsPermission,
+                    BlockedSource::QuestionAsked | BlockedSource::NeedsInput => {
+                        Activity::NeedsAnswer
+                    }
+                };
+                (activity, message.clone())
+            }
+        };
+        Self::new(
+            agent,
+            activity,
+            context.latest_user_prompt(),
+            context.display_title(),
+            message,
+        )
+    }
+
+    /// `None` when there is nothing to tell nor to withdraw.
+    fn from_observation(observation: &Observation) -> Option<Self> {
+        let (activity, message) = match &observation.situation {
+            Situation::Idle => return None,
+            Situation::Working => (Activity::Working, None),
+            Situation::Interrupted => (Activity::Interrupted, None),
+            Situation::Permission(step) => {
+                let action = match step.kind {
+                    StepKind::Run => "rodar",
+                    StepKind::Edit => "editar",
+                    StepKind::Read => "ler",
+                    StepKind::Search => "buscar",
+                    StepKind::Web => "acessar",
+                    StepKind::Agent => "chamar o agente",
+                    StepKind::Question | StepKind::Other => "usar",
+                };
+                let message = format!("Quer {action}: {}", step.target);
+                (Activity::NeedsPermission, Some(message))
+            }
+            Situation::Question(question) => (Activity::NeedsAnswer, Some(question.clone())),
+            Situation::Waiting => (Activity::NeedsAnswer, None),
+            Situation::Finished { answer } => (Activity::Finished, answer.clone()),
+            Situation::Failed { message } => (Activity::Failed, Some(message.clone())),
+        };
+        let prompt = observation.prompt.clone();
+        Some(Self::new(
+            CLIAgent::Claude,
+            activity,
+            prompt.clone(),
+            prompt,
+            message,
+        ))
+    }
+
+    fn trigger(&self) -> NotificationsTrigger {
+        match self.category {
+            NotificationCategory::Request => NotificationsTrigger::NeedsAttention,
+            NotificationCategory::Complete => NotificationsTrigger::AgentTaskCompleted(true),
+            NotificationCategory::Error => NotificationsTrigger::AgentTaskCompleted(false),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum AgentManagementEvent {
     /// A Warp-native conversation needs attention and is not visible in the current window/tab.
@@ -548,6 +767,16 @@ fn is_terminal_view_visible(terminal_view_id: EntityId, app: &AppContext) -> boo
     };
     active_id == terminal_view_id
         || is_terminal_view_in_same_tab(&active_id, &terminal_view_id, app)
+}
+
+/// Whether the person has this terminal in front of them, with no screen of the project over it.
+fn is_terminal_view_watched(terminal_view_id: EntityId, app: &AppContext) -> bool {
+    is_terminal_view_visible(terminal_view_id, app)
+        && app
+            .windows()
+            .active_window()
+            .and_then(|window_id| WorkspaceRegistry::as_ref(app).get(window_id, app))
+            .is_some_and(|workspace| workspace.as_ref(app).shows_active_tab(app))
 }
 
 fn window_and_tab_idx_id_for_conversation(
@@ -605,7 +834,7 @@ impl TerminalViewMetadata {
     }
 }
 
-fn find_terminal_view_by_id(
+pub(super) fn find_terminal_view_by_id(
     terminal_view_id: EntityId,
     app: &AppContext,
 ) -> Option<ViewHandle<TerminalView>> {

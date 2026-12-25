@@ -334,6 +334,7 @@ use crate::vim_registers::VimRegisters;
 use crate::warp_managed_paths_watcher::{WarpManagedPathsWatcher, ensure_warp_watch_roots_exist};
 use crate::workflows::aliases::WorkflowAliases;
 use crate::workflows::local_workflows::LocalWorkflows;
+use crate::workspace::util::current_pane_location;
 use crate::workspace::{
     ActiveSession, OneTimeModalModel, PaneViewLocator, ToastStack, Workspace, WorkspaceAction,
 };
@@ -2969,6 +2970,14 @@ pub(crate) fn app_callbacks(
                     pane_id,
                 }) = context
                 {
+                    let (window_id, locator) = current_pane_location(
+                        window_id,
+                        PaneViewLocator {
+                            pane_group_id,
+                            pane_id,
+                        },
+                        ctx,
+                    );
                     // Ensure the window ID exists, if so dispatch an action to focus
                     // the correct pane.
                     if ctx.window_ids().contains(&window_id)
@@ -2978,10 +2987,7 @@ pub(crate) fn app_callbacks(
                             window_id,
                             &[root_view_id],
                             "root_view:handle_notification_click",
-                            &PaneViewLocator {
-                                pane_group_id,
-                                pane_id,
-                            },
+                            &locator,
                             log::Level::Info,
                         );
                     }
