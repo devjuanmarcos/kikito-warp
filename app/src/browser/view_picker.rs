@@ -1,8 +1,10 @@
 //! Showing something in the page to the coding agent of the project.
 
+use futures::channel::oneshot;
 use project_browser::{BrowserTabId, SessionOwner};
 use uuid::Uuid;
 use warpui::ViewContext;
+use warpui::r#async::executor::ForegroundTask;
 
 use super::super::picker;
 use super::BrowserView;
@@ -13,6 +15,8 @@ pub(super) struct Picking {
     pub(super) tab: BrowserTabId,
     /// Tells this wait from an earlier one on the same page.
     id: Uuid,
+    /// Dropping it keeps a selection that has not started yet from starting.
+    _task: ForegroundTask,
 }
 
 impl BrowserView {
@@ -40,49 +44,46 @@ impl BrowserView {
             self.show_message("A página ainda não foi criada.", ctx);
             return;
         };
-        let picked = page.devtools_command("Runtime.evaluate", &picker::pick_params());
         if let Err(error) = page.focus() {
             log::warn!("Browser page focus failed: {error:#}");
         }
         self.content_focused = true;
         ctx.focus_self();
+        let (sender, picked) = oneshot::channel();
+        let task = ctx.foreground_executor().spawn(async move {
+            // The view that waits for the answer may be gone.
+            let _ = sender.send(picker::pick(&page).await);
+        });
         let id = Uuid::new_v4();
-        self.picking = Some(Picking { tab: tab.id, id });
+        self.picking = Some(Picking {
+            tab: tab.id,
+            id,
+            _task: task,
+        });
         self.error = None;
-        ctx.spawn(
-            async move {
-                picked
-                    .await
-                    .map_err(|error| error.to_string())
-                    .and_then(|response| picker::picked_elements(&response))
-            },
-            move |me, result, ctx| {
-                if me.picking.as_ref().is_none_or(|picking| picking.id != id) {
+        ctx.spawn(async move { picked.await? }, move |me, result, ctx| {
+            if me.picking.as_ref().is_none_or(|picking| picking.id != id) {
+                return;
+            }
+            me.picking = None;
+            ctx.notify();
+            let elements = match result {
+                Ok(elements) => elements,
+                Err(error) => {
+                    // Also how a page that navigated away during the selection ends it.
+                    log::info!("Browser element selection ended: {error:#}");
                     return;
                 }
-                me.picking = None;
-                ctx.notify();
-                let elements = match result {
-                    Ok(elements) => elements,
-                    Err(error) => {
-                        // Also how a page that navigated away during the selection ends it.
-                        log::info!("Browser element selection ended: {error}");
-                        return;
-                    }
-                };
-                if elements.is_empty() {
-                    return;
-                }
-                if let Some((owner, stored)) = me.find_tab(tab.id, ctx) {
-                    let text = picker::elements_reference(
-                        &elements,
-                        &stored.url,
-                        Some(binding.target_id()),
-                    );
-                    me.show_to_agent(text, owner, ctx);
-                }
-            },
-        );
+            };
+            if elements.is_empty() {
+                return;
+            }
+            if let Some((owner, stored)) = me.find_tab(tab.id, ctx) {
+                let text =
+                    picker::elements_reference(&elements, &stored.url, Some(binding.target_id()));
+                me.show_to_agent(text, owner, ctx);
+            }
+        });
         ctx.notify();
     }
 
