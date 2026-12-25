@@ -21,7 +21,6 @@ use warpui::elements::{
     ClippedScrollStateHandle, Element, MouseStateHandle, ResizableStateHandle,
     resizable_state_handle,
 };
-use warpui::units::Pixels;
 use warpui::{
     AppContext, Entity, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
     ViewHandle,
@@ -572,7 +571,7 @@ impl ContainersPanel {
                     me.logs.pop_front();
                 }
                 if me.follow {
-                    me.log_scroll.scroll_to(Pixels::new(f32::MAX / 4.));
+                    me.log_scroll.scroll_to_end();
                 }
                 ctx.notify();
             },
@@ -874,7 +873,7 @@ impl ContainersPanel {
             ContainersAction::ToggleFollow => {
                 self.follow = !self.follow;
                 if self.follow {
-                    self.log_scroll.scroll_to(Pixels::new(f32::MAX / 4.));
+                    self.log_scroll.scroll_to_end();
                 }
             }
             ContainersAction::SendLogsToChat => {

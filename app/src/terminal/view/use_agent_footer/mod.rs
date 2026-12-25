@@ -686,6 +686,8 @@ impl TerminalView {
         {
             return;
         }
+        self.conversation
+            .update(ctx, |conversation, _| conversation.scroll_to_end());
 
         let prompt_length = text.chars().count();
         let Some(cli_agent) = CLIAgentSessionsModel::as_ref(ctx)

@@ -10,7 +10,6 @@ use kikito_environments::Service;
 use regex::Regex;
 use warpui::clipboard::ClipboardContent;
 use warpui::elements::{ClippedScrollStateHandle, Element, MouseStateHandle};
-use warpui::units::Pixels;
 use warpui::{AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle};
 
 use super::{EnvironmentKey, logs_render};
@@ -273,7 +272,7 @@ impl EnvironmentLogs {
 
     fn follow_end(&self) {
         if self.follow {
-            self.scroll.scroll_to(Pixels::new(f32::MAX / 4.));
+            self.scroll.scroll_to_end();
         }
     }
 

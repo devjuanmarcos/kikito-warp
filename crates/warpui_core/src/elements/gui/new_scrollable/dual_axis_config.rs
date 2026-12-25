@@ -371,31 +371,8 @@ impl DualAxisConfig {
                 vertical,
             } => {
                 let child_size = child.layout(child_constraint, ctx, app);
-                // Reset scroll position if child becomes smaller than current scroll position
-                // OR if viewport becomes larger than child size
-                if child_size.x() < horizontal.handle.scroll_start().as_f32()
-                    || constraint.max.x() >= child_size.x()
-                {
-                    horizontal.handle.scroll_to(Pixels::zero());
-                } else {
-                    // If viewport is still smaller than child but would cause unnecessary clipping,
-                    // adjust scroll position to show rightmost content
-                    let max_scroll = (child_size.x() - constraint.max.x()).max(0.0);
-                    if horizontal.handle.scroll_start().as_f32() > max_scroll {
-                        horizontal.handle.scroll_to(max_scroll.into_pixels());
-                    }
-                }
-
-                if child_size.y() < vertical.handle.scroll_start().as_f32()
-                    || constraint.max.y() >= child_size.y()
-                {
-                    vertical.handle.scroll_to(Pixels::zero());
-                } else {
-                    let max_scroll = (child_size.y() - constraint.max.y()).max(0.0);
-                    if vertical.handle.scroll_start().as_f32() > max_scroll {
-                        vertical.handle.scroll_to(max_scroll.into_pixels());
-                    }
-                }
+                horizontal.handle.fit(child_size.x(), constraint.max.x());
+                vertical.handle.fit(child_size.y(), constraint.max.y());
                 child_size
             }
         };

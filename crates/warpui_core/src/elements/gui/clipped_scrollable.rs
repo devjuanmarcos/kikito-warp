@@ -38,6 +38,7 @@ pub struct ScrollTarget {
 #[derive(Clone, Default)]
 pub struct ClippedScrollData {
     scroll_start_px: Pixels,
+    max_scroll_px: Pixels,
     pub(super) scroll_to_position: Option<ScrollTarget>,
     selection_scroll_anchor: Option<ClippedSelectionScrollAnchor>,
 }
@@ -75,6 +76,31 @@ impl ClippedScrollStateHandle {
 
     pub fn scroll_start(&self) -> Pixels {
         self.clipped_scroll_data.lock().scroll_start_px
+    }
+
+    /// Shows the end of the content from the next layout on, whatever its size by then.
+    pub fn scroll_to_end(&self) {
+        self.scroll_to(f32::INFINITY.into_pixels());
+    }
+
+    /// The scroll position that showed the end of the content in the last layout.
+    pub fn max_scroll(&self) -> Pixels {
+        self.clipped_scroll_data.lock().max_scroll_px
+    }
+
+    /// Brings the scroll position back into content that was just laid out. A position past all of
+    /// the content belongs to other, longer content, so it starts over.
+    pub(super) fn fit(&self, content_size: f32, viewport_size: f32) {
+        let mut data = self.clipped_scroll_data.lock();
+        let start = data.scroll_start_px.as_f32();
+        let max_scroll = (content_size - viewport_size).max(0.);
+        let start = if start.is_finite() && start > content_size {
+            0.
+        } else {
+            start.min(max_scroll)
+        };
+        data.scroll_start_px = start.into_pixels();
+        data.max_scroll_px = max_scroll.into_pixels();
     }
 
     pub fn scroll_by(&self, delta: Pixels) {

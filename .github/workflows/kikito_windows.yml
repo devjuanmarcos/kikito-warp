@@ -75,6 +75,10 @@ jobs:
       - name: Test the Kikito crates
         run: cargo test --no-fail-fast $KIKITO_PACKAGES
 
+      - name: Test scrolling
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p warpui_core --lib scrollable
+
       - name: Test the app
         if: ${{ !cancelled() }}
         # The skipped test expects traces of the cloud agent to be sent, which this build never does.

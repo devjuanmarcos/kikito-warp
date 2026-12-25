@@ -1336,6 +1336,47 @@ fn position_for_child(i: usize, boundary: Boundary) -> f32 {
     pos.clamp(0., SCROLLABLE_VIEWPORT_SIZE)
 }
 
+#[test]
+fn scrolling_to_the_end_shows_the_last_content() {
+    App::test((), |mut app| async move {
+        let app = &mut app;
+        app.update(init);
+        let handle = ClippedScrollStateHandle::default();
+        let behavior = ScrollBehavior::Clipped(handle.clone());
+        let (window_id, _) = app.add_window(WindowStyle::NotStealFocus, |_| {
+            BasicScrollableView::new(None, Some(behavior))
+        });
+        let mut presenter = Presenter::new(window_id);
+        let view_id = app.root_view_id(window_id).unwrap();
+        let end = TOTAL_SCROLLABLE_SIZE - SCROLLABLE_VIEWPORT_SIZE;
+
+        handle.scroll_to_end();
+        app.update(|ctx| render(&mut presenter, view_id, ctx));
+        assert_eq!(handle.scroll_start().as_f32(), end);
+        assert_eq!(handle.max_scroll().as_f32(), end);
+
+        handle.scroll_to(Pixels::new(100.));
+        app.update(|ctx| render(&mut presenter, view_id, ctx));
+        assert_eq!(handle.scroll_start().as_f32(), 100.);
+    })
+}
+
+#[test]
+fn a_position_of_longer_content_starts_over() {
+    let handle = ClippedScrollStateHandle::default();
+    handle.scroll_to(Pixels::new(900.));
+    handle.fit(500., 250.);
+    assert_eq!(handle.scroll_start().as_f32(), 0.);
+
+    handle.scroll_to(Pixels::new(400.));
+    handle.fit(500., 250.);
+    assert_eq!(handle.scroll_start().as_f32(), 250.);
+
+    handle.scroll_to_end();
+    handle.fit(100., 250.);
+    assert_eq!(handle.scroll_start().as_f32(), 0.);
+}
+
 /// Validates that `scroll_position_top_into_view` stabilizes after one scroll:
 /// scrolling to a child whose full bounds extend past the viewport should bring
 /// the child's top edge into view and not oscillate on repeated calls.

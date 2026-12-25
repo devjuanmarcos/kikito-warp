@@ -91,16 +91,7 @@ impl SingleAxisConfig {
                     Axis::Vertical => constraint.max.y(),
                 };
 
-                if axis_size < handle.scroll_start().as_f32() || viewport_size >= axis_size {
-                    handle.scroll_to(Pixels::zero());
-                } else {
-                    // If viewport is still smaller than child but would cause unnecessary clipping,
-                    // adjust scroll position to show rightmost/bottommost content
-                    let max_scroll = (axis_size - viewport_size).max(0.0);
-                    if handle.scroll_start().as_f32() > max_scroll {
-                        handle.scroll_to(max_scroll.into_pixels());
-                    }
-                }
+                handle.fit(axis_size, viewport_size);
                 child_size
             }
         };

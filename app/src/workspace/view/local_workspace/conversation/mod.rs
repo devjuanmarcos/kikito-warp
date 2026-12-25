@@ -20,7 +20,6 @@ use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::clipboard::ClipboardContent;
 use warpui::elements::{ClippedScrollStateHandle, Element, MouseStateHandle};
 use warpui::platform::FilePickerConfiguration;
-use warpui::units::IntoPixels as _;
 use warpui::{AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext};
 
 use self::reader::{Content, Reader};
@@ -263,6 +262,10 @@ impl ConversationView {
             mode
         };
         if self.dialog != dialog || self.permission_mode != mode {
+            // The dialog takes room from the messages and would cover the last one.
+            if self.at_end {
+                self.scroll_to_end();
+            }
             self.dialog = dialog;
             self.permission_mode = mode;
             ctx.notify();
@@ -344,20 +347,20 @@ impl ConversationView {
     /// Notices whether the person scrolled away from the last message.
     fn follow_scroll(&mut self) {
         let position = self.scroll.scroll_start().as_f32();
-        // Before the first layout the position is still the requested one, not the real one.
-        if position == f32::MAX {
+        // Before the next layout the position is still the requested one, not the real one.
+        if position.is_infinite() {
             return;
         }
-        self.at_end = position >= self.end - END_MARGIN;
+        self.at_end = shows_end(position, self.end, self.scroll.max_scroll().as_f32());
         if self.at_end {
             self.end = position;
         }
     }
 
-    fn scroll_to_end(&mut self) {
+    pub(crate) fn scroll_to_end(&mut self) {
         self.at_end = true;
-        self.end = 0.;
-        self.scroll.scroll_to(f32::MAX.into_pixels());
+        self.end = f32::INFINITY;
+        self.scroll.scroll_to_end();
     }
 
     fn can_send(&self) -> bool {
@@ -431,6 +434,11 @@ impl ConversationView {
             },
         );
     }
+}
+
+/// Content that grew since `end` was the last position does not count as scrolling away.
+fn shows_end(position: f32, end: f32, max_scroll: f32) -> bool {
+    position >= end.min(max_scroll) - END_MARGIN
 }
 
 fn change_limits(claude: Option<PathBuf>, on: bool) -> Result<()> {
@@ -524,3 +532,7 @@ impl TypedActionView for ConversationView {
         ctx.notify();
     }
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod tests;
