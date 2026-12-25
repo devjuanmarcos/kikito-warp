@@ -14,10 +14,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+use super::cookies::CookieStore;
 use super::model::{
     ApiRequest, BASE_ENVIRONMENT_ID, Collection, Environment, Folder, HistoryEntry, RequestRef,
     StoredRequest, Variable,
 };
+use super::oauth::TokenStore;
+use super::session;
 use super::variables::ChainedValues;
 
 pub const API_DIR: &str = ".kikito/api";
@@ -28,6 +31,8 @@ const FOLDER_FILE: &str = "folder.yaml";
 const HISTORY_FILE: &str = "history.json";
 const VALUES_FILE: &str = "values.json";
 const SECRETS_FILE: &str = "secrets.json";
+const TOKENS_FILE: &str = "tokens.json";
+const COOKIES_FILE: &str = "cookies.json";
 const LOCK_FILE: &str = "lock";
 const TRASH_DIR: &str = "lixeira";
 const MAX_FILE_STEM: usize = 80;
@@ -504,6 +509,8 @@ pub fn delete_environment(project: &Path, collection: &CollectionInfo, id: &str)
     if id == BASE_ENVIRONMENT_ID {
         return Err(anyhow!("o conjunto Base não pode ser excluído"));
     }
+    let _guard = updating(project);
+    forget_sessions(project, &collection.slug, Some(id))?;
     let path = environment_path(project, collection, id);
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
@@ -622,7 +629,63 @@ pub(crate) fn save_local_secrets(project: &Path, secrets: &ChainedValues) -> Res
     write_local(project, SECRETS_FILE, secrets)
 }
 
-fn write_local(project: &Path, file: &str, values: &ChainedValues) -> Result<()> {
+/// Tokens of the OAuth 2.0 logins.
+pub fn load_tokens(project: &Path) -> TokenStore {
+    read_json(&api_root(project).join(LOCAL_DIR).join(TOKENS_FILE)).unwrap_or_default()
+}
+
+/// Changes the tokens of [`load_tokens`] and returns them.
+pub fn update_tokens(project: &Path, change: impl FnOnce(&mut TokenStore)) -> Result<TokenStore> {
+    let _guard = updating(project);
+    let mut tokens = load_tokens(project);
+    change(&mut tokens);
+    write_local(project, TOKENS_FILE, &tokens)?;
+    Ok(tokens)
+}
+
+/// Cookies kept between requests.
+pub fn load_cookies(project: &Path) -> CookieStore {
+    read_json(&api_root(project).join(LOCAL_DIR).join(COOKIES_FILE)).unwrap_or_default()
+}
+
+/// Changes the cookies of [`load_cookies`] and returns them.
+pub fn update_cookies(
+    project: &Path,
+    change: impl FnOnce(&mut CookieStore),
+) -> Result<CookieStore> {
+    let _guard = updating(project);
+    let mut cookies = load_cookies(project);
+    let before = cookies.clone();
+    change(&mut cookies);
+    cookies.retain(|_, jar| !jar.is_empty());
+    if cookies != before {
+        write_local(project, COOKIES_FILE, &cookies)?;
+    }
+    Ok(cookies)
+}
+
+/// Ends the sessions of an environment, or of the whole collection.
+pub(crate) fn forget_sessions(project: &Path, slug: &str, environment: Option<&str>) -> Result<()> {
+    let is_gone = |place: &str| match environment {
+        Some(id) => place == session::place(slug, id),
+        None => place.split_once('/').is_some_and(|(of, _)| of == slug),
+    };
+    let mut tokens = load_tokens(project);
+    let before = tokens.len();
+    tokens.retain(|place, _| !is_gone(place));
+    if tokens.len() != before {
+        write_local(project, TOKENS_FILE, &tokens)?;
+    }
+    let mut cookies = load_cookies(project);
+    let before = cookies.len();
+    cookies.retain(|place, _| !is_gone(place));
+    if cookies.len() != before {
+        write_local(project, COOKIES_FILE, &cookies)?;
+    }
+    Ok(())
+}
+
+fn write_local(project: &Path, file: &str, values: &impl Serialize) -> Result<()> {
     let dir = api_root(project).join(LOCAL_DIR);
     fs::create_dir_all(&dir)?;
     ensure_gitignore(project)?;

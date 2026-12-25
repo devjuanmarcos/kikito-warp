@@ -397,11 +397,27 @@ impl Reader {
                     })
                     .collect::<Vec<_>>()
                     .join("\n"),
+                ..Default::default()
             };
         }
         let content = self.template(text(body, "text"));
         if content.trim().is_empty() {
             return RequestBody::default();
+        }
+        if mime.contains("graphql")
+            && let Ok(body) = serde_json::from_str::<Value>(&content)
+            && let Some(query) = body.get("query").and_then(Value::as_str)
+        {
+            let variables = match body.get("variables") {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(text)) => text.clone(),
+                Some(variables) => serde_json::to_string_pretty(variables).unwrap_or_default(),
+            };
+            return RequestBody {
+                kind: BodyKind::Graphql,
+                content: query.to_owned(),
+                variables,
+            };
         }
         let is_json = mime.contains("json")
             || mime.contains("graphql")
@@ -414,6 +430,7 @@ impl Reader {
                 BodyKind::Text
             },
             content,
+            ..Default::default()
         }
     }
 

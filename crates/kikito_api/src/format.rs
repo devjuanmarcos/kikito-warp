@@ -14,7 +14,19 @@ const SENSITIVE_HEADERS: [&str; 4] = [
     "x-api-key",
 ];
 /// JSON keys whose values are redacted in agent messages.
-const SENSITIVE_KEYS: [&str; 5] = ["password", "senha", "apikey", "api_key", "secret"];
+const SENSITIVE_KEYS: [&str; 11] = [
+    "password",
+    "senha",
+    "apikey",
+    "api_key",
+    "secret",
+    "access_token",
+    "accesstoken",
+    "refresh_token",
+    "refreshtoken",
+    "id_token",
+    "idtoken",
+];
 
 pub fn size(bytes: usize) -> String {
     const KB: f64 = 1024.;
@@ -163,7 +175,7 @@ pub fn curl(prepared: &PreparedRequest, scope: &Scope, redact: bool) -> String {
     parts.push(shell_quote(&mask(&prepared.url)));
     for (name, value) in &prepared.headers {
         let value = if redact && is_sensitive_header(name) {
-            redact_header_value(value)
+            redact_header_value(name, value)
         } else {
             mask(value)
         };
@@ -180,11 +192,40 @@ pub fn curl(prepared: &PreparedRequest, scope: &Scope, redact: bool) -> String {
     parts.join(" \\\n  ")
 }
 
-/// Keeps the scheme of an `Authorization` value (`Bearer`, `Basic`) and masks the credential.
-fn redact_header_value(value: &str) -> String {
+/// Masks the credential, keeping the scheme of an authorization (`Bearer`, `Basic`) and the names
+/// of the cookies.
+fn redact_header_value(name: &str, value: &str) -> String {
+    if name.eq_ignore_ascii_case("cookie") {
+        return value
+            .split(';')
+            .map(|pair| match pair.split_once('=') {
+                Some((name, _)) => format!("{}={REDACTED}", name.trim()),
+                None => REDACTED.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+    }
+    let has_scheme = ["authorization", "proxy-authorization"]
+        .iter()
+        .any(|header| header.eq_ignore_ascii_case(name));
     match value.split_once(' ') {
-        Some((scheme, _)) if !scheme.is_empty() => format!("{scheme} {REDACTED}"),
-        _ => REDACTED.to_owned(),
+        Some((scheme, _)) if has_scheme && !scheme.is_empty() => format!("{scheme} {REDACTED}"),
+        Some(_) | None => REDACTED.to_owned(),
+    }
+}
+
+/// `value` of a response header, to be shown. Of a cookie, only the name and the attributes stay.
+pub fn response_header(name: &str, value: &str, scope: &Scope) -> String {
+    if !name.eq_ignore_ascii_case("set-cookie") {
+        return scope.redact(value);
+    }
+    let (pair, attributes) = match value.split_once(';') {
+        Some((pair, attributes)) => (pair, format!(";{attributes}")),
+        None => (value, String::new()),
+    };
+    match pair.split_once('=') {
+        Some((name, _)) => format!("{name}={REDACTED}{attributes}"),
+        None => REDACTED.to_owned(),
     }
 }
 
@@ -217,6 +258,15 @@ pub fn redact_json_keys(text: &str) -> String {
     }
     walk(&mut value);
     serde_json::to_string_pretty(&value).unwrap_or_else(|_| text.to_owned())
+}
+
+/// Like [`redact_json_keys`], in one line and as it came when there is nothing to mask.
+pub fn redact_message(text: &str) -> String {
+    let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
+    match (parse(text), parse(&redact_json_keys(text))) {
+        (Some(before), Some(after)) if before != after => after.to_string(),
+        (Some(_), Some(_) | None) | (None, _) => text.to_owned(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -272,7 +322,7 @@ pub fn agent_message(
             ));
             for (header, value) in &prepared.headers {
                 let value = if is_sensitive_header(header) {
-                    redact_header_value(value)
+                    redact_header_value(header, value)
                 } else {
                     scope.redact(value)
                 };
@@ -341,7 +391,7 @@ pub fn timeline(
     ];
     for (name, value) in &prepared.headers {
         let value = if is_sensitive_header(name) {
-            redact_header_value(value)
+            redact_header_value(name, value)
         } else {
             scope.redact(value)
         };
@@ -366,7 +416,7 @@ pub fn timeline(
         response.status_line()
     ));
     for (name, value) in &response.headers {
-        lines.push(format!("< {name}: {}", scope.redact(value)));
+        lines.push(format!("< {name}: {}", response_header(name, value, scope)));
     }
     lines.push(format!(
         "* Resposta recebida em {} ({})",

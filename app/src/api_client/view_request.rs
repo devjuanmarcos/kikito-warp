@@ -53,7 +53,7 @@ impl ValueSource for PreviewValues<'_> {
     }
 }
 
-fn below_left() -> OffsetPositioning {
+pub(super) fn below_left() -> OffsetPositioning {
     OffsetPositioning::offset_from_parent(
         vec2f(0., 4.),
         ParentOffsetBounds::WindowByPosition,
@@ -72,7 +72,7 @@ fn below_right() -> OffsetPositioning {
 }
 
 /// `anchor` with `overlay` floating under it while `open`.
-fn with_menu(
+pub(super) fn with_menu(
     anchor: Box<dyn Element>,
     open: bool,
     overlay: impl FnOnce() -> Box<dyn Element>,
@@ -386,7 +386,31 @@ impl ApiClientView {
                 Some(url)
             }
         };
-        if self.is_sending() {
+        if self.is_socket() {
+            let is_connected = self.is_connected();
+            bar.add_child(button(
+                appearance,
+                ("url-connect", 0),
+                if is_connected {
+                    "Desconectar"
+                } else {
+                    "Conectar"
+                },
+                Some(if is_connected { Icon::Stop } else { Icon::Play }),
+                if is_connected {
+                    ButtonKind::Outline
+                } else {
+                    ButtonKind::Primary
+                },
+                32.,
+                self.collection.is_some(),
+                if is_connected {
+                    ApiClientAction::Disconnect
+                } else {
+                    ApiClientAction::Connect
+                },
+            ));
+        } else if self.is_sending() {
             bar.add_child(button(
                 appearance,
                 ("url-cancel", 0),
@@ -518,6 +542,11 @@ impl ApiClientView {
             let substituted = self
                 .preview_scope(&self.active_environment)
                 .substitute(&url);
+            let address = if self.is_socket() && substituted.text.starts_with("http") {
+                substituted.text.replacen("http", "ws", 1)
+            } else {
+                substituted.text
+            };
             line.add_child(label(
                 appearance,
                 "→",
@@ -529,7 +558,7 @@ impl ApiClientView {
                     1.,
                     mono(
                         appearance,
-                        substituted.text,
+                        address,
                         11.,
                         theme.sub_text_color(theme.background()),
                     ),
@@ -567,7 +596,9 @@ impl ApiClientView {
         };
         let tests = code_text(&self.tests_editor, app);
         let test_count = assertion_lines(&tests).len();
-        let tabs: [(RequestTab, &str, Option<String>); 5] = [
+        let cookies = self.cookie_count();
+        let is_socket = self.is_socket();
+        let tabs: [(RequestTab, &str, Option<String>); 6] = [
             (
                 RequestTab::Params,
                 "Params",
@@ -575,10 +606,10 @@ impl ApiClientView {
             ),
             (
                 RequestTab::Body,
-                "Body",
+                if is_socket { "Mensagem" } else { "Body" },
                 match self.draft.body.kind {
                     BodyKind::None => None,
-                    BodyKind::Json | BodyKind::Text | BodyKind::Form => {
+                    BodyKind::Json | BodyKind::Text | BodyKind::Form | BodyKind::Graphql => {
                         Some(self.draft.body.kind.label().to_owned())
                     }
                 },
@@ -590,7 +621,13 @@ impl ApiClientView {
                     AuthKind::None => None,
                     AuthKind::Bearer => Some("Bearer".to_owned()),
                     AuthKind::Basic => Some("Básica".to_owned()),
+                    AuthKind::OAuth2 => Some("OAuth 2.0".to_owned()),
                 },
+            ),
+            (
+                RequestTab::Cookies,
+                "Cookies",
+                (cookies > 0).then(|| cookies.to_string()),
             ),
             (
                 RequestTab::Headers,
@@ -604,7 +641,11 @@ impl ApiClientView {
             ),
         ];
         let mut bar = wrapping_row();
-        for (index, (request_tab, text, badge)) in tabs.into_iter().enumerate() {
+        // The tests check an HTTP response, which a WebSocket does not have.
+        let tabs = tabs
+            .into_iter()
+            .filter(|(tab, _, _)| !is_socket || *tab != RequestTab::Tests);
+        for (index, (request_tab, text, badge)) in tabs.enumerate() {
             bar.add_child(tab(
                 appearance,
                 ("request-tab", index as u64),
@@ -642,12 +683,13 @@ impl ApiClientView {
                 "Uma verificação por linha: status == 200 · time < 500 · body contains \"ok\" · header content-type contains \"json\" · json $.id exists",
                 None,
             ),
-            RequestTab::Body => self.body_tab(appearance),
+            RequestTab::Body => self.body_tab(appearance, app),
             RequestTab::Auth => self.auth_tab(appearance, app),
+            RequestTab::Cookies => self.cookies_tab(appearance, app),
         }
     }
 
-    fn editor_with_hint(
+    pub(super) fn editor_with_hint(
         &self,
         appearance: &Appearance,
         editor: Box<dyn Element>,
@@ -678,12 +720,10 @@ impl ApiClientView {
             .finish()
     }
 
-    fn body_tab(&self, appearance: &Appearance) -> Box<dyn Element> {
-        let theme = appearance.theme();
+    fn body_kind_menu(&self, appearance: &Appearance) -> Box<dyn Element> {
         let kind = self.draft.body.kind;
-        let mut toolbar = row().with_spacing(8.);
         let open = self.open_menu == Some(MenuKind::BodyKind);
-        toolbar.add_child(with_menu(
+        with_menu(
             button(
                 appearance,
                 ("body-kind", 0),
@@ -700,7 +740,12 @@ impl ApiClientView {
             ),
             open,
             || {
-                let entries = BodyKind::ALL
+                let kinds = if self.is_socket() {
+                    &[BodyKind::Json, BodyKind::Text][..]
+                } else {
+                    &BodyKind::ALL[..]
+                };
+                let entries = kinds
                     .iter()
                     .map(|candidate| {
                         MenuEntry::Item(
@@ -722,8 +767,16 @@ impl ApiClientView {
                 )
             },
             below_left(),
-        ));
-        if let Some(content_type) = kind.content_type() {
+        )
+    }
+
+    fn body_tab(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let kind = self.draft.body.kind;
+        let mut toolbar = row().with_spacing(8.);
+        toolbar.add_child(self.body_kind_menu(appearance));
+        let is_socket = self.is_socket();
+        if let Some(content_type) = kind.content_type().filter(|_| !is_socket) {
             let content_type = mono(
                 appearance,
                 format!("Content-Type: {content_type}"),
@@ -746,16 +799,36 @@ impl ApiClientView {
                 ApiClientAction::FormatBody,
             ));
         }
+        if is_socket {
+            toolbar.add_child(button(
+                appearance,
+                ("message-send", 0),
+                "Enviar mensagem",
+                Some(Icon::Play),
+                ButtonKind::Primary,
+                26.,
+                self.is_connected(),
+                ApiClientAction::SendMessage,
+            ));
+        }
         let toolbar = Container::new(toolbar.finish())
             .with_padding_bottom(6.)
             .finish();
+        if is_socket {
+            return self.editor_with_hint(
+                appearance,
+                ChildView::new(&self.body_editor).finish(),
+                "Ctrl+Enter conecta e, já conectado, envia a mensagem. Use {{variavel}} para usar as variáveis.",
+                Some(toolbar),
+            );
+        }
         match kind {
             BodyKind::None => {
                 let mut content = column();
                 content.add_child(toolbar);
                 content.add_child(paragraph(
                     appearance,
-                    "Esta requisição não envia corpo. Escolha JSON, texto ou formulário para montar um.",
+                    "Esta requisição não envia corpo. Escolha JSON, texto, formulário ou GraphQL para montar um.",
                     12.,
                     theme.sub_text_color(theme.background()),
                 ));
@@ -783,122 +856,9 @@ impl ApiClientView {
                 "Um campo por linha: nome=valor. Enviado como application/x-www-form-urlencoded.",
                 Some(toolbar),
             ),
-        }
-    }
-
-    fn auth_tab(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
-        let theme = appearance.theme();
-        let sub = theme.sub_text_color(theme.background());
-        let kind = self.auth_kind;
-        let open = self.open_menu == Some(MenuKind::AuthKind);
-        let mut content = column().with_spacing(10.);
-        let mut selector = row().with_spacing(8.);
-        selector.add_child(label(appearance, "Tipo", 12., sub));
-        selector.add_child(with_menu(
-            button(
-                appearance,
-                ("auth-kind", 0),
-                kind.label(),
-                Some(Icon::ChevronDown),
-                if open {
-                    ButtonKind::OutlineOn
-                } else {
-                    ButtonKind::Outline
-                },
-                26.,
-                true,
-                ApiClientAction::ToggleMenu(MenuKind::AuthKind),
-            ),
-            open,
-            || {
-                let entries = AuthKind::ALL
-                    .iter()
-                    .map(|candidate| {
-                        MenuEntry::Item(
-                            MenuItem::new(
-                                candidate.label(),
-                                Some(ApiClientAction::SetAuthKind(*candidate)),
-                            )
-                            .checked(*candidate == kind),
-                        )
-                    })
-                    .collect();
-                menu(
-                    appearance,
-                    "auth-kind-menu",
-                    240.,
-                    entries,
-                    ApiClientAction::CloseMenus,
-                )
-            },
-            below_left(),
-        ));
-        selector.add_child(spacer());
-        content.add_child(selector.finish());
-        let labeled = |text: &str, editor: Box<dyn Element>| {
-            let mut line = row().with_spacing(8.);
-            line.add_child(fixed_width(
-                label(appearance, text.to_owned(), 12., sub),
-                80.,
-            ));
-            line.add_child(Expanded::new(1., field(theme, editor, 30.)).finish());
-            line.finish()
-        };
-        match kind {
-            AuthKind::None => content.add_child(paragraph(
-                appearance,
-                "Nenhum header de autenticação é adicionado.",
-                12.,
-                sub,
-            )),
-            AuthKind::Bearer => {
-                content.add_child(labeled(
-                    "Token",
-                    ChildView::new(&self.auth_primary).finish(),
-                ));
-                content.add_child(paragraph(
-                    appearance,
-                    "Enviado como Authorization: Bearer <token>. Guarde o token como segredo do Cofre nas variáveis e use {{token}} aqui.",
-                    11.,
-                    theme.hint_text_color(theme.background()),
-                ));
-            }
-            AuthKind::Basic => {
-                content.add_child(labeled(
-                    "Usuário",
-                    ChildView::new(&self.auth_primary).finish(),
-                ));
-                content.add_child(labeled(
-                    "Senha",
-                    ChildView::new(&self.auth_secondary).finish(),
-                ));
-                content.add_child(paragraph(
-                    appearance,
-                    "Enviado como Authorization: Basic <base64>. Prefira {{password}} vindo de um segredo do Cofre.",
-                    11.,
-                    theme.hint_text_color(theme.background()),
-                ));
+            BodyKind::Graphql => {
+                self.graphql_body(appearance, app, || self.body_kind_menu(appearance))
             }
         }
-        let headers = code_text(&self.headers_editor, app);
-        if kind != AuthKind::None
-            && headers.lines().any(|line| {
-                line.trim_start()
-                    .to_lowercase()
-                    .starts_with("authorization")
-            })
-        {
-            content.add_child(paragraph(
-                appearance,
-                "Há um header Authorization na aba Headers: ele tem prioridade.",
-                11.,
-                rgb(0xF0C062),
-            ));
-        }
-        Container::new(content.finish())
-            .with_padding_left(16.)
-            .with_padding_right(12.)
-            .with_padding_top(10.)
-            .finish()
     }
 }

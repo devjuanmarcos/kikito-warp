@@ -390,9 +390,14 @@ fn plan(project: &Path, wanted: Option<&str>, batch: &Batch) -> Result<Plan> {
                 (RequestRef::new(folder, file), Change::Created)
             }
         };
-        if request.body.kind == BodyKind::Json && !is_json(&request.body.content) {
+        let (part, json) = match request.body.kind {
+            BodyKind::Json => ("o corpo", request.body.content.as_str()),
+            BodyKind::Graphql => ("variables", request.body.variables.as_str()),
+            BodyKind::None | BodyKind::Text | BodyKind::Form => ("", ""),
+        };
+        if !is_json(json) {
             notes.push(format!(
-                "o corpo de {} não é um JSON válido",
+                "{part} de {} não é um JSON válido",
                 reference.key()
             ));
         }
@@ -1279,6 +1284,13 @@ pub fn delete(
     }
     if forgets {
         storage::save_local_secrets(project, &secrets)?;
+    }
+    if deletion.whole_collection {
+        storage::forget_sessions(project, &info.slug, None)?;
+    }
+    for name in &deletion.environments {
+        let environment = find_environment(&collection, name)?;
+        storage::forget_sessions(project, &info.slug, Some(&environment.id))?;
     }
     Ok((items, trash))
 }

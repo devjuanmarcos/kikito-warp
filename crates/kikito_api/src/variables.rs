@@ -8,6 +8,9 @@ use serde_json::Value;
 use super::model::{Environment, VariableKind};
 
 pub const REDACTED: &str = "••••••";
+/// Shorter values that are not secret variables, like `1` in a cookie, are too common in any
+/// text to be masked everywhere.
+const MIN_HIDDEN: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Segment {
@@ -80,6 +83,8 @@ pub struct ResolvedVariable {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scope {
     variables: Vec<ResolvedVariable>,
+    /// Secrets that are not variables, such as the token of a login.
+    hidden: Vec<String>,
 }
 
 /// Values that do not live in environment files.
@@ -124,7 +129,17 @@ impl Scope {
                 }
             }
         }
-        Self { variables }
+        Self {
+            variables,
+            hidden: Vec::new(),
+        }
+    }
+
+    /// Makes [`redact`](Self::redact) mask `value` too.
+    pub fn hide(&mut self, value: &str) {
+        if value.len() >= MIN_HIDDEN && !self.hidden.iter().any(|hidden| hidden == value) {
+            self.hidden.push(value.to_owned());
+        }
     }
 
     /// Gives `name` this value for one use, over what the environments say.
@@ -195,6 +210,7 @@ impl Scope {
             .iter()
             .filter(|variable| variable.kind == VariableKind::Secret)
             .filter_map(|variable| variable.value.as_deref())
+            .chain(self.hidden.iter().map(String::as_str))
             .filter(|value| value.len() >= 3)
             .flat_map(written_forms)
             .collect();

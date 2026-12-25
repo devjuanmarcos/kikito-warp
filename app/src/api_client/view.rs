@@ -24,17 +24,23 @@ use warpui::{
 use warpui_extras::secure_storage::{self, AppContextExt};
 
 use super::assertions::{self, AssertionResult};
+use super::cookies::{CookieKey, CookieStore};
 use super::format::{self, ChatContent};
 use super::http::{self, ApiResponse, PreparedRequest, format_key_values, parse_key_values};
 use super::import::Addition;
 use super::model::{
     ApiRequest, BASE_ENVIRONMENT_ID, BodyKind, ChainedSource, Collection, ENVIRONMENT_COLORS,
-    Environment, HistoryEntry, HistorySource, HttpMethod, RequestAuth, RequestBody, RequestRef,
-    Variable, VariableKind,
+    Environment, HistoryEntry, HistorySource, HttpMethod, OAuth2ClientAuth, OAuth2Config,
+    OAuth2Grant, RequestAuth, RequestBody, RequestRef, Variable, VariableKind,
 };
+use super::oauth::TokenStore;
 use super::postman::ImportedSecret;
+use super::session;
 use super::storage::{self, CollectionInfo};
-use super::variables::{ChainedValues, Scope, ValueSource, capture_chained};
+use super::variables::{ChainedValues, REDACTED, Scope, ValueSource, capture_chained};
+use super::view_auth::{LoginAttempt, OAuth2Form, trimmed};
+use super::view_graphql::{GraphqlPart, SchemaRead, SchemaReading};
+use super::view_socket::Socket;
 use super::view_style::{self, set_rendering_view};
 use super::{agent, import, postman};
 use crate::appearance::Appearance;
@@ -93,6 +99,7 @@ pub(crate) enum RequestTab {
     Params,
     Body,
     Auth,
+    Cookies,
     Headers,
     Tests,
 }
@@ -112,16 +119,23 @@ pub(crate) enum AuthKind {
     None,
     Bearer,
     Basic,
+    OAuth2,
 }
 
 impl AuthKind {
-    pub(crate) const ALL: [AuthKind; 3] = [AuthKind::None, AuthKind::Bearer, AuthKind::Basic];
+    pub(crate) const ALL: [AuthKind; 4] = [
+        AuthKind::None,
+        AuthKind::Bearer,
+        AuthKind::Basic,
+        AuthKind::OAuth2,
+    ];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             AuthKind::None => "Sem autenticação",
             AuthKind::Bearer => "Bearer Token",
             AuthKind::Basic => "Básica (usuário e senha)",
+            AuthKind::OAuth2 => "OAuth 2.0",
         }
     }
 
@@ -130,6 +144,7 @@ impl AuthKind {
             RequestAuth::None => AuthKind::None,
             RequestAuth::Bearer { .. } => AuthKind::Bearer,
             RequestAuth::Basic { .. } => AuthKind::Basic,
+            RequestAuth::OAuth2(_) => AuthKind::OAuth2,
         }
     }
 }
@@ -184,7 +199,24 @@ pub(crate) enum ApiClientAction {
     ToggleRawBody,
     SetBodyKind(BodyKind),
     SetAuthKind(AuthKind),
+    SetOAuthGrant(OAuth2Grant),
+    SetOAuthClientAuth(OAuth2ClientAuth),
+    /// Opens the login page of the open request in the browser.
+    LogIn,
+    CancelLogIn,
+    RenewLogin,
+    LogOut,
+    /// Of the environment in use.
+    ClearCookies,
+    RemoveCookie(CookieKey),
     FormatBody,
+    SelectGraphqlPart(GraphqlPart),
+    ReadSchema,
+    Connect,
+    Disconnect,
+    SendMessage,
+    ClearMessages,
+    SelectMessage(u64),
     SelectEnvironment(String),
     SelectChatTarget(usize),
     SelectChatContent(ChatContent),
@@ -221,6 +253,14 @@ pub(super) struct Exchange {
     pub(super) environment: String,
     pub(super) assertions: Vec<AssertionResult>,
     pub(super) is_json: bool,
+    /// Values that must not be shown, see [`session::Sent`].
+    pub(super) hidden: Vec<String>,
+}
+
+impl Exchange {
+    fn hide_session(&self, scope: &mut Scope) {
+        self.hidden.iter().for_each(|value| scope.hide(value));
+    }
 }
 
 /// What a request was when it was sent; the open one may change before the response.
@@ -229,7 +269,6 @@ struct Sent {
     key: String,
     reference: Option<RequestRef>,
     request: ApiRequest,
-    prepared: PreparedRequest,
     environment_id: String,
     environment: String,
 }
@@ -291,6 +330,8 @@ pub(crate) struct ApiClientView {
     pub(super) chained: ChainedValues,
     /// Secrets stored by agents, used when the secure storage has no value.
     local_secrets: ChainedValues,
+    pub(super) tokens: TokenStore,
+    pub(super) cookies: CookieStore,
     pub(super) active_environment: String,
     pub(super) collapsed: HashSet<String>,
     /// Where the tree and the request do not fit side by side, whether the tree is the one shown.
@@ -298,6 +339,8 @@ pub(crate) struct ApiClientView {
     pub(super) tree_scroll: ClippedScrollStateHandle,
     pub(super) tests_scroll: ClippedScrollStateHandle,
     pub(super) variables_scroll: ClippedScrollStateHandle,
+    pub(super) auth_scroll: ClippedScrollStateHandle,
+    pub(super) cookies_scroll: ClippedScrollStateHandle,
 
     /// `None` while editing an unsaved request.
     pub(super) selected: Option<RequestRef>,
@@ -313,6 +356,11 @@ pub(crate) struct ApiClientView {
     pristine: ApiRequest,
     pub(super) edits: Vec<Edits>,
     pub(super) auth_kind: AuthKind,
+    pub(super) oauth: OAuth2Form,
+    /// Which token of [`Self::tokens`] the open request uses, or what is missing to know.
+    pub(super) login_key: Result<String, String>,
+    pub(super) login: Option<LoginAttempt>,
+    pub(super) last_login: u64,
 
     pub(super) search: ViewHandle<EditorView>,
     pub(super) name_editor: ViewHandle<EditorView>,
@@ -323,12 +371,17 @@ pub(crate) struct ApiClientView {
     pub(super) params_editor: ViewHandle<CodeEditorView>,
     pub(super) headers_editor: ViewHandle<CodeEditorView>,
     pub(super) body_editor: ViewHandle<CodeEditorView>,
+    pub(super) graphql_variables_editor: ViewHandle<CodeEditorView>,
+    pub(super) schema_editor: ViewHandle<CodeEditorView>,
     pub(super) tests_editor: ViewHandle<CodeEditorView>,
     pub(super) response_editor: ViewHandle<CodeEditorView>,
 
     pub(super) request_tab: RequestTab,
     pub(super) response_tab: ResponseTab,
     pub(super) raw_body: bool,
+    pub(super) graphql_part: GraphqlPart,
+    pub(super) schemas: HashMap<String, SchemaRead>,
+    pub(super) schema_reading: Option<SchemaReading>,
     pub(super) open_menu: Option<MenuKind>,
     /// Id of the tree row whose menu is open, and the menu's offset from it.
     pub(super) row_menu: Option<(String, Vector2F)>,
@@ -339,6 +392,9 @@ pub(crate) struct ApiClientView {
     sending: Option<SpawnedFutureHandle>,
     generation: u64,
     pub(super) exchanges: HashMap<String, Exchange>,
+    /// Same keys as [`Self::exchanges`].
+    pub(super) sockets: HashMap<String, Socket>,
+    pub(super) last_socket: u64,
     pub(super) toast: Option<String>,
     toast_task: Option<SpawnedFutureHandle>,
     pub(super) chat_target: usize,
@@ -399,12 +455,14 @@ impl ApiClientView {
         let url_editor = Self::single_line(ctx, "{{baseUrl}}/caminho", true, false);
         let auth_primary = Self::single_line(ctx, "{{token}}", true, false);
         let auth_secondary = Self::single_line(ctx, "{{password}}", true, false);
+        let oauth = OAuth2Form::new(ctx);
         let environment_name_editor = Self::single_line(ctx, "Nome do conjunto", false, true);
         let variable_name_editor = Self::single_line(ctx, "nomeDaVariavel", true, false);
         let variable_value_editor = Self::single_line(ctx, "valor", true, false);
         let variable_request_editor = Self::single_line(ctx, "auth/login", true, false);
         let variable_path_editor = Self::single_line(ctx, "$.token", true, false);
         ctx.subscribe_to_view(&url_editor, |me, _, event, ctx| match event {
+            EditorEvent::Enter if me.is_socket() => me.connect(ctx),
             EditorEvent::Enter | EditorEvent::CtrlEnter | EditorEvent::CmdEnter => me.send(ctx),
             EditorEvent::Edited(_) => ctx.notify(),
             _ => {}
@@ -422,9 +480,18 @@ impl ApiClientView {
                 }
             });
         }
+        for editor in oauth.editors() {
+            ctx.subscribe_to_view(editor, |me, _, event, ctx| {
+                if matches!(event, EditorEvent::Edited(_)) {
+                    me.refresh_login(ctx);
+                }
+            });
+        }
         let params_editor = Self::code_editor(ctx, "parametros.txt", true);
         let headers_editor = Self::code_editor(ctx, "headers.txt", true);
         let body_editor = Self::code_editor(ctx, "corpo.json", true);
+        let graphql_variables_editor = Self::code_editor(ctx, "variaveis.json", true);
+        let schema_editor = Self::code_editor(ctx, "esquema.graphql", false);
         let tests_editor = Self::code_editor(ctx, "testes.txt", true);
         let response_editor = Self::code_editor(ctx, "resposta.json", false);
         ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
@@ -445,12 +512,16 @@ impl ApiClientView {
             history: Vec::new(),
             chained: ChainedValues::default(),
             local_secrets: ChainedValues::default(),
+            tokens: TokenStore::default(),
+            cookies: CookieStore::default(),
             active_environment: String::new(),
             collapsed: HashSet::new(),
             shows_tree: false,
             tree_scroll: ClippedScrollStateHandle::default(),
             tests_scroll: ClippedScrollStateHandle::default(),
             variables_scroll: ClippedScrollStateHandle::default(),
+            auth_scroll: ClippedScrollStateHandle::default(),
+            cookies_scroll: ClippedScrollStateHandle::default(),
             selected: None,
             draft_folder: String::new(),
             draft: ApiRequest::new("Nova requisição"),
@@ -460,6 +531,10 @@ impl ApiClientView {
             pristine: ApiRequest::new("Nova requisição"),
             edits: Vec::new(),
             auth_kind: AuthKind::None,
+            oauth,
+            login_key: Err(String::new()),
+            login: None,
+            last_login: 0,
             search,
             name_editor,
             folder_editor,
@@ -469,11 +544,16 @@ impl ApiClientView {
             params_editor,
             headers_editor,
             body_editor,
+            graphql_variables_editor,
+            schema_editor,
             tests_editor,
             response_editor,
             request_tab: RequestTab::Params,
             response_tab: ResponseTab::Body,
             raw_body: false,
+            graphql_part: GraphqlPart::default(),
+            schemas: HashMap::new(),
+            schema_reading: None,
             open_menu: None,
             row_menu: None,
             field_before_menu: None,
@@ -481,6 +561,8 @@ impl ApiClientView {
             sending: None,
             generation: 0,
             exchanges: HashMap::new(),
+            sockets: HashMap::new(),
+            last_socket: 0,
             toast: None,
             toast_task: None,
             chat_target: 0,
@@ -498,7 +580,23 @@ impl ApiClientView {
         view
     }
 
-    fn single_line(
+    /// Hides what is typed.
+    pub(super) fn password_line(
+        ctx: &mut ViewContext<Self>,
+        placeholder: &str,
+    ) -> ViewHandle<EditorView> {
+        let options = SingleLineEditorOptions {
+            text: TextOptions {
+                font_size_override: Some(12.),
+                ..Default::default()
+            },
+            is_password: true,
+            ..Default::default()
+        };
+        Self::line(ctx, placeholder, options)
+    }
+
+    pub(super) fn single_line(
         ctx: &mut ViewContext<Self>,
         placeholder: &str,
         monospace: bool,
@@ -512,16 +610,22 @@ impl ApiClientView {
         } else {
             TextOptions::ui_text(Some(12.), Appearance::as_ref(ctx))
         };
+        let options = SingleLineEditorOptions {
+            text,
+            select_all_on_focus,
+            ..Default::default()
+        };
+        Self::line(ctx, placeholder, options)
+    }
+
+    fn line(
+        ctx: &mut ViewContext<Self>,
+        placeholder: &str,
+        options: SingleLineEditorOptions,
+    ) -> ViewHandle<EditorView> {
         let placeholder = placeholder.to_owned();
         ctx.add_typed_action_view(move |ctx| {
-            let mut editor = EditorView::single_line(
-                SingleLineEditorOptions {
-                    text,
-                    select_all_on_focus,
-                    ..Default::default()
-                },
-                ctx,
-            );
+            let mut editor = EditorView::single_line(options, ctx);
             editor.set_placeholder_text(placeholder, ctx);
             editor
         })
@@ -596,6 +700,7 @@ impl ApiClientView {
             &self.variable_path_editor,
         ]
         .into_iter()
+        .chain(self.oauth.editors())
         .find(|editor| editor.is_focused(app));
         if let Some(editor) = line {
             return Some(Field::Line(editor.clone()));
@@ -604,6 +709,8 @@ impl ApiClientView {
             &self.params_editor,
             &self.headers_editor,
             &self.body_editor,
+            &self.graphql_variables_editor,
+            &self.schema_editor,
             &self.tests_editor,
             &self.response_editor,
         ]
@@ -631,7 +738,7 @@ impl ApiClientView {
         ctx.notify();
     }
 
-    fn project_key(&self) -> String {
+    pub(super) fn project_key(&self) -> String {
         self.project_path.to_string_lossy().to_lowercase()
     }
 
@@ -704,9 +811,15 @@ impl ApiClientView {
         request.headers = parse_key_values(&code_text(&self.headers_editor, app), ':');
         request.body.content = match request.body.kind {
             BodyKind::None => String::new(),
-            BodyKind::Json | BodyKind::Text | BodyKind::Form => {
+            BodyKind::Json | BodyKind::Text | BodyKind::Form | BodyKind::Graphql => {
                 code_text(&self.body_editor, app).trim_end().to_owned()
             }
+        };
+        request.body.variables = match request.body.kind {
+            BodyKind::None | BodyKind::Json | BodyKind::Text | BodyKind::Form => String::new(),
+            BodyKind::Graphql => code_text(&self.graphql_variables_editor, app)
+                .trim_end()
+                .to_owned(),
         };
         let primary = self.auth_primary.as_ref(app).buffer_text(app);
         request.auth = match self.auth_kind {
@@ -718,6 +831,7 @@ impl ApiClientView {
                 username: primary.trim().to_owned(),
                 password: self.auth_secondary.as_ref(app).buffer_text(app),
             },
+            AuthKind::OAuth2 => self.oauth_auth(app),
         };
         request.tests = code_text(&self.tests_editor, app).trim_end().to_owned();
         request
@@ -737,6 +851,7 @@ impl ApiClientView {
         if as_edited(self.saved.as_ref().unwrap_or(&self.pristine)) == request {
             if self.selected.is_none() {
                 self.exchanges.remove(&key);
+                self.sockets.remove(&key);
             }
             return;
         }
@@ -816,20 +931,27 @@ impl ApiClientView {
             ctx,
         );
         set_code(&self.body_editor, &request.body.content, ctx);
+        set_code(&self.graphql_variables_editor, &request.body.variables, ctx);
+        self.graphql_part = GraphqlPart::default();
         set_code(&self.tests_editor, &request.tests, ctx);
+        let oauth = match &request.auth {
+            RequestAuth::OAuth2(config) => config.clone(),
+            RequestAuth::None | RequestAuth::Bearer { .. } | RequestAuth::Basic { .. } => {
+                OAuth2Config::default()
+            }
+        };
+        self.oauth.load(&oauth, ctx);
         let (primary, secondary) = match &request.auth {
-            RequestAuth::None => (String::new(), String::new()),
+            RequestAuth::None | RequestAuth::OAuth2(_) => (String::new(), String::new()),
             RequestAuth::Bearer { token } => (token.clone(), String::new()),
             RequestAuth::Basic { username, password } => (username.clone(), password.clone()),
         };
         set_line(&self.auth_primary, &primary, ctx);
         set_line(&self.auth_secondary, &secondary, ctx);
         self.auth_kind = AuthKind::of(&request.auth);
+        self.refresh_login(ctx);
         self.update_auth_placeholders(ctx);
-        let body_hint = match request.body.kind {
-            BodyKind::Json => "corpo.json",
-            BodyKind::None | BodyKind::Text | BodyKind::Form => "corpo.txt",
-        };
+        let body_hint = body_language(request.body.kind);
         self.body_editor.update(ctx, |editor, ctx| {
             editor.set_language_with_local_path(Path::new(body_hint), ctx)
         });
@@ -846,7 +968,7 @@ impl ApiClientView {
     fn update_auth_placeholders(&self, ctx: &mut ViewContext<Self>) {
         let (primary, secondary) = match self.auth_kind {
             AuthKind::Basic => ("usuário", "{{password}}"),
-            AuthKind::None | AuthKind::Bearer => ("{{token}}", ""),
+            AuthKind::None | AuthKind::Bearer | AuthKind::OAuth2 => ("{{token}}", ""),
         };
         self.auth_primary
             .update(ctx, |editor, ctx| editor.set_placeholder_text(primary, ctx));
@@ -866,6 +988,10 @@ impl ApiClientView {
             async move {
                 // Taken before reading, so a change made meanwhile is noticed later.
                 let version = storage::fingerprint(&project);
+                let sessions = (
+                    storage::load_tokens(&project),
+                    storage::load_cookies(&project),
+                );
                 let values = (
                     storage::load_history(&project),
                     storage::load_chained_values(&project),
@@ -874,20 +1000,22 @@ impl ApiClientView {
                 let collections = storage::list_collections(&project).unwrap_or_default();
                 let collection =
                     storage::load_collection_or_first(&project, &name, slug.as_deref());
-                (version, values, collections, collection)
+                (version, values, sessions, collections, collection)
             },
-            move |view, (version, values, collections, collection), ctx| {
+            move |view, (version, values, sessions, collections, collection), ctx| {
                 if view.wanted_collection != wanted {
                     return;
                 }
                 view.disk_version = Some(version);
                 (view.history, view.chained, view.local_secrets) = values;
+                (view.tokens, view.cookies) = sessions;
                 view.collections = collections;
                 match collection {
                     Ok(collection) => {
                         view.load_error = None;
                         view.wanted_collection = Some(collection.slug.clone());
                         view.apply_collection(collection, select, ctx);
+                        view.refresh_login(ctx);
                     }
                     Err(error) => view.load_error = Some(format!("{error:#}")),
                 }
@@ -898,6 +1026,10 @@ impl ApiClientView {
 
     fn schedule_disk_check(&mut self, ctx: &mut ViewContext<Self>) {
         self.disk_poll = Some(ctx.spawn(Timer::after(DISK_POLL_INTERVAL), |view, _, ctx| {
+            if view.has_login() && view.request_tab == RequestTab::Auth {
+                // The time left of the token.
+                ctx.notify();
+            }
             if view.attached.is_some() {
                 view.check_disk(ctx);
             } else {
@@ -947,6 +1079,7 @@ impl ApiClientView {
         self.pristine = self.current_request(ctx);
         self.detach(String::new(), ctx);
         self.exchanges.clear();
+        self.sockets.clear();
         self.collapsed.clear();
         self.environments = None;
         self.collection = None;
@@ -1121,9 +1254,13 @@ impl ApiClientView {
     }
 
     pub(super) fn send(&mut self, ctx: &mut ViewContext<Self>) {
-        if self.collection.is_none() {
-            return;
+        if self.is_socket() {
+            self.close_menus(ctx);
+            return self.use_socket(ctx);
         }
+        let Some(session) = self.session() else {
+            return;
+        };
         self.close_menus(ctx);
         let request = self.current_request(ctx);
         let scope = self.scope(ctx);
@@ -1141,6 +1278,7 @@ impl ApiClientView {
                         environment,
                         assertions: Vec::new(),
                         is_json: false,
+                        hidden: Vec::new(),
                     },
                 );
                 self.refresh_response_view(ctx);
@@ -1150,32 +1288,41 @@ impl ApiClientView {
         };
         self.abort_send();
         let generation = self.generation;
-        let task_prepared = prepared.clone();
+        let auth = request.auth.clone();
         let tests = request.tests.clone();
         let sent = Sent {
             key,
             reference: self.selected.clone(),
             request,
-            prepared,
             environment_id: self.active_environment.clone(),
             environment,
         };
         self.sending = Some(ctx.spawn(
             async move {
-                let result = http::execute(task_prepared).await;
-                let json = result.as_ref().ok().and_then(ApiResponse::json);
-                let assertions = match &result {
+                let exchange = session
+                    .send(&auth, &scope, prepared, http::REQUEST_TIMEOUT)
+                    .await;
+                let json = exchange.result.as_ref().ok().and_then(ApiResponse::json);
+                let mut assertions = match &exchange.result {
                     Ok(response) => assertions::evaluate(&tests, response),
                     Err(_) => Vec::new(),
                 };
-                (result, json, assertions)
+                let mut hidden = Scope::default();
+                exchange.hidden.iter().for_each(|value| hidden.hide(value));
+                for detail in assertions
+                    .iter_mut()
+                    .filter_map(|result| result.detail.as_mut())
+                {
+                    *detail = hidden.redact(detail);
+                }
+                (exchange, json, assertions)
             },
-            move |view, (result, json, assertions), ctx| {
+            move |view, (exchange, json, assertions), ctx| {
                 if view.generation != generation {
                     return;
                 }
                 view.sending = None;
-                view.finish_exchange(sent, result, json, assertions, ctx);
+                view.finish_exchange(sent, exchange, json, assertions, ctx);
             },
         ));
         ctx.notify();
@@ -1184,7 +1331,7 @@ impl ApiClientView {
     fn finish_exchange(
         &mut self,
         sent: Sent,
-        result: Result<ApiResponse, String>,
+        exchange: session::Sent,
         json: Option<Value>,
         assertions: Vec<AssertionResult>,
         ctx: &mut ViewContext<Self>,
@@ -1193,10 +1340,14 @@ impl ApiClientView {
             key,
             reference,
             request,
-            prepared,
             environment_id,
             environment,
         } = sent;
+        let session::Sent {
+            prepared,
+            result,
+            hidden,
+        } = exchange;
         let entry = HistoryEntry {
             method: request.method,
             url: request.url.clone(),
@@ -1245,17 +1396,25 @@ impl ApiClientView {
                 environment,
                 assertions,
                 is_json: json.is_some(),
+                hidden,
             },
         );
         let project = self.project_path.clone();
         ctx.spawn(
-            async move { storage::append_history(&project, entry) },
-            |view, result, ctx| match result {
-                Ok(history) => {
-                    view.history = history;
-                    ctx.notify();
+            async move {
+                let sessions = (
+                    storage::load_tokens(&project),
+                    storage::load_cookies(&project),
+                );
+                (storage::append_history(&project, entry), sessions)
+            },
+            |view, (result, sessions), ctx| {
+                (view.tokens, view.cookies) = sessions;
+                match result {
+                    Ok(history) => view.history = history,
+                    Err(error) => log::warn!("Falha ao gravar o histórico da API: {error:#}"),
                 }
-                Err(error) => log::warn!("Falha ao gravar o histórico da API: {error:#}"),
+                ctx.notify();
             },
         );
         self.refresh_response_view(ctx);
@@ -1264,11 +1423,20 @@ impl ApiClientView {
 
     /// Writes the content of the selected response tab into the read-only response editor.
     pub(super) fn refresh_response_view(&mut self, ctx: &mut ViewContext<Self>) {
-        let scope = self.scope(ctx);
+        if self.is_socket() {
+            let (text, hint) = self.selected_message();
+            self.response_editor.update(ctx, |editor, ctx| {
+                editor.set_language_with_local_path(Path::new(hint), ctx);
+                editor.reset(InitialBufferState::plain_text(&text), ctx);
+            });
+            return;
+        }
+        let mut scope = self.scope(ctx);
         let Some(exchange) = self.exchanges.get(&self.exchange_key()) else {
             set_code(&self.response_editor, "", ctx);
             return;
         };
+        exchange.hide_session(&mut scope);
         let Ok(response) = &exchange.result else {
             set_code(&self.response_editor, "", ctx);
             return;
@@ -1289,7 +1457,9 @@ impl ApiClientView {
                         "resposta.txt",
                     )
                 } else {
-                    let mut text = response.text();
+                    let mut session = Scope::default();
+                    exchange.hide_session(&mut session);
+                    let mut text = session.redact(&response.text());
                     if text.len() > RESPONSE_VIEW_LIMIT {
                         let mut end = RESPONSE_VIEW_LIMIT;
                         while !text.is_char_boundary(end) {
@@ -1324,7 +1494,9 @@ impl ApiClientView {
                 response
                     .headers
                     .iter()
-                    .map(|(name, value)| format!("{name}: {value}"))
+                    .map(|(name, value)| {
+                        format!("{name}: {}", format::response_header(name, value, &scope))
+                    })
                     .collect::<Vec<_>>()
                     .join("\n"),
                 "headers.txt",
@@ -1342,12 +1514,9 @@ impl ApiClientView {
                             .iter()
                             .map(|cookie| {
                                 if cookie.attributes.is_empty() {
-                                    format!("{}={}", cookie.name, cookie.value)
+                                    format!("{}={REDACTED}", cookie.name)
                                 } else {
-                                    format!(
-                                        "{}={}  ({})",
-                                        cookie.name, cookie.value, cookie.attributes
-                                    )
+                                    format!("{}={REDACTED}  ({})", cookie.name, cookie.attributes)
                                 }
                             })
                             .collect::<Vec<_>>()
@@ -1372,6 +1541,9 @@ impl ApiClientView {
     }
 
     fn save(&mut self, ctx: &mut ViewContext<Self>) {
+        if !self.protect_client_secret(ctx) {
+            return;
+        }
         let Some(collection) = &self.collection else {
             return;
         };
@@ -1441,6 +1613,9 @@ impl ApiClientView {
                     );
                 }
                 Ok((reference, None)) => {
+                    if let Some(socket) = view.sockets.remove(&key) {
+                        view.sockets.insert(reference.key(), socket);
+                    }
                     if let Some(exchange) = view.exchanges.remove(&key) {
                         view.exchanges.insert(reference.key(), exchange);
                     }
@@ -1490,6 +1665,7 @@ impl ApiClientView {
         let (Some(reference), Some(info)) = (self.selected.clone(), self.collection_info()) else {
             let key = self.exchange_key();
             self.exchanges.remove(&key);
+            self.sockets.remove(&key);
             self.open_blank(self.draft_folder.clone(), ctx);
             return;
         };
@@ -1501,6 +1677,7 @@ impl ApiClientView {
             move |view, result, ctx| match result {
                 Ok(()) => {
                     view.exchanges.remove(&deleted.key());
+                    view.sockets.remove(&deleted.key());
                     view.take_edits(&deleted.key());
                     // The user may have opened another request meanwhile.
                     if view.selected.as_ref() == Some(&deleted) {
@@ -1564,9 +1741,12 @@ impl ApiClientView {
 
     fn deliver_to_chat(&mut self, ctx: &mut ViewContext<Self>) {
         let request = self.current_request(ctx);
-        let scope = self.scope(ctx);
+        let mut scope = self.scope(ctx);
         let environment = self.active_environment_name();
         let exchange = self.current_exchange();
+        if let Some(exchange) = exchange {
+            exchange.hide_session(&mut scope);
+        }
         let prepared = exchange
             .and_then(|exchange| exchange.prepared.clone())
             .or_else(|| http::prepare(&request, &scope).ok());
@@ -1575,7 +1755,7 @@ impl ApiClientView {
             return;
         };
         let response = exchange.and_then(|exchange| exchange.result.as_ref().ok().cloned());
-        let text = format::agent_message(
+        let mut text = format::agent_message(
             self.chat_content,
             &request.name,
             &environment,
@@ -1583,6 +1763,12 @@ impl ApiClientView {
             response.as_ref(),
             &scope,
         );
+        if self.is_socket()
+            && self.chat_content == ChatContent::RequestAndResponse
+            && let Some(socket) = self.current_socket()
+        {
+            text.push_str(&format!("\nMensagens: {}", socket.transcript()));
+        }
         let targets = agent::agent_targets(ctx.window_id(), ctx);
         let content = self.chat_content.label().to_lowercase();
         match targets.get(self.chat_target).or_else(|| targets.first()) {
@@ -1621,15 +1807,30 @@ impl ApiClientView {
     }
 
     fn copy_curl(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.is_socket() {
+            return self.show_toast("Um WebSocket não vira um comando cURL.", ctx);
+        }
         let request = self.current_request(ctx);
         let scope = self.scope(ctx);
         match http::prepare(&request, &scope) {
-            Ok(prepared) => {
+            Ok(mut prepared) => {
+                let lacks_token = self.has_login() && prepared.header("authorization").is_none();
+                if lacks_token {
+                    let header = ("Authorization".to_owned(), "Bearer TOKEN".to_owned());
+                    prepared.headers.push(header);
+                }
                 ctx.clipboard()
                     .write(ClipboardContent::plain_text(format::curl(
                         &prepared, &scope, false,
                     )));
-                self.show_toast("cURL copiado (com os valores reais)", ctx);
+                self.show_toast(
+                    if lacks_token {
+                        "cURL copiado: troque TOKEN pelo seu token"
+                    } else {
+                        "cURL copiado (com os valores reais)"
+                    },
+                    ctx,
+                );
             }
             Err(message) => self.show_toast(message, ctx),
         }
@@ -1737,12 +1938,13 @@ impl ApiClientView {
 
     fn select_environment(&mut self, id: String, ctx: &mut ViewContext<Self>) {
         self.active_environment = id;
+        self.refresh_login(ctx);
         self.refresh_response_view(ctx);
         ctx.notify();
     }
 
     /// Saves `environment` and, once the file no longer names `replaced_secret`, forgets its value.
-    fn persist_environment(
+    pub(super) fn persist_environment(
         &mut self,
         environment: Environment,
         replaced_secret: Option<String>,
@@ -1754,6 +1956,7 @@ impl ApiClientView {
         let known = collection.environment(&environment.id).cloned();
         set_environment(collection, environment.clone());
         let info = CollectionInfo::from(&*collection);
+        self.refresh_login(ctx);
         let project = self.project_path.clone();
         ctx.spawn(
             async move {
@@ -2189,7 +2392,21 @@ impl ApiClientView {
             }
             ApiClientAction::CloseMenus => self.close_menus(ctx),
             ApiClientAction::SetMethod(method) => {
+                if self.is_socket() && *method != HttpMethod::Ws {
+                    self.disconnect(ctx);
+                }
                 self.draft.method = *method;
+                if self.is_socket() {
+                    let is_message = match self.draft.body.kind {
+                        BodyKind::Json | BodyKind::Text => true,
+                        BodyKind::None | BodyKind::Form | BodyKind::Graphql => false,
+                    };
+                    if !is_message {
+                        self.handle(&ApiClientAction::SetBodyKind(BodyKind::Json), ctx);
+                    }
+                    self.request_tab = RequestTab::Body;
+                }
+                self.refresh_response_view(ctx);
                 if method.sends_body() && self.draft.body.kind == BodyKind::None {
                     self.draft.body.kind = BodyKind::Json;
                     self.request_tab = RequestTab::Body;
@@ -2212,10 +2429,10 @@ impl ApiClientView {
             }
             ApiClientAction::SetBodyKind(kind) => {
                 self.draft.body.kind = *kind;
-                let hint = match kind {
-                    BodyKind::Json => "corpo.json",
-                    BodyKind::None | BodyKind::Text | BodyKind::Form => "corpo.txt",
-                };
+                if *kind == BodyKind::Graphql && !self.draft.method.sends_body() {
+                    self.draft.method = HttpMethod::Post;
+                }
+                let hint = body_language(*kind);
                 self.body_editor.update(ctx, |editor, ctx| {
                     editor.set_language_with_local_path(Path::new(hint), ctx)
                 });
@@ -2223,8 +2440,29 @@ impl ApiClientView {
             }
             ApiClientAction::SetAuthKind(kind) => {
                 self.auth_kind = *kind;
+                self.refresh_login(ctx);
                 self.update_auth_placeholders(ctx);
                 ctx.notify();
+            }
+            ApiClientAction::SetOAuthGrant(grant) => self.set_oauth_grant(*grant, ctx),
+            ApiClientAction::SetOAuthClientAuth(client_auth) => {
+                self.set_oauth_client_auth(*client_auth, ctx)
+            }
+            ApiClientAction::LogIn => self.log_in(ctx),
+            ApiClientAction::CancelLogIn => self.cancel_login(ctx),
+            ApiClientAction::RenewLogin => self.renew_login(ctx),
+            ApiClientAction::LogOut => self.log_out(ctx),
+            ApiClientAction::ClearCookies => self.clear_cookies(ctx),
+            ApiClientAction::RemoveCookie(key) => self.remove_cookie(key.clone(), ctx),
+            ApiClientAction::SelectGraphqlPart(part) => self.select_graphql_part(*part, ctx),
+            ApiClientAction::ReadSchema => self.read_schema(ctx),
+            ApiClientAction::Connect => self.connect(ctx),
+            ApiClientAction::Disconnect => self.disconnect(ctx),
+            ApiClientAction::SendMessage => self.send_message(ctx),
+            ApiClientAction::ClearMessages => self.clear_messages(ctx),
+            ApiClientAction::SelectMessage(id) => self.select_message(*id, ctx),
+            ApiClientAction::FormatBody if self.draft.body.kind == BodyKind::Graphql => {
+                self.format_graphql_variables(ctx)
             }
             ApiClientAction::FormatBody => {
                 let text = code_text(&self.body_editor, ctx);
@@ -2296,6 +2534,15 @@ impl ApiClientView {
     }
 }
 
+/// File name that tells the editor how to color a body.
+fn body_language(kind: BodyKind) -> &'static str {
+    match kind {
+        BodyKind::Json => "corpo.json",
+        BodyKind::Graphql => "corpo.graphql",
+        BodyKind::None | BodyKind::Text | BodyKind::Form => "corpo.txt",
+    }
+}
+
 /// `request` as the editors give it back, so the spacing of a hand-written file is not an edit.
 fn as_edited(request: &ApiRequest) -> ApiRequest {
     let name = request.name.trim();
@@ -2313,14 +2560,19 @@ fn as_edited(request: &ApiRequest) -> ApiRequest {
                 username: username.trim().to_owned(),
                 password: password.clone(),
             },
+            RequestAuth::OAuth2(config) => RequestAuth::OAuth2(trimmed(config)),
         },
         body: RequestBody {
             kind: request.body.kind,
             content: match request.body.kind {
                 BodyKind::None => String::new(),
-                BodyKind::Json | BodyKind::Text | BodyKind::Form => {
+                BodyKind::Json | BodyKind::Text | BodyKind::Form | BodyKind::Graphql => {
                     request.body.content.trim_end().to_owned()
                 }
+            },
+            variables: match request.body.kind {
+                BodyKind::None | BodyKind::Json | BodyKind::Text | BodyKind::Form => String::new(),
+                BodyKind::Graphql => request.body.variables.trim_end().to_owned(),
             },
         },
         tests: request.tests.trim_end().to_owned(),
@@ -2350,13 +2602,21 @@ pub(super) fn code_text(editor: &ViewHandle<CodeEditorView>, app: &AppContext) -
     editor.as_ref(app).text(app).into_string()
 }
 
-fn set_line(editor: &ViewHandle<EditorView>, text: &str, ctx: &mut ViewContext<ApiClientView>) {
+pub(super) fn set_line(
+    editor: &ViewHandle<EditorView>,
+    text: &str,
+    ctx: &mut ViewContext<ApiClientView>,
+) {
     editor.update(ctx, |editor, ctx| {
         editor.set_buffer_text_ignoring_undo(text, ctx)
     });
 }
 
-fn set_code(editor: &ViewHandle<CodeEditorView>, text: &str, ctx: &mut ViewContext<ApiClientView>) {
+pub(super) fn set_code(
+    editor: &ViewHandle<CodeEditorView>,
+    text: &str,
+    ctx: &mut ViewContext<ApiClientView>,
+) {
     editor.update(ctx, |editor, ctx| {
         editor.reset(InitialBufferState::plain_text(text), ctx)
     });
@@ -2376,6 +2636,12 @@ impl Drop for ApiClientView {
         }
         if let Some(task) = self.disk_poll.take() {
             task.abort();
+        }
+        if let Some(login) = &mut self.login {
+            login.abort();
+        }
+        if let Some(reading) = &self.schema_reading {
+            reading.abort();
         }
     }
 }

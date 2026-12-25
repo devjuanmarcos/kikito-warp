@@ -13,10 +13,12 @@ pub enum HttpMethod {
     Delete,
     Head,
     Options,
+    /// Not a method: opens a WebSocket, and the body is a message to send.
+    Ws,
 }
 
 impl HttpMethod {
-    pub const ALL: [HttpMethod; 7] = [
+    pub const ALL: [HttpMethod; 8] = [
         HttpMethod::Get,
         HttpMethod::Post,
         HttpMethod::Put,
@@ -24,6 +26,7 @@ impl HttpMethod {
         HttpMethod::Delete,
         HttpMethod::Head,
         HttpMethod::Options,
+        HttpMethod::Ws,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -35,6 +38,7 @@ impl HttpMethod {
             HttpMethod::Delete => "DELETE",
             HttpMethod::Head => "HEAD",
             HttpMethod::Options => "OPTIONS",
+            HttpMethod::Ws => "WS",
         }
     }
 
@@ -47,7 +51,11 @@ impl HttpMethod {
     /// Whether the method conventionally carries a request body.
     pub fn sends_body(self) -> bool {
         match self {
-            HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch | HttpMethod::Delete => true,
+            HttpMethod::Post
+            | HttpMethod::Put
+            | HttpMethod::Patch
+            | HttpMethod::Delete
+            | HttpMethod::Ws => true,
             HttpMethod::Get | HttpMethod::Head | HttpMethod::Options => false,
         }
     }
@@ -95,12 +103,99 @@ pub enum RequestAuth {
         #[serde(default)]
         password: String,
     },
+    OAuth2(OAuth2Config),
 }
 
 impl RequestAuth {
     pub fn is_none(&self) -> bool {
         matches!(self, RequestAuth::None)
     }
+
+    /// Everything written in it, where variables may be.
+    pub fn texts(&self) -> Vec<&String> {
+        match self {
+            RequestAuth::None => Vec::new(),
+            RequestAuth::Bearer { token } => vec![token],
+            RequestAuth::Basic { username, password } => vec![username, password],
+            RequestAuth::OAuth2(config) => vec![
+                &config.authorize_url,
+                &config.token_url,
+                &config.client_id,
+                &config.client_secret,
+                &config.scope,
+                &config.audience,
+                &config.redirect_url,
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuth2Grant {
+    /// The user signs in with the browser. Always with PKCE.
+    #[default]
+    AuthorizationCode,
+    ClientCredentials,
+}
+
+impl OAuth2Grant {
+    pub const ALL: [OAuth2Grant; 2] = [
+        OAuth2Grant::AuthorizationCode,
+        OAuth2Grant::ClientCredentials,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OAuth2Grant::AuthorizationCode => "Código com PKCE",
+            OAuth2Grant::ClientCredentials => "Credenciais do cliente",
+        }
+    }
+}
+
+/// How the client secret goes to the token endpoint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OAuth2ClientAuth {
+    #[default]
+    Header,
+    Body,
+}
+
+impl OAuth2ClientAuth {
+    pub const ALL: [OAuth2ClientAuth; 2] = [OAuth2ClientAuth::Header, OAuth2ClientAuth::Body];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OAuth2ClientAuth::Header => "Header",
+            OAuth2ClientAuth::Body => "Corpo",
+        }
+    }
+}
+
+/// How to get a token. The token itself never goes to the request file, see `oauth`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuth2Config {
+    #[serde(default)]
+    pub grant: OAuth2Grant,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub authorize_url: String,
+    #[serde(default)]
+    pub token_url: String,
+    #[serde(default)]
+    pub client_id: String,
+    /// Empty for a public client.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client_secret: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub audience: String,
+    /// Loopback address the browser goes back to. Without a port, or empty, a free one is used.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub redirect_url: String,
+    #[serde(default)]
+    pub client_auth: OAuth2ClientAuth,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,14 +207,17 @@ pub enum BodyKind {
     Text,
     /// `application/x-www-form-urlencoded`, written as one `name=value` per line.
     Form,
+    /// The query, with its variables in [`RequestBody::variables`].
+    Graphql,
 }
 
 impl BodyKind {
-    pub const ALL: [BodyKind; 4] = [
+    pub const ALL: [BodyKind; 5] = [
         BodyKind::None,
         BodyKind::Json,
         BodyKind::Text,
         BodyKind::Form,
+        BodyKind::Graphql,
     ];
 
     pub fn label(self) -> &'static str {
@@ -128,13 +226,14 @@ impl BodyKind {
             BodyKind::Json => "JSON",
             BodyKind::Text => "Texto",
             BodyKind::Form => "Formulário",
+            BodyKind::Graphql => "GraphQL",
         }
     }
 
     pub fn content_type(self) -> Option<&'static str> {
         match self {
             BodyKind::None => None,
-            BodyKind::Json => Some("application/json"),
+            BodyKind::Json | BodyKind::Graphql => Some("application/json"),
             BodyKind::Text => Some("text/plain; charset=utf-8"),
             BodyKind::Form => Some("application/x-www-form-urlencoded"),
         }
@@ -147,6 +246,9 @@ pub struct RequestBody {
     pub kind: BodyKind,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub content: String,
+    /// JSON object. Only with [`BodyKind::Graphql`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub variables: String,
 }
 
 impl RequestBody {

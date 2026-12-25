@@ -87,6 +87,7 @@ fn json_body_gets_content_type_unless_set() {
     request.body = RequestBody {
         kind: BodyKind::Json,
         content: "{\"t\": \"{{token}}\"}".to_owned(),
+        ..Default::default()
     };
     let prepared = prepare(&request, &scope()).unwrap();
     assert_eq!(prepared.body.as_deref(), Some("{\"t\": \"abc\"}"));
@@ -115,6 +116,7 @@ fn form_body_is_url_encoded() {
     request.body = RequestBody {
         kind: BodyKind::Form,
         content: "nome=João Silva\n# ignorado=1\ntoken={{token}}".to_owned(),
+        ..Default::default()
     };
     let prepared = prepare(&request, &scope()).unwrap();
     assert_eq!(

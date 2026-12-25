@@ -33,6 +33,7 @@ fn spacing_in_a_hand_written_request_is_not_an_edit() {
     written.body = RequestBody {
         kind: BodyKind::Json,
         content: "{\n  \"a\": 1\n}\n".to_owned(),
+        ..Default::default()
     };
     written.tests = "status == 200\n".to_owned();
     let mut edited = ApiRequest::new("Criar");
@@ -40,6 +41,7 @@ fn spacing_in_a_hand_written_request_is_not_an_edit() {
     edited.body = RequestBody {
         kind: BodyKind::Json,
         content: "{\n  \"a\": 1\n}".to_owned(),
+        ..Default::default()
     };
     edited.tests = "status == 200".to_owned();
     assert_eq!(as_edited(&written), edited);
@@ -62,6 +64,79 @@ fn auth_kind_follows_stored_auth() {
         }),
         AuthKind::Basic
     );
+    assert_eq!(
+        AuthKind::of(&RequestAuth::OAuth2(OAuth2Config::default())),
+        AuthKind::OAuth2
+    );
+}
+
+#[test]
+fn a_client_secret_typed_in_the_tab_stays_out_of_the_files() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let project = tempfile::tempdir().unwrap();
+        let (_, view) = app.add_window(WindowStyle::NotStealFocus, |ctx| {
+            ApiClientView::new(project.path().to_owned(), "Loja", ctx)
+        });
+        wait_until(&mut app, &view, |view| view.collection.is_some()).await;
+        let request = ApiRequest {
+            name: "Perfil".to_owned(),
+            url: "{{baseUrl}}/perfil".to_owned(),
+            auth: RequestAuth::OAuth2(OAuth2Config {
+                token_url: "https://login.exemplo.com/token".to_owned(),
+                client_id: "kikito".to_owned(),
+                client_secret: "segredo-do-cliente".to_owned(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        view.update(&mut app, |view, ctx| {
+            view.load_request(request.clone(), ctx);
+            assert_eq!(view.current_request(ctx), request);
+            assert!(view.login_key.is_ok());
+            view.handle_action(&ApiClientAction::Save, ctx);
+        });
+        wait_until(&mut app, &view, |view| view.selected.is_some()).await;
+        let folder = project.path().join(".kikito/api/loja-api");
+        let saved = std::fs::read_to_string(folder.join("perfil.yaml")).unwrap();
+        assert!(saved.contains("{{clientSecret}}"), "{saved}");
+        assert!(!saved.contains("segredo-do-cliente"), "{saved}");
+        view.read(&app, |view, _| {
+            let base = view.collection.as_ref().unwrap().base_environment();
+            assert!(base.unwrap().variable("clientSecret").unwrap().secret);
+        });
+    });
+}
+
+#[test]
+fn a_graphql_request_keeps_its_variables() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (_, view) = app.add_window(WindowStyle::NotStealFocus, |ctx| {
+            ApiClientView::new(PathBuf::from("pasta-que-nao-existe"), "Loja", ctx)
+        });
+        let request = ApiRequest {
+            name: "Pedidos".to_owned(),
+            method: HttpMethod::Post,
+            url: "{{baseUrl}}/graphql".to_owned(),
+            body: RequestBody {
+                kind: BodyKind::Graphql,
+                content: "query P($id: ID) { pedidos(id: $id) { id } }".to_owned(),
+                variables: "{\"id\": 1}".to_owned(),
+            },
+            ..Default::default()
+        };
+        view.update(&mut app, |view, ctx| {
+            view.load_request(request.clone(), ctx);
+            assert_eq!(view.current_request(ctx), request);
+            view.handle_action(&ApiClientAction::SetBodyKind(BodyKind::Json), ctx);
+            assert_eq!(view.current_request(ctx).body.variables, "");
+
+            view.load_request(ApiRequest::new("Nova"), ctx);
+            view.handle_action(&ApiClientAction::SetBodyKind(BodyKind::Graphql), ctx);
+            assert_eq!(view.current_request(ctx).method, HttpMethod::Post);
+        });
+    });
 }
 
 #[test]
@@ -304,7 +379,25 @@ fn nothing_leaves_the_pane_at_any_width() {
         wait_until(&mut app, &view, |view| view.collection.is_some()).await;
         assert_fits(&mut app, window_id, &view);
 
+        view.update(&mut app, |view, ctx| {
+            let place = view.place().unwrap();
+            view.cookies.entry(place).or_default().receive(
+                "nome-comprido-de-sessao=abc; Domain=painel.exemplo.com; Path=/um/caminho; Secure",
+                &"https://painel.exemplo.com/".parse().unwrap(),
+                now(),
+            );
+            assert_eq!(view.cookie_count(), 1);
+            ctx.notify();
+        });
         for action in [
+            ApiClientAction::SelectRequestTab(RequestTab::Auth),
+            ApiClientAction::SetAuthKind(AuthKind::OAuth2),
+            ApiClientAction::SelectRequestTab(RequestTab::Cookies),
+            ApiClientAction::SelectRequestTab(RequestTab::Body),
+            ApiClientAction::SetBodyKind(BodyKind::Graphql),
+            ApiClientAction::SelectGraphqlPart(GraphqlPart::Variables),
+            ApiClientAction::SelectGraphqlPart(GraphqlPart::Schema),
+            ApiClientAction::SetMethod(HttpMethod::Ws),
             ApiClientAction::ToggleTree,
             ApiClientAction::OpenEnvironments,
         ] {

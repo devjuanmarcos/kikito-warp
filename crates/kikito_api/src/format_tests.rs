@@ -206,3 +206,37 @@ fn timeline_lists_both_sides() {
     assert!(text.contains("* Resposta recebida em 84 ms"));
     assert!(!text.contains("chave-super-secreta"));
 }
+
+#[test]
+fn a_received_cookie_shows_only_its_name_and_attributes() {
+    let show = |name: &str, value: &str| response_header(name, value, &Scope::default());
+    assert_eq!(
+        show("Set-Cookie", "sid=abc; Path=/; HttpOnly"),
+        "sid=••••••; Path=/; HttpOnly"
+    );
+    assert_eq!(show("set-cookie", "abc"), REDACTED);
+    assert_eq!(show("etag", "abc"), "abc");
+}
+
+#[test]
+fn a_message_is_masked_in_one_line() {
+    assert_eq!(
+        redact_message("{ \"b\": 1, \"a\": 2 }"),
+        "{ \"b\": 1, \"a\": 2 }"
+    );
+    assert_eq!(redact_message("texto solto"), "texto solto");
+    let masked = redact_message("{ \"password\": \"abc123\", \"id\": 1 }");
+    assert!(
+        !masked.contains("abc123") && !masked.contains('\n'),
+        "{masked}"
+    );
+}
+
+#[test]
+fn only_the_scheme_and_the_cookie_names_are_shown() {
+    let masked = redact_header_value("Cookie", "sid=abc123; tema=escuro");
+    assert_eq!(masked, format!("sid={REDACTED}; tema={REDACTED}"));
+    let masked = redact_header_value("authorization", "Bearer abc123");
+    assert_eq!(masked, format!("Bearer {REDACTED}"));
+    assert_eq!(redact_header_value("X-Api-Key", "abc 123"), REDACTED);
+}

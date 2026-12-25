@@ -8,8 +8,10 @@ use serde_json::{Map, Value, json};
 use super::http::{is_credential_header, parse_key_values};
 use super::model::{
     ApiRequest, BASE_ENVIRONMENT_ID, BodyKind, Collection, ENVIRONMENT_COLORS, Environment, Folder,
-    HttpMethod, KeyValue, RequestAuth, RequestBody, RequestRef, StoredRequest, Variable,
+    HttpMethod, KeyValue, OAuth2ClientAuth, OAuth2Config, OAuth2Grant, RequestAuth, RequestBody,
+    RequestRef, StoredRequest, Variable,
 };
+use super::oauth::is_loopback_redirect;
 use super::storage::{ENVIRONMENTS_DIR, file_stem, is_reserved, slugify};
 use super::variables::{Segment, referenced_names, segments};
 
@@ -247,6 +249,7 @@ fn parse_body(body: &Value, imported: &mut Imported) -> RequestBody {
                     BodyKind::Text
                 },
                 content,
+                ..Default::default()
             }
         }
         Some("urlencoded") => {
@@ -265,6 +268,15 @@ fn parse_body(body: &Value, imported: &mut Imported) -> RequestBody {
                     })
                     .collect::<Vec<_>>()
                     .join("\n"),
+                ..Default::default()
+            }
+        }
+        Some("graphql") => {
+            let text = |key: &str| value_text(body.pointer(&format!("/graphql/{key}")));
+            RequestBody {
+                kind: BodyKind::Graphql,
+                content: text("query"),
+                variables: text("variables"),
             }
         }
         Some(mode) => {
@@ -296,12 +308,78 @@ fn parse_auth(auth: &Value, imported: &mut Imported) -> RequestAuth {
             username: auth_field(auth, "basic", "username"),
             password: auth_field(auth, "basic", "password"),
         },
+        Some("oauth2") => parse_oauth2(auth, imported),
         Some("noauth") | None => RequestAuth::None,
         Some(kind) => {
             imported.skip(format!("autenticação {kind}"));
             RequestAuth::None
         }
     }
+}
+
+fn parse_oauth2(auth: &Value, imported: &mut Imported) -> RequestAuth {
+    let field = |key: &str| auth_field(auth, "oauth2", key);
+    let grant = match field("grant_type").as_str() {
+        "authorization_code" | "authorization_code_with_pkce" | "" => {
+            OAuth2Grant::AuthorizationCode
+        }
+        "client_credentials" => OAuth2Grant::ClientCredentials,
+        grant => {
+            imported.skip(format!("autenticação oauth2 ({grant})"));
+            return RequestAuth::None;
+        }
+    };
+    if field("accessTokenUrl").is_empty() {
+        imported.skip("autenticação oauth2".to_owned());
+        return RequestAuth::None;
+    }
+    // Postman's own page is the usual one, and nothing here answers for it.
+    let redirect_url = Some(field("redirect_uri"))
+        .filter(|address| is_loopback_redirect(address))
+        .unwrap_or_default();
+    RequestAuth::OAuth2(OAuth2Config {
+        grant,
+        authorize_url: field("authUrl"),
+        token_url: field("accessTokenUrl"),
+        client_id: field("clientId"),
+        client_secret: field("clientSecret"),
+        scope: field("scope"),
+        audience: field("audience"),
+        redirect_url,
+        client_auth: match field("client_authentication").as_str() {
+            "body" => OAuth2ClientAuth::Body,
+            _ => OAuth2ClientAuth::Header,
+        },
+    })
+}
+
+fn export_oauth2(config: &OAuth2Config) -> Value {
+    let grant = match config.grant {
+        OAuth2Grant::AuthorizationCode => "authorization_code_with_pkce",
+        OAuth2Grant::ClientCredentials => "client_credentials",
+    };
+    let client_auth = match config.client_auth {
+        OAuth2ClientAuth::Header => "header",
+        OAuth2ClientAuth::Body => "body",
+    };
+    let fields: Vec<Value> = [
+        ("grant_type", grant),
+        ("authUrl", config.authorize_url.as_str()),
+        ("accessTokenUrl", config.token_url.as_str()),
+        ("clientId", config.client_id.as_str()),
+        ("clientSecret", config.client_secret.as_str()),
+        ("scope", config.scope.as_str()),
+        ("audience", config.audience.as_str()),
+        ("redirect_uri", config.redirect_url.as_str()),
+        ("client_authentication", client_auth),
+        ("challengeAlgorithm", "S256"),
+        ("addTokenTo", "header"),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.is_empty())
+    .map(|(key, value)| json!({ "key": key, "value": value, "type": "string" }))
+    .collect();
+    json!({ "type": "oauth2", "oauth2": fields })
 }
 
 /// Secrets being moved out of the files, each with the variable that stands for it.
@@ -364,6 +442,9 @@ pub fn take_secrets(imported: &mut Imported, collection: &Collection) -> Vec<Imp
             RequestAuth::None => {}
             RequestAuth::Bearer { token } => *token = vault.protect(token, "token"),
             RequestAuth::Basic { password, .. } => *password = vault.protect(password, "senha"),
+            RequestAuth::OAuth2(config) => {
+                config.client_secret = vault.protect(&config.client_secret, "clientSecret");
+            }
         }
         for header in &mut request.headers {
             if !is_credential_header(&header.name) || header.name.eq_ignore_ascii_case("host") {
@@ -449,14 +530,10 @@ fn environment_ids(collection: &Collection, imported: &[ImportedEnvironment]) ->
 }
 
 fn names_used(request: &ApiRequest) -> Vec<String> {
-    let auth = match &request.auth {
-        RequestAuth::None => String::new(),
-        RequestAuth::Bearer { token } => token.clone(),
-        RequestAuth::Basic { username, password } => format!("{username} {password}"),
-    };
     let fields = request.params.iter().chain(&request.headers);
-    [&request.url, &request.body.content, &auth]
+    [&request.url, &request.body.content, &request.body.variables]
         .into_iter()
+        .chain(request.auth.texts())
         .chain(fields.flat_map(|field| [&field.name, &field.value]))
         .flat_map(|text| referenced_names(text))
         .collect()
@@ -633,6 +710,13 @@ fn export_request(request: &ApiRequest) -> Value {
                 ))),
             );
         }
+        BodyKind::Graphql => {
+            body.insert("mode".to_owned(), json!("graphql"));
+            body.insert(
+                "graphql".to_owned(),
+                json!({ "query": request.body.content, "variables": request.body.variables }),
+            );
+        }
     }
     let auth = match &request.auth {
         RequestAuth::None => Value::Null,
@@ -647,6 +731,7 @@ fn export_request(request: &ApiRequest) -> Value {
                 { "key": "password", "value": password, "type": "string" },
             ],
         }),
+        RequestAuth::OAuth2(config) => export_oauth2(config),
     };
     let mut request_value = Map::new();
     request_value.insert("method".to_owned(), json!(request.method.as_str()));

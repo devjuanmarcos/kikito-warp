@@ -109,3 +109,138 @@ fn a_secret_without_a_local_value_is_explained() {
     let error = run(&json!({ "project": folder, "request": "A" })).unwrap_err();
     assert!(error.contains("Cofre"), "{error}");
 }
+
+#[test]
+fn an_oauth2_token_is_asked_for_and_stays_hidden() {
+    let project = tempfile::tempdir().unwrap();
+    let folder = json!(project.path());
+    let (address, received) = server(vec![
+        r#"{"access_token":"token-da-maquina","expires_in":3600}"#,
+        r#"{"eco":"token-da-maquina"}"#,
+    ]);
+    save(&json!({
+        "project": folder,
+        "requests": [{ "name": "Perfil", "url": format!("{address}/perfil"), "auth": {
+            "type": "oauth2",
+            "grant": "client_credentials",
+            "token_url": format!("{address}/token"),
+            "client_id": "kikito",
+        } }],
+    }))
+    .unwrap();
+    let shown = run(&json!({ "project": folder, "request": "Perfil" })).unwrap();
+    assert!(shown.contains("\"status\": \"200 OK\""), "{shown}");
+    assert!(!shown.contains("token-da-maquina"), "{shown}");
+    let received = received.join().unwrap();
+    assert!(received[1].contains("Bearer token-da-maquina"));
+    let history = std::fs::read_to_string(project.path().join(".kikito/api/.local/history.json"));
+    assert!(!history.unwrap().contains("token-da-maquina"));
+}
+
+#[test]
+fn cookies_are_kept_between_runs_without_showing_up() {
+    let project = tempfile::tempdir().unwrap();
+    let folder = json!(project.path());
+    let (address, received) = server(vec!["{}", "{}", "{}"]);
+    save(&json!({
+        "project": folder,
+        "requests": [{ "name": "Painel", "url": format!("{address}/painel") }],
+    }))
+    .unwrap();
+    let call = |extra: Value| {
+        let mut arguments = json!({ "project": folder, "request": "Painel" });
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        run(&arguments).unwrap()
+    };
+    call(json!({}));
+    let collection = edit::open(project.path(), None).unwrap();
+    let environment = &collection.default_environment().unwrap().id;
+    storage::update_cookies(project.path(), |cookies| {
+        let place = kikito_api::session::place(&collection.slug, environment);
+        cookies.entry(place).or_default().receive(
+            "sid=sessao-secreta-1; Path=/",
+            &address.parse().unwrap(),
+            0,
+        );
+    })
+    .unwrap();
+    let shown = call(json!({}));
+    assert!(shown.contains("\"sid\""), "{shown}");
+    assert!(!shown.contains("sessao-secreta-1"), "{shown}");
+    call(json!({ "clear_cookies": true }));
+    let received = received.join().unwrap();
+    assert!(received[1].contains("sid=sessao-secreta-1"));
+    assert!(!received[2].contains("sid="));
+}
+
+#[test]
+fn the_graphql_schema_comes_as_text() {
+    let project = tempfile::tempdir().unwrap();
+    let folder = json!(project.path());
+    let (address, received) = server(vec![
+        r#"{"data":{"__schema":{"queryType":{"name":"Query"},"types":[
+            {"kind":"OBJECT","name":"Query","fields":[
+                {"name":"ola","args":[],"type":{"kind":"SCALAR","name":"String"}}
+            ]}
+        ]}}}"#,
+    ]);
+    save(&json!({
+        "project": folder,
+        "requests": [{
+            "name": "Olá",
+            "url": format!("{address}/graphql"),
+            "body": { "type": "graphql", "content": "{ ola }" },
+        }],
+    }))
+    .unwrap();
+    let schema = run(&json!({ "project": folder, "request": "Olá", "graphql_schema": true }));
+    let schema = schema.unwrap();
+    assert!(
+        schema.contains("type Query {\n  ola: String\n}"),
+        "{schema}"
+    );
+    assert!(received.join().unwrap()[0].contains("IntrospectionQuery"));
+}
+
+#[test]
+fn a_websocket_conversation_comes_as_text() {
+    let project = tempfile::tempdir().unwrap();
+    let folder = json!(project.path());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("ws://{}/avisos", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut socket = tungstenite::accept(stream).unwrap();
+        while let Ok(message) = socket.read() {
+            if let tungstenite::Message::Text(text) = message {
+                let _ = socket.send(tungstenite::Message::Text(format!("eco {text}")));
+            }
+        }
+    });
+    save(&json!({
+        "project": folder,
+        "requests": [{ "name": "Avisos", "method": "WS", "url": address }],
+        "environments": [{
+            "name": "Base",
+            "variables": [{ "name": "senhaDoCanal", "value": "segredo-do-canal", "secret": true }],
+        }],
+    }))
+    .unwrap();
+    let talk = run(&json!({
+        "project": folder,
+        "request": "Avisos",
+        "messages": [{ "canal": "vendas" }, "entrar {{senhaDoCanal}}"],
+        "wait_messages": 2,
+    }))
+    .unwrap();
+    server.join().unwrap();
+    assert!(talk.contains(r#"↑ {"canal":"vendas"}"#), "{talk}");
+    assert!(talk.contains(r#"↓ eco {"canal":"vendas"}"#), "{talk}");
+    assert!(talk.contains("↓ eco entrar"), "{talk}");
+    assert!(!talk.contains("segredo-do-canal"), "{talk}");
+    let history = storage::load_history(project.path());
+    assert_eq!(history[0].status, Some(101));
+}

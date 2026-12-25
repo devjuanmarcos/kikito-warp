@@ -34,6 +34,11 @@ static JSON_FIELD: LazyLock<Regex> = LazyLock::new(|| {
         .expect("static pattern")
 });
 
+/// `name: "value"` in a GraphQL query.
+static GRAPHQL_ARGUMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"([A-Za-z_][A-Za-z0-9_]*)(\s*:\s*)"((?:[^"\\]|\\.)+)""#).expect("static pattern")
+});
+
 static URL_PASSWORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(://[^/?#:@\s{}]*:)([^/?#@\s]+)@").expect("static pattern"));
 
@@ -196,6 +201,9 @@ impl Vault {
             RequestAuth::None => {}
             RequestAuth::Bearer { token } => *token = self.replace(token, "token"),
             RequestAuth::Basic { password, .. } => *password = self.replace(password, "password"),
+            RequestAuth::OAuth2(config) => {
+                config.client_secret = self.replace(&config.client_secret, "clientSecret");
+            }
         }
         for header in &mut request.headers {
             if !is_credential_header(&header.name) || header.name.eq_ignore_ascii_case("host") {
@@ -221,6 +229,10 @@ impl Vault {
             BodyKind::None | BodyKind::Text => request.body.content.clone(),
             BodyKind::Json => self.protect_json(&request.body.content),
             BodyKind::Form => self.protect_pairs(&request.body.content, '\n'),
+            BodyKind::Graphql => {
+                request.body.variables = self.protect_json(&request.body.variables);
+                self.protect_graphql(&request.body.content)
+            }
         };
         for text in free_text(request) {
             *text = self.protect_text(text);
@@ -293,6 +305,18 @@ impl Vault {
             .into_owned()
     }
 
+    fn protect_graphql(&mut self, text: &str) -> String {
+        GRAPHQL_ARGUMENT
+            .replace_all(text, |found: &regex::Captures<'_>| {
+                if !is_secret_name(&found[1]) {
+                    return found[0].to_owned();
+                }
+                let value = self.replace(&found[3], &found[1]);
+                format!("{}{}\"{value}\"", &found[1], &found[2])
+            })
+            .into_owned()
+    }
+
     /// `text` with a secret variable in the place of everything written literally.
     fn replace(&mut self, text: &str, hint: &str) -> String {
         if text.trim().is_empty() {
@@ -359,6 +383,7 @@ fn free_text(request: &mut ApiRequest) -> Vec<&mut String> {
         &mut request.name,
         &mut request.url,
         &mut request.body.content,
+        &mut request.body.variables,
         &mut request.tests,
     ]
     .into_iter()
@@ -368,15 +393,11 @@ fn free_text(request: &mut ApiRequest) -> Vec<&mut String> {
 
 /// Variables `request` refers to, in order of first use.
 pub fn names_used(request: &ApiRequest) -> Vec<String> {
-    let auth = match &request.auth {
-        RequestAuth::None => String::new(),
-        RequestAuth::Bearer { token } => token.clone(),
-        RequestAuth::Basic { username, password } => format!("{username} {password}"),
-    };
     let fields = request.params.iter().chain(&request.headers);
     let mut names: Vec<String> = Vec::new();
-    for name in [&request.url, &request.body.content, &auth]
+    for name in [&request.url, &request.body.content, &request.body.variables]
         .into_iter()
+        .chain(request.auth.texts())
         .chain(
             fields
                 .filter(|field| field.enabled)

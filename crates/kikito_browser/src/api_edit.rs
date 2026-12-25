@@ -11,7 +11,8 @@ use kikito_api::edit::{
 };
 use kikito_api::import::{self, Source};
 use kikito_api::model::{
-    BodyKind, ChainedSource, HttpMethod, KeyValue, RequestAuth, RequestBody, Variable,
+    BodyKind, ChainedSource, HttpMethod, KeyValue, OAuth2ClientAuth, OAuth2Config, OAuth2Grant,
+    RequestAuth, RequestBody, Variable,
 };
 use kikito_api::postman::Imported;
 use serde_json::{Map, Value, json};
@@ -57,25 +58,34 @@ fn requests_schema() -> Value {
             "properties": {
                 "folder": { "type": "string", "description": "Nome da pasta, criada se faltar; use / para subpastas (\"Clientes/Endereços\"). Normalmente o controller ou módulo." },
                 "name": { "type": "string", "description": "Nome mostrado na aba, por exemplo \"Criar cliente\"." },
-                "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], "description": "Padrão: GET." },
+                "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS"], "description": "Padrão: GET. WS abre um WebSocket, e o body é a mensagem a enviar." },
                 "url": { "type": "string", "description": "Rota como está no código (\"/clientes/{id}\", \"/clientes/:id\") ou URL com variáveis (\"{{baseUrl}}/clientes/{{id}}\")." },
                 "params": fields_schema("Query string: [{\"name\": \"pagina\", \"value\": \"1\"}]."),
                 "headers": fields_schema("Cabeçalhos: [{\"name\": \"X-Tenant\", \"value\": \"{{tenant}}\"}]. Content-Type e Authorization saem sozinhos de body e auth."),
                 "auth": {
-                    "description": "{\"type\":\"bearer\",\"token\":\"{{token}}\"}, {\"type\":\"basic\",\"username\":\"…\",\"password\":\"{{password}}\"} ou {\"type\":\"none\"}.",
+                    "description": "{\"type\":\"bearer\",\"token\":\"{{token}}\"}, {\"type\":\"basic\",\"username\":\"…\",\"password\":\"{{password}}\"}, {\"type\":\"oauth2\",\"grant\":\"client_credentials\",\"token_url\":\"…\",\"client_id\":\"…\",\"client_secret\":\"{{clientSecret}}\"} ou {\"type\":\"none\"}.",
                     "type": "object",
                     "properties": {
-                        "type": { "type": "string", "enum": ["none", "bearer", "basic"], "description": "Tipo de autenticação." },
+                        "type": { "type": "string", "enum": ["none", "bearer", "basic", "oauth2"], "description": "Tipo de autenticação." },
                         "token": { "type": "string", "description": "Só em bearer. Padrão: {{token}}." },
                         "username": { "type": "string", "description": "Só em basic. Padrão: {{username}}." },
                         "password": { "type": "string", "description": "Só em basic. Padrão: {{password}}." },
+                        "grant": { "type": "string", "enum": ["authorization_code", "client_credentials"], "description": "Só em oauth2. authorization_code (padrão, com PKCE) pede que o usuário entre pelo navegador na aba Auth; client_credentials não pede nada." },
+                        "authorize_url": { "type": "string", "description": "Só em oauth2 com authorization_code: página de login." },
+                        "token_url": { "type": "string", "description": "Só em oauth2, obrigatório: endereço que dá o token." },
+                        "client_id": { "type": "string", "description": "Só em oauth2, obrigatório." },
+                        "client_secret": { "type": "string", "description": "Só em oauth2; não envie para cliente público. Use {{variavel}} secreta." },
+                        "scope": { "type": "string", "description": "Só em oauth2: escopos separados por espaço." },
+                        "audience": { "type": "string", "description": "Só em oauth2, se o servidor pedir." },
+                        "redirect_url": { "type": "string", "description": "Só em oauth2: retorno em http://127.0.0.1 ou http://localhost. Vazio usa uma porta livre." },
+                        "client_auth": { "type": "string", "enum": ["header", "body"], "description": "Só em oauth2: como o client secret vai. Padrão: header." },
                     },
                     "required": ["type"],
                     "additionalProperties": false,
                 },
                 "body": {
                     "type": "object",
-                    "description": "O próprio JSON do corpo ({\"nome\": \"Ana\"}), ou {\"type\": \"json\"|\"text\"|\"form\"|\"none\", \"content\": …} para escolher o tipo. Em form, content é {\"campo\": \"valor\"}. Corpo que é uma lista: {\"type\": \"json\", \"content\": \"[…]\"}.",
+                    "description": "O próprio JSON do corpo ({\"nome\": \"Ana\"}), ou {\"type\": \"json\"|\"text\"|\"form\"|\"graphql\"|\"none\", \"content\": …} para escolher o tipo. Em graphql, content é a consulta, e variables, ao lado, um objeto. Em form, content é {\"campo\": \"valor\"}. Corpo que é uma lista: {\"type\": \"json\", \"content\": \"[…]\"}.",
                 },
                 "tests": {
                     "type": "string",
@@ -301,12 +311,27 @@ fn auth(value: Option<&Value>) -> Result<Option<RequestAuth>, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(None);
     };
-    let map = object(value, &["type", "token", "username", "password"])
-        .map_err(|error| format!("auth: {error}"))?;
+    let kind = value.get("type").and_then(Value::as_str);
+    let allowed: &[&str] = match kind {
+        Some("oauth2") => &[
+            "type",
+            "grant",
+            "authorize_url",
+            "token_url",
+            "client_id",
+            "client_secret",
+            "scope",
+            "audience",
+            "redirect_url",
+            "client_auth",
+        ],
+        Some(_) | None => &["type", "token", "username", "password"],
+    };
+    let map = object(value, allowed).map_err(|error| format!("auth: {error}"))?;
     let field = |name: &str, default: &str| {
         optional_text(map, name).map(|text| text.unwrap_or_else(|| default.to_owned()))
     };
-    match map.get("type").and_then(Value::as_str) {
+    match kind {
         Some("none") => Ok(Some(RequestAuth::None)),
         Some("bearer") => Ok(Some(RequestAuth::Bearer {
             token: field("token", "{{token}}")?,
@@ -315,17 +340,55 @@ fn auth(value: Option<&Value>) -> Result<Option<RequestAuth>, String> {
             username: field("username", "{{username}}")?,
             password: field("password", "{{password}}")?,
         })),
+        Some("oauth2") => oauth2(map).map(|config| Some(RequestAuth::OAuth2(config))),
         Some(_) | None => Err(
-            "auth.type precisa ser none, bearer ou basic; para chave de API use headers ou params"
+            "auth.type precisa ser none, bearer, basic ou oauth2; para chave de API use headers \
+             ou params"
                 .to_owned(),
         ),
     }
+}
+
+fn oauth2(map: &Map<String, Value>) -> Result<OAuth2Config, String> {
+    let text = |name: &str| optional_text(map, name).map(Option::unwrap_or_default);
+    let config = OAuth2Config {
+        grant: match text("grant")?.as_str() {
+            "" | "authorization_code" => OAuth2Grant::AuthorizationCode,
+            "client_credentials" => OAuth2Grant::ClientCredentials,
+            other => {
+                return Err(format!(
+                    "auth.grant «{other}» não existe na aba API; use authorization_code ou \
+                     client_credentials"
+                ));
+            }
+        },
+        authorize_url: text("authorize_url")?,
+        token_url: text("token_url")?,
+        client_id: text("client_id")?,
+        client_secret: text("client_secret")?,
+        scope: text("scope")?,
+        audience: text("audience")?,
+        redirect_url: text("redirect_url")?,
+        client_auth: match text("client_auth")?.as_str() {
+            "" | "header" => OAuth2ClientAuth::Header,
+            "body" => OAuth2ClientAuth::Body,
+            _ => return Err("auth.client_auth precisa ser header ou body".to_owned()),
+        },
+    };
+    if config.token_url.is_empty() || config.client_id.is_empty() {
+        return Err("auth oauth2 precisa de token_url e client_id".to_owned());
+    }
+    if config.grant == OAuth2Grant::AuthorizationCode && config.authorize_url.is_empty() {
+        return Err("auth oauth2 com authorization_code precisa de authorize_url".to_owned());
+    }
+    Ok(config)
 }
 
 fn body(value: Option<&Value>) -> Result<Option<RequestBody>, String> {
     let json = |value: &Value| RequestBody {
         kind: BodyKind::Json,
         content: serde_json::to_string_pretty(value).unwrap_or_default(),
+        ..Default::default()
     };
     let value = match value {
         None => return Ok(None),
@@ -333,15 +396,19 @@ fn body(value: Option<&Value>) -> Result<Option<RequestBody>, String> {
         Some(value) => value,
     };
     if let Some(map) = value.as_object()
-        && map.keys().all(|key| key == "type" || key == "content")
+        && map
+            .keys()
+            .all(|key| matches!(key.as_str(), "type" | "content" | "variables"))
         && let Some(kind) = map.get("type").and_then(Value::as_str)
         && let Some(kind) = match kind {
             "none" => Some(BodyKind::None),
             "json" => Some(BodyKind::Json),
             "text" => Some(BodyKind::Text),
             "form" => Some(BodyKind::Form),
+            "graphql" => Some(BodyKind::Graphql),
             _ => None,
         }
+        && (kind == BodyKind::Graphql || !map.contains_key("variables"))
     {
         let content = map.get("content").unwrap_or(&Value::Null);
         let content = match (kind, content) {
@@ -351,9 +418,21 @@ fn body(value: Option<&Value>) -> Result<Option<RequestBody>, String> {
                 let fields = key_values(Some(content), "body.content")?.unwrap_or_default();
                 kikito_api::http::format_key_values(&fields, "=")
             }
+            (BodyKind::Graphql, _) => {
+                return Err("em graphql, body.content é o texto da consulta".to_owned());
+            }
             (BodyKind::Json | BodyKind::Text, content) => json(content).content,
         };
-        return Ok(Some(RequestBody { kind, content }));
+        let variables = match map.get("variables") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(text)) => text.clone(),
+            Some(variables) => json(variables).content,
+        };
+        return Ok(Some(RequestBody {
+            kind,
+            content,
+            variables,
+        }));
     }
     Ok(Some(match value {
         Value::String(text) => RequestBody {
@@ -363,6 +442,7 @@ fn body(value: Option<&Value>) -> Result<Option<RequestBody>, String> {
                 BodyKind::Text
             },
             content: text.clone(),
+            ..Default::default()
         },
         value => json(value),
     }))
@@ -379,8 +459,8 @@ fn parse_request(value: &Value) -> Result<RequestEdit, String> {
     let method = optional_text(map, "method")?
         .map(|method| {
             HttpMethod::parse(&method).ok_or(format!(
-                "método «{method}» não existe na aba API; use GET, POST, PUT, PATCH, DELETE, HEAD \
-                 ou OPTIONS"
+                "método «{method}» não existe na aba API; use GET, POST, PUT, PATCH, DELETE, HEAD, \
+                 OPTIONS ou WS"
             ))
         })
         .transpose()?;
@@ -397,8 +477,15 @@ fn parse_request(value: &Value) -> Result<RequestEdit, String> {
         ),
         _ => optional_text(map, "tests")?,
     };
+    let key = optional_text(map, "key")?.filter(|key| !key.is_empty());
+    let body = body(map.get("body"))?;
+    let is_graphql = body
+        .as_ref()
+        .is_some_and(|body| body.kind == BodyKind::Graphql);
+    // GraphQL goes by POST; a request found by its key already has a method.
+    let method = method.or((is_graphql && key.is_none()).then_some(HttpMethod::Post));
     Ok(RequestEdit {
-        key: optional_text(map, "key")?.filter(|key| !key.is_empty()),
+        key,
         folder: optional_text(map, "folder")?,
         name: optional_text(map, "name")?,
         method,
@@ -406,7 +493,7 @@ fn parse_request(value: &Value) -> Result<RequestEdit, String> {
         params: key_values(map.get("params"), "params")?,
         headers: key_values(map.get("headers"), "headers")?,
         auth: auth(map.get("auth"))?,
-        body: body(map.get("body"))?,
+        body,
         tests,
         separate: flag(map, "separate")?.unwrap_or_default(),
     })

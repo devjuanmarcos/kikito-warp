@@ -7656,13 +7656,18 @@ dependencies = [
  "futures",
  "instant",
  "log",
+ "psl",
+ "rand 0.8.6",
  "regex",
  "reqwest",
  "serde",
  "serde_json",
  "serde_yaml 0.8.26",
+ "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "url",
+ "websocket",
 ]
 
 [[package]]

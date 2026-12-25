@@ -24,6 +24,7 @@ fn shop() -> Batch {
     login.body = Some(RequestBody {
         kind: BodyKind::Json,
         content: "{\n  \"email\": \"a@b.com\",\n  \"password\": \"senha-secreta\"\n}".to_owned(),
+        ..Default::default()
     });
     login.tests = Some("status 2xx\njson $.token exists".to_owned());
     let mut list = route("Clientes", "Listar clientes", HttpMethod::Get, "/clientes");
@@ -213,6 +214,7 @@ fn imports_only_fill_what_is_empty() {
     login.body = Some(RequestBody {
         kind: BodyKind::Json,
         content: "{}".to_owned(),
+        ..Default::default()
     });
     login.params = Some(vec![KeyValue {
         name: "a".into(),

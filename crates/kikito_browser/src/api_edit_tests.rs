@@ -74,6 +74,21 @@ fn bodies_of_every_kind() {
         kind(json!({ "type": "form", "content": { "a": 1 } })),
         (BodyKind::Form, "a=1".to_owned())
     );
+    let graphql = json!({ "type": "graphql", "content": "{ a }", "variables": { "id": 1 } });
+    let graphql =
+        parse_request(&json!({ "name": "A", "url": "/graphql", "body": graphql })).unwrap();
+    assert_eq!(graphql.method, Some(HttpMethod::Post));
+    let graphql = graphql.body.unwrap();
+    assert_eq!(
+        (
+            graphql.kind,
+            graphql.content.as_str(),
+            graphql.variables.as_str()
+        ),
+        (BodyKind::Graphql, "{ a }", "{\n  \"id\": 1\n}")
+    );
+    let refused = json!({ "type": "graphql", "content": { "query": "{ a }" } });
+    assert!(body(Some(&refused)).is_err());
     // A body that happens to have a field called type is still a body.
     let own = kind(json!({ "type": "urgente", "content": "x" }));
     assert!(own.1.contains("urgente"));
@@ -102,6 +117,18 @@ fn mistakes_say_where_they_are_and_how_to_fix_them() {
             json!({ "url": "/a", "auth": { "type": "apikey" } }),
             "use headers ou params",
         ),
+        (
+            json!({ "url": "/a", "auth": { "type": "oauth2", "client_id": "app" } }),
+            "precisa de token_url e client_id",
+        ),
+        (
+            json!({ "url": "/a", "auth": { "type": "oauth2", "grant": "password" } }),
+            "auth.grant «password» não existe",
+        ),
+        (
+            json!({ "url": "/a", "auth": { "type": "bearer", "scope": "x" } }),
+            "campo desconhecido «scope»",
+        ),
         (json!({ "name": "Sem url" }), "informe url"),
         (
             json!({ "url": "/a", "key": "nada/disso" }),
@@ -125,6 +152,29 @@ fn mistakes_say_where_they_are_and_how_to_fix_them() {
             .contains("Exemplo")
     );
     assert!(!project.path().join(".kikito").exists());
+}
+
+#[test]
+fn an_oauth2_login_is_saved_without_its_secret() {
+    let (project, folder) = project();
+    save(&json!({
+        "project": folder,
+        "collection": "Loja",
+        "requests": [{ "name": "Perfil", "url": "/perfil", "auth": {
+            "type": "oauth2",
+            "grant": "client_credentials",
+            "token_url": "https://login.exemplo.com/token",
+            "client_id": "kikito",
+            "client_secret": "segredo-do-cliente",
+            "client_auth": "body",
+        } }],
+    }))
+    .unwrap();
+    let file = project.path().join(".kikito/api/loja/perfil.yaml");
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(text.contains("grant: client_credentials"), "{text}");
+    assert!(text.contains("client_auth: body"), "{text}");
+    assert!(!text.contains("segredo-do-cliente"), "{text}");
 }
 
 #[test]

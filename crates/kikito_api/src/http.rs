@@ -12,6 +12,8 @@ use base64::engine::general_purpose;
 use instant::Instant;
 use serde_json::Value;
 
+use super::cookies::CookieJar;
+use super::graphql;
 use super::model::{ApiRequest, BodyKind, HttpMethod, RequestAuth};
 use super::variables::Scope;
 
@@ -32,7 +34,6 @@ pub struct PreparedRequest {
 }
 
 impl PreparedRequest {
-    #[cfg(test)]
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -73,6 +74,22 @@ pub fn prepare(request: &ApiRequest, scope: &Scope) -> Result<PreparedRequest, S
     };
     let mut url = url::Url::parse(&with_scheme)
         .map_err(|error| format!("URL inválida ({error}): {with_scheme}"))?;
+    let is_socket = request.method == HttpMethod::Ws;
+    let scheme = match (url.scheme(), is_socket) {
+        ("ws" | "wss", false) => {
+            return Err("Para abrir um endereço ws:// ou wss://, escolha o método WS.".to_owned());
+        }
+        ("http", true) => Some("ws"),
+        ("https", true) => Some("wss"),
+        ("ws" | "wss", true) | (_, false) => None,
+        (scheme, true) => {
+            return Err(format!("Um WebSocket não abre em um endereço {scheme}://."));
+        }
+    };
+    if let Some(scheme) = scheme {
+        url.set_scheme(scheme)
+            .map_err(|()| format!("URL inválida: {with_scheme}"))?;
+    }
     let params: Vec<(String, String)> = request
         .params
         .iter()
@@ -116,10 +133,26 @@ pub fn prepare(request: &ApiRequest, scope: &Scope) -> Result<PreparedRequest, S
                 ));
             }
         }
+        // The token comes when the request is sent, and the secret may not be needed for it.
+        RequestAuth::OAuth2(config) => {
+            if !has_header(&headers, "authorization") {
+                for text in [
+                    &config.authorize_url,
+                    &config.token_url,
+                    &config.client_id,
+                    &config.scope,
+                    &config.audience,
+                ] {
+                    resolve(text);
+                }
+            }
+        }
     }
 
     let body = match request.body.kind {
         BodyKind::None => None,
+        // It goes later, as many times as the user wants.
+        BodyKind::Json | BodyKind::Text | BodyKind::Form | BodyKind::Graphql if is_socket => None,
         BodyKind::Json | BodyKind::Text => Some(resolve(&request.body.content)),
         BodyKind::Form => {
             let mut serializer = url::form_urlencoded::Serializer::new(String::new());
@@ -132,6 +165,10 @@ pub fn prepare(request: &ApiRequest, scope: &Scope) -> Result<PreparedRequest, S
                 serializer.append_pair(&resolve(name.trim()), &resolve(value.trim()));
             }
             Some(serializer.finish())
+        }
+        BodyKind::Graphql => {
+            let query = resolve(&request.body.content);
+            Some(graphql::body(&query, &resolve(&request.body.variables))?)
         }
     };
     if body.is_some()
@@ -258,6 +295,24 @@ impl ApiResponse {
         }
     }
 
+    /// Each address that set cookies, in order, with its `Set-Cookie` headers.
+    pub(crate) fn cookie_steps(&self) -> Vec<(&str, Vec<&str>)> {
+        let own = self
+            .headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case("set-cookie"))
+            .map(|(_, value)| value.as_str());
+        self.redirects
+            .iter()
+            .map(|redirect| {
+                let headers = redirect.set_cookies.iter().map(String::as_str).collect();
+                (redirect.url.as_str(), headers)
+            })
+            .chain([(self.final_url.as_str(), own.collect())])
+            .filter(|(_, headers): &(&str, Vec<&str>)| !headers.is_empty())
+            .collect()
+    }
+
     /// Cookies set by this response and by the redirects before it.
     pub fn cookies(&self) -> Vec<Cookie> {
         let own = self
@@ -303,7 +358,7 @@ impl StatusClass {
     }
 }
 
-fn client() -> &'static reqwest::Client {
+pub(crate) fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -318,7 +373,8 @@ fn client() -> &'static reqwest::Client {
 
 fn reqwest_method(method: HttpMethod) -> reqwest::Method {
     match method {
-        HttpMethod::Get => reqwest::Method::GET,
+        // A handshake is a GET.
+        HttpMethod::Get | HttpMethod::Ws => reqwest::Method::GET,
         HttpMethod::Post => reqwest::Method::POST,
         HttpMethod::Put => reqwest::Method::PUT,
         HttpMethod::Patch => reqwest::Method::PATCH,
@@ -380,7 +436,7 @@ fn redirected(
 }
 
 /// Adds `chunk` to `body` up to `limit`; returns whether something was left out.
-fn append_up_to(body: &mut Vec<u8>, chunk: &[u8], limit: usize) -> bool {
+pub(crate) fn append_up_to(body: &mut Vec<u8>, chunk: &[u8], limit: usize) -> bool {
     let room = limit.saturating_sub(body.len());
     if chunk.len() <= room {
         body.extend_from_slice(chunk);
@@ -399,6 +455,7 @@ fn append_up_to(body: &mut Vec<u8>, chunk: &[u8], limit: usize) -> bool {
 
 async fn send_once(
     request: &PreparedRequest,
+    cookies: Option<&str>,
     timeout: Duration,
 ) -> Result<reqwest::Response, reqwest::Error> {
     let mut builder = client()
@@ -406,6 +463,9 @@ async fn send_once(
         .timeout(timeout);
     for (name, value) in &request.headers {
         builder = builder.header(name.as_str(), value.as_str());
+    }
+    if let Some(cookies) = cookies {
+        builder = builder.header("Cookie", cookies);
     }
     if let Some(body) = &request.body {
         builder = builder.body(body.clone());
@@ -424,13 +484,32 @@ pub async fn execute_within(
     prepared: PreparedRequest,
     timeout: Duration,
 ) -> Result<ApiResponse, String> {
+    execute_with_cookies(prepared, timeout, None, 0).await
+}
+
+/// [`execute_within`] sending the cookies of `jar` and keeping there the ones received, at each
+/// step. A `Cookie` header in `prepared` goes instead of them.
+pub(crate) async fn execute_with_cookies(
+    prepared: PreparedRequest,
+    timeout: Duration,
+    mut jar: Option<&mut CookieJar>,
+    now: i64,
+) -> Result<ApiResponse, String> {
+    if prepared.method == HttpMethod::Ws {
+        return Err("Uma requisição WS abre um WebSocket e não é enviada como HTTP.".to_owned());
+    }
     async_compat::Compat::new(async move {
         let started = Instant::now();
         let mut request = prepared;
         let mut redirects = Vec::new();
         let (mut response, headers) = loop {
             let remaining = timeout.saturating_sub(started.elapsed());
-            let response = send_once(&request, remaining)
+            let address = url::Url::parse(&request.url).ok();
+            let cookies = address
+                .as_ref()
+                .filter(|_| request.header("cookie").is_none())
+                .and_then(|address| jar.as_ref()?.header_for(address, now));
+            let response = send_once(&request, cookies.as_deref(), remaining)
                 .await
                 .map_err(|error| describe_error(error, timeout))?;
             let headers: Vec<(String, String)> = response
@@ -443,6 +522,11 @@ pub async fn execute_within(
                     )
                 })
                 .collect();
+            if let (Some(jar), Some(address)) = (jar.as_deref_mut(), &address) {
+                for (_, value) in headers.iter().filter(|(name, _)| name == "set-cookie") {
+                    jar.receive(value, address, now);
+                }
+            }
             let location = headers
                 .iter()
                 .find(|(name, _)| name == "location")
@@ -495,7 +579,7 @@ pub async fn execute_within(
     .await
 }
 
-fn describe_error(error: reqwest::Error, timeout: Duration) -> String {
+pub(crate) fn describe_error(error: reqwest::Error, timeout: Duration) -> String {
     if error.is_timeout() {
         format!("Tempo esgotado: sem resposta em {} s.", timeout.as_secs())
     } else if error.is_connect() {

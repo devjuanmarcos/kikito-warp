@@ -54,10 +54,29 @@ enviar fica como está. api_import só preenche o que está vazio.
   sem endereço ganha {{baseUrl}} na frente.
 - Variáveis: {{nome}} em url, params, headers, auth e body. Uma variável não resolve outra dentro
   do próprio valor.
-- body: o JSON direto; ou { "type": "json" | "text" | "form" | "none", "content": … }. Se a
+- body: o JSON direto; ou { "type": "json" | "text" | "form" | "graphql" | "none", "content": … }. Se a
   ordem dos campos importar, envie o JSON como texto. Não existe multipart nem envio de arquivo.
-- auth: none, bearer ou basic. Chave de API vai em headers ou params, como {{apiKey}}.
+- body graphql: { "type": "graphql", "content": "query P($id: ID!) { … }", "variables": { "id": "1" } }.
+  Para conhecer o servidor, api_run com graphql_schema: true devolve o esquema dele.
+- auth: none, bearer, basic ou oauth2. Chave de API vai em headers ou params, como {{apiKey}}.
+- auth oauth2: grant client_credentials (o Kikito pede o token ao enviar) ou authorization_code
+  com PKCE (o usuário entra uma vez pelo navegador, na aba Auth da requisição). O token fica fora
+  do git, um por ambiente, é renovado sozinho e nunca aparece nas respostas. Se api_run disser que
+  falta entrar, peça ao usuário; não tente fazer o login por ele.
 - A autenticação é por requisição: não há herança de pasta ou coleção.
+
+## WebSocket
+Uma requisição com method "WS" abre um WebSocket (http vira ws, https vira wss) com o mesmo login,
+headers e cookies; o body é a mensagem que o usuário envia pela aba. api_run conecta, envia
+messages em ordem (texto ou JSON; padrão: o body), espera wait_messages respostas (padrão: 1),
+desliga e devolve a conversa: ↑ enviada, ↓ recebida. Com messages: [] só escuta.
+
+## Cookies
+api_run guarda os cookies que recebe e os devolve nas próximas requisições, como um navegador:
+domínio, caminho, validade e Secure valem, e cada ambiente tem os seus. Eles são os mesmos da aba
+API. Um login por cookie funciona sem variável nenhuma. clear_cookies: true começa sem sessão. Os
+valores não aparecem nas respostas; cookies_sent traz só os nomes. Um header Cookie escrito na
+requisição vai no lugar deles.
 
 ## Asserções (tests), uma por linha
 ```
