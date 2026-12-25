@@ -1,5 +1,5 @@
 {
-  "consultadoEm": "2026-12-24",
+  "consultadoEm": "2026-12-25",
   "repositorios": [
     {
       "area": "terminais",
@@ -185,6 +185,108 @@
       "area": "navegador",
       "repo": "responsively-org/responsively-app",
       "motivo": "vários tamanhos de tela lado a lado, com MCP",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "zephium-browser/Zephium",
+      "motivo": "navegador em Rust sobre WebView2 com perfil por agente e meta de memória",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "shuttle-browser/shuttle",
+      "motivo": "Chromium modificado com filtro de CDP por dono de aba",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "browseros-ai/BrowserOS",
+      "motivo": "conexão CDP única com número de época e espera por sossego",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "lexmount/moli",
+      "motivo": "motor leve com versão para Windows, comparado com obscura e lightpanda",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "remorses/playwriter",
+      "motivo": "retransmissor CDP que mostra ao Playwright só as abas da sessão",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "browser-use/browser-harness",
+      "motivo": "uma conexão com dono por aba e recusa que diz que nada foi enviado",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "Tencent/BrowserSkill",
+      "motivo": "fila por sessão, limite de trabalho pesado e ref nunca reciclada, projeto chinês",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "sderosiaux/chrome-agent",
+      "motivo": "compara a página antes e depois e resume o efeito da ação",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "web-infra-dev/midscene",
+      "motivo": "cache de plano e de elemento com troca do registro vencido, projeto chinês",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "jackwener/OpenCLI",
+      "motivo": "vez de escrita por sessão e proteção contra comando repetido, projeto chinês",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "kernel/kernel-images",
+      "motivo": "um navegador com vários executores, cada um na sua aba",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "bug0inc/qa-agent",
+      "motivo": "passo guardado que volta ao modelo só quando não teve efeito",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "aidenybai/react-grab",
+      "motivo": "seleção de elemento que vira contexto para o agente",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "onlook-dev/onlook",
+      "motivo": "arquivo e linha por mapa de fonte, com grau de certeza",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "infi-pc/locatorjs",
+      "motivo": "origem do componente em React, Vue e Svelte sem plugin",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "stagewise-io/stagewise",
+      "motivo": "seleção de elemento num navegador próprio, inclusive em iframe",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "nhrbuilds/flashbrowse",
+      "motivo": "limite de tokens em escada e ref que não se repete",
       "situacao": "escrito"
     }
   ]

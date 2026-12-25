@@ -1,6 +1,6 @@
 # O que implementar no Kikito
 
-Pesquisa de 24 projetos abertos em 2026-12-24, cruzada com o código do Kikito no mesmo dia (incluindo o que ainda não foi compilado nem commitado). As fichas estão em `fichas/`. "Falta" quer dizer que não foi encontrado procurando por nome, ação e tela.
+Pesquisa de 24 projetos abertos em 2026-12-24, cruzada com o código do Kikito no mesmo dia (incluindo o que ainda não foi compilado nem commitado). A parte do navegador foi ampliada em 2026-12-25. As fichas estão em `fichas/`. "Falta" quer dizer que não foi encontrado procurando por nome, ação e tela.
 
 Esforço: **P** cabe em uma sessão curta, **M** pede tela e testes próprios, **G** é um projeto com várias etapas.
 
@@ -48,12 +48,80 @@ Esforço: **P** cabe em uma sessão curta, **M** pede tela e testes próprios, *
 
 ### Navegador para agentes, no lugar do Opera com Playwright
 - **O que é:** cada agente abre, testa e fecha as próprias abas, em segundo plano, sem mudar o projeto nem a aba em que a pessoa está.
-- **Situação:** escrito em 25/12/2026; falta passar nos testes do GitHub e ver na tela. Cruzado com sete projetos (fichas da área "navegador"). Já vem: abertura em segundo plano com a página desenhada fora da tela; dono por aba, com recusa às abas de agentes de outros terminais; fechar só as próprias; tamanho, tema e user agent que duram (`browser_resize`); captura em várias larguras; vários passos numa chamada (`browser_batch`); comandos do DevTools (`browser_cdp`); clique pelo nome; links que abriam janela solta viram aba.
-- **Quem faz melhor:** playwright-mcp, chrome-devtools-mcp e agent-browser (caminhos nas fichas).
-- **Falta, nesta ordem:** (a) endereço de DevTools por agente, que mostre ao Playwright só as abas dele, porque hoje `connectOverCDP` enxerga as de todos; (b) `ref` que continue valendo depois que a página muda, e resposta de cada ação dizendo o que mudou; (c) várias larguras lado a lado na tela, como no Responsively. As abas do agente já fecham sozinhas com o terminal dele.
-- **Página para o terminal (25/12/2026):** a seta na barra do navegador deixa escolher um ou vários elementos e escreve a referência (nome, seletor, componente e arquivo quando a página informa, endereço, `target_id`) na linha do Claude, sem enviar (`app/src/browser/picker.js` e `view_picker.rs`). No botão direito da aba, "Mostrar ao Claude" manda a página inteira. Texto de página nunca vai para um shell: sem Claude aberto, fica na área de transferência. Falta ver na tela.
+- **Situação:** a base foi escrita em 25/12/2026 (`crates/kikito_browser/` e `app/src/browser/`); falta passar nos testes do GitHub e ver na tela. Já vem: abertura em segundo plano com a página desenhada fora da tela; dono por aba, com recusa às abas de agentes de outros terminais; fechar só as próprias; tamanho, tema e user agent que duram; captura em várias larguras; vários passos numa chamada; comandos do DevTools, com `Target.*`, `Browser.*` e cookies bloqueados; clique pelo nome; links que abriam janela solta viram aba do mesmo dono.
+- **Pesquisa:** 130 projetos triados em [navegador-triagem.md](navegador-triagem.md), 24 com ficha. Nenhum traz motivo para trocar o WebView2.
+- **Escrito em 25/12/2026, falta ver na tela:** itens 1 a 7 da tabela, chamadas em paralelo e o Edge sem janela para testes em massa ([pesquisa](../pesquisa/navegador-rapido.md)). Na máquina do GitHub, 50 endereços locais com três passos levaram 10,3 s.
+- **Página para o terminal:** a seta escolhe um ou vários elementos e escreve a referência na linha do Claude, sem enviar. Roda em mundo isolado e só aceita evento real (`app/src/browser/picker.js`). "Mostrar ao Claude", no botão direito da aba, manda a página inteira. Texto de página nunca vai para um shell.
 - **Retirado:** o painel do Claude in Chrome. Ele só roda na barra lateral do Chrome, Edge ou Brave.
-- **Valor:** alto · **Esforço:** M o que falta
+
+Lista do radar, em ordem de valor. Os textos abaixo da tabela descrevem o código de antes da entrega de 25/12/2026.
+
+| # | O que fazer | Situação | Quem faz melhor | Esforço |
+|---|---|---|---|---|
+| 1 | Endereço do Playwright que só enxerga as abas do agente | escrito | playwriter, shuttle | M |
+| 2 | `ref` que não troca de elemento | escrito | BrowserSkill, flashbrowse | P |
+| 3 | Uma conexão por aba, que fica aberta | escrito | BrowserOS | M |
+| 4 | Ação com horário-limite único e "resultado desconhecido" | escrito | OpenCLI, kernel-images | P a M |
+| 5 | Limite de trabalho pesado somando todos os agentes | escrito | BrowserSkill, shuttle | M |
+| 6 | Abas que fecham com o terminal | escrito | BrowserOS, shuttle | P |
+| 7 | Ajustes na seta | escrito; falta iframe | react-grab, onlook, locatorjs | P a M |
+| 8 | Memória menor nas abas escondidas | falta | Zephium | P |
+| 9 | Passos gravados que rodam sem LLM | falta | midscene, chrome-agent, qa-agent | G |
+| 10 | Login separado por agente | falta | Zephium, shuttle | M |
+
+**1. Endereço por agente.** É o que aposenta o Opera, porque os scripts de Playwright continuam iguais.
+- Filtrar a lista não basta: passam pela checagem de dono os comandos com `sessionId`, os eventos, as janelas abertas pela página, os iframes e o `/json/list`.
+- O retransmissor responde ao `Target.setAutoAttach` e emite ele mesmo os `Target.attachedToTarget` das abas permitidas.
+- Mensagem sem dono conhecido é recusada. O playwriter faz o contrário e mostra tudo.
+- Recusar `Origin` de página, `Page.bringToFront` que tome a tela e `Storage.clearCookies`, que apaga o login de todos.
+- Prova: `playwriter/src/cdp-relay.ts` (MIT) e `chrome/browser/shuttle/session_cdp_filter.cc` (BSD-3). A sequência com o Playwright comum não foi testada.
+
+**2. `ref` estável.** Hoje `crates/kikito_browser/src/browser/page.js` zera a lista a cada leitura. Um número antigo pode acertar outro elemento, sem erro.
+- Guardar o número por elemento num `WeakMap` e nunca reaproveitar. O contador fica no servidor MCP, porque o da página some ao navegar.
+- Prova: `apps/extension/src/session-manager/ref-store.ts` (BrowserSkill, MIT) e `crates/flashbrowse-core/src/tree/action_ids.rs` (flashbrowse, Apache-2.0).
+- É o menor esforço da lista e evita clique errado.
+
+**3. Conexão que fica aberta.** Neste ramo, cada chamada faz duas consultas HTTP, abre um WebSocket e envia de dois a quatro comandos antes de agir (`find_session` e `acting_session`, em `browser.rs`). A outra sessão já guarda o endereço e o cliente HTTP, mas ainda abre um WebSocket por chamada.
+- `watch.rs` já mantém uma conexão por aba: as ações podem ir por ela.
+- Cada reconexão muda um número de época, e pedido da época antiga é recusado. Só a ideia: o BrowserOS é AGPL.
+- Medir antes e depois com a bancada do MCP; o ganho não foi medido.
+
+**4. Horário-limite.** Hoje são até 30 s por comando do DevTools, e uma ação envia vários.
+- Um prazo só para a ação inteira, contando a fila.
+- Repetir sozinho só quando é certo que nada foi enviado. Se o envio ocorreu, responder "resultado desconhecido, leia a página".
+- Prova: `extension/src/journal.ts` (OpenCLI) e `server/cmd/api/api/playwright_executors.go` (kernel-images), os dois Apache-2.0.
+
+**5. Limite global.** Há um processo MCP por terminal, então só o aplicativo vê todos os agentes.
+- Limitar capturas e carregamentos simultâneos, não o número de abas. O shuttle usa 4 capturas; o BrowserSkill, 2 trabalhos pesados.
+- Baixar o limite quando CPU ou memória apertam, com folga para voltar.
+
+**6. Fim do terminal.** Fechar as abas do agente quando o terminal dele fecha, poupando a que está à mostra. Conferir de tempos em tempos, para pegar o que sobrou de uma queda.
+
+**7. Seta.** Conferido em `app/src/browser/picker.js`, no ramo `build/2026-12-25`:
+- não testa `isTrusted`: com a seta ligada, a página pode simular a escolha e pôr texto no terminal. Corrigir primeiro;
+- não desce em shadow DOM nem iframe, e `page.js` já sabe descer;
+- olha só o próprio elemento; deveria subir até o componente mais próximo e dar até três donos, para não parar em `button.tsx`;
+- no React 19 a linha certa pede mapa de fonte. Sem ele, mostrar só o arquivo.
+
+**8. Memória.** O Kikito já suspende a aba escondida (`lifecycle.rs`). Falta pedir a meta baixa de memória do WebView2 (`SetMemoryUsageTargetLevel`), desfeita ao mostrar a aba. Prova na ficha do Zephium; adaptar arquivo dele mantém a licença MPL-2.0.
+
+**9. Passos gravados.** O agente testa uma vez e salva; depois o teste roda sem gastar tokens.
+- Arquivo com ação, alvo e condição. Nunca código: o qa-agent executa o texto guardado, e isso é um risco.
+- O alvo vale só se casar com um único elemento de mesmo papel e nome.
+- Passo que falha volta ao agente. O resto do teste não é refeito, e o registro vencido é trocado.
+- Depende dos itens 2 e 4.
+
+**10. Login separado.** Dono de aba não separa cookies: dois agentes não testam dois usuários ao mesmo tempo. O WebView2 aceita vários perfis no mesmo processo. Falta provar que extensões e DevTools funcionam com perfis misturados.
+
+**Depois destes:** várias larguras vivas lado a lado, como no Responsively (o Kikito mostra uma largura por vez e duas abas divididas).
+
+**Não fazer:**
+- trocar o WebView2 por CEF ou Chromium próprio: obriga a manter um navegador inteiro;
+- navegador que esconde automação: driblar bloqueio de site não é o objetivo;
+- grade em Docker ou nuvem: pesa numa máquina só e tira o login local;
+- motor leve no lugar do WebView2: não confere visual. O moli tem versão para Windows e pode virar um segundo navegador de teste, se um dia faltar velocidade.
+
+- **Valor:** alto · **Esforço:** P a G os itens de 8 a 10
 
 ## Depois
 
