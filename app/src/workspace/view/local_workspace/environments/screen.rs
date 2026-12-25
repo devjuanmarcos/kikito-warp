@@ -409,7 +409,10 @@ impl EnvironmentsPanel {
     }
 }
 
-fn interrupt(terminal: &ViewHandle<TerminalView>, ctx: &mut ViewContext<EnvironmentsPanel>) {
+pub(in crate::workspace::view::local_workspace) fn interrupt(
+    terminal: &ViewHandle<TerminalView>,
+    ctx: &mut AppContext,
+) {
     terminal.update(ctx, |terminal, ctx| {
         let is_running = terminal
             .model
@@ -433,7 +436,10 @@ pub(super) fn end_terminal(terminal: ServiceTerminal, ctx: &mut ViewContext<Envi
     });
 }
 
-fn close(pane_group: &ViewHandle<PaneGroup>, ctx: &mut AppContext) {
+pub(in crate::workspace::view::local_workspace) fn close(
+    pane_group: &ViewHandle<PaneGroup>,
+    ctx: &mut AppContext,
+) {
     pane_group.update(ctx, |pane_group, ctx| {
         pane_group.for_all_terminal_panes(
             |terminal, ctx| {

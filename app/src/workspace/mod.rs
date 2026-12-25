@@ -384,6 +384,15 @@ pub fn init(app: &mut AppContext) {
     .with_context_predicate(id!("Workspace"))]);
 
     app.register_editable_bindings([EditableBinding::new(
+        "workspace:toggle_tasks_panel",
+        "Alternar tarefas do projeto (testes, lint e build)",
+        WorkspaceAction::ToggleLocalWorkspaceTasks,
+    )
+    .with_enabled(|| FeatureFlag::KikitoTasks.is_enabled())
+    .with_group(bindings::BindingGroup::Navigation.as_str())
+    .with_context_predicate(id!("Workspace"))]);
+
+    app.register_editable_bindings([EditableBinding::new(
         "workspace:toggle_usage_panel",
         "Alternar painel de uso do Claude",
         WorkspaceAction::ToggleLocalWorkspaceUsage,

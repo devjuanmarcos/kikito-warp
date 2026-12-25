@@ -273,14 +273,14 @@ pub(super) fn overall(phases: &[Option<Phase>]) -> Overall {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum CommandProgress {
+pub(in crate::workspace::view::local_workspace) enum CommandProgress {
     NotYet,
     Running,
     Finished { code: i32, error: Option<String> },
 }
 
 /// How far the last run of `command` in `terminal` went, looking only after the block `previous`.
-pub(super) fn command_progress(
+pub(in crate::workspace::view::local_workspace) fn command_progress(
     terminal: &TerminalView,
     command: &str,
     previous: Option<&BlockId>,
@@ -309,7 +309,10 @@ pub(super) fn command_progress(
 }
 
 /// Block of the last run of `command` in `terminal`.
-pub(super) fn last_run(terminal: &TerminalView, command: &str) -> Option<BlockId> {
+pub(in crate::workspace::view::local_workspace) fn last_run(
+    terminal: &TerminalView,
+    command: &str,
+) -> Option<BlockId> {
     let model = terminal.model.lock();
     model
         .block_list()
@@ -321,7 +324,11 @@ pub(super) fn last_run(terminal: &TerminalView, command: &str) -> Option<BlockId
 }
 
 /// What to type in a terminal that is now in `current` to run `command` in `folder`.
-pub(super) fn commands_in(folder: &Path, current: Option<&str>, command: String) -> Vec<String> {
+pub(in crate::workspace::view::local_workspace) fn commands_in(
+    folder: &Path,
+    current: Option<&str>,
+    command: String,
+) -> Vec<String> {
     let moved = current.is_some_and(|current| !same_folder(Path::new(current), folder));
     moved
         .then(|| format!("cd '{}'", folder.display()))
