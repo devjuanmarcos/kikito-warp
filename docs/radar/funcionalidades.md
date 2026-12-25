@@ -46,6 +46,14 @@ Esforço: **P** cabe em uma sessão curta, **M** pede tela e testes próprios, *
 - **Quem faz melhor:** process-compose, `src/cmd/logs.go` e `src/pclog/process_log_buffer.go`; dockge, `backend/stack.ts` · permitem adaptar.
 - **Valor:** médio · **Esforço:** M
 
+### Navegador para agentes, no lugar do Opera com Playwright
+- **O que é:** cada agente abre, testa e fecha as próprias abas, em segundo plano, sem mudar o projeto nem a aba em que a pessoa está.
+- **Situação:** escrito em 25/12/2026; falta passar nos testes do GitHub e ver na tela. Cruzado com sete projetos (fichas da área "navegador"). Já vem: abertura em segundo plano com a página desenhada fora da tela; dono por aba, com recusa às abas de agentes de outros terminais; fechar só as próprias; tamanho, tema e user agent que duram (`browser_resize`); captura em várias larguras; vários passos numa chamada (`browser_batch`); comandos do DevTools (`browser_cdp`); clique pelo nome; links que abriam janela solta viram aba.
+- **Quem faz melhor:** playwright-mcp, chrome-devtools-mcp e agent-browser (caminhos nas fichas).
+- **Falta, nesta ordem:** (a) endereço de DevTools por agente, que mostre ao Playwright só as abas dele, porque hoje `connectOverCDP` enxerga as de todos; (b) `ref` que continue valendo depois que a página muda, e resposta de cada ação dizendo o que mudou; (c) várias larguras lado a lado na tela, como no Responsively; (d) fechar sozinho as abas do agente quando o terminal dele fecha.
+- **Limite:** o painel do Claude in Chrome só roda na barra lateral do Chrome, Edge ou Brave. O WebView2 não tem essa barra e a extensão recusa rodar em página comum.
+- **Valor:** alto · **Esforço:** M o que falta
+
 ## Depois
 
 ### 6. Agentes em paralelo, do começo ao fim

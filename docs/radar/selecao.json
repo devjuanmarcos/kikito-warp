@@ -144,6 +144,48 @@
       "repo": "feigeCode/navop",
       "motivo": "área de trabalho nativa em Rust com bancos, servidores e IA",
       "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "microsoft/playwright-mcp",
+      "motivo": "referência em ferramentas de navegador para agentes; o código vive em microsoft/playwright",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "ChromeDevTools/chrome-devtools-mcp",
+      "motivo": "emulação, desempenho e filas por página, do time do Chrome",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "vercel-labs/agent-browser",
+      "motivo": "linha de comando em Rust com aba presa por sessão",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "SawyerHood/dev-browser",
+      "motivo": "páginas com nome e contrato para navegador embutido",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "browserbase/stagehand",
+      "motivo": "motor CDP próprio e linha de comando com sessões",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "browser-use/browser-use",
+      "motivo": "dono de aba com vários agentes na mesma conexão",
+      "situacao": "escrito"
+    },
+    {
+      "area": "navegador",
+      "repo": "responsively-org/responsively-app",
+      "motivo": "vários tamanhos de tela lado a lado, com MCP",
+      "situacao": "escrito"
     }
   ]
 }
