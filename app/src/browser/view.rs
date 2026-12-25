@@ -102,6 +102,9 @@ pub(crate) enum BrowserAction {
     SubmitAddress,
     PagePressed,
     FocusAddress,
+    /// Starts or stops choosing an element of the selected page for the agent in the terminal.
+    TogglePicker,
+    ShowTabToAgent(BrowserTabId),
     /// Opens the extension's panel beside the selected tab, or closes it. The value is the
     /// extension's position in the toolbar.
     ToggleExtension(usize),
@@ -234,6 +237,7 @@ pub(crate) struct BrowserView {
     splits: SplitPairs<BrowserTabId>,
     /// The dragged tab and the half of the page area it would be dropped in.
     drop_target: Option<(BrowserTabId, Side)>,
+    picking: Option<show::Picking>,
 }
 
 impl BrowserView {
@@ -315,6 +319,7 @@ impl BrowserView {
             emulation: Rc::default(),
             splits: SplitPairs::default(),
             drop_target: None,
+            picking: None,
         };
         view.sync_omnibox(ctx);
         view.sync_responsive_inputs(ctx);
@@ -877,15 +882,6 @@ impl BrowserView {
             self.handle_browser_action(&BrowserAction::CloseTab(panel), ctx);
             return;
         }
-        if extension.needs_native_side_panel() {
-            self.error = Some(format!(
-                "{} só funciona no Chrome, no Edge ou no Brave. Aqui, peça ao Claude no terminal: \
-                 ele controla este navegador pelas ferramentas do Kikito.",
-                extension.name
-            ));
-            ctx.notify();
-            return;
-        }
         // Another extension's panel is no page to attach to; use the page it belongs to.
         let anchor = self
             .panels
@@ -1245,6 +1241,8 @@ impl BrowserView {
             | BrowserAction::CloseMenu
             | BrowserAction::PagePressed
             | BrowserAction::FocusAddress
+            | BrowserAction::TogglePicker
+            | BrowserAction::ShowTabToAgent(_)
             | BrowserAction::ToggleExtension(_)
             | BrowserAction::ToggleResponsive
             | BrowserAction::ToggleResponsiveMenu
@@ -1366,6 +1364,8 @@ impl BrowserView {
                 ctx.focus(&self.omnibox);
                 ctx.notify();
             }
+            BrowserAction::TogglePicker => self.toggle_picker(ctx),
+            BrowserAction::ShowTabToAgent(tab) => self.show_tab_to_agent(*tab, ctx),
             BrowserAction::ToggleExtension(index) => self.toggle_extension(*index, ctx),
             BrowserAction::ToggleResponsive
             | BrowserAction::ToggleResponsiveMenu
@@ -1428,6 +1428,9 @@ impl BrowserView {
             } else if model.has_agent_lease(tab.id) {
                 column.add_child(self.control_banner(appearance, theme, tab.id, false));
             }
+        }
+        if selected.as_ref().is_some_and(|tab| self.is_picking(tab.id)) {
+            column.add_child(self.picker_banner(appearance, theme));
         }
         if let Some(error) = &self.error {
             column.add_child(self.banner(appearance, theme, error));
@@ -1735,6 +1738,22 @@ impl BrowserView {
                 self.responsive_quick_open,
             ));
         }
+        let picker = icon_button(
+            theme,
+            ("picker", 0),
+            Icon::CursorSelect,
+            28.,
+            has_tab,
+            BrowserAction::TogglePicker,
+        );
+        row.add_child(if selected.is_some_and(|tab| self.is_picking(tab.id)) {
+            Container::new(picker)
+                .with_background(theme.accent().with_opacity(25))
+                .with_corner_radius(radius(4.))
+                .finish()
+        } else {
+            picker
+        });
         for (index, extension) in self.extensions.iter().enumerate() {
             let open = selected
                 .and_then(|tab| self.panel_beside(tab.id, extension))
@@ -1839,56 +1858,40 @@ impl BrowserView {
         tab: BrowserTabId,
         human: bool,
     ) -> Box<dyn Element> {
-        let (icon, message, label, action, tone) = if human {
-            (
-                Icon::User,
-                "Você está no controle desta aba",
-                "Devolver ao agente",
-                BrowserAction::ReturnControl(tab),
-                Fill::Solid(ColorU::new(0xE5, 0xA0, 0x1A, 0xFF)),
-            )
+        let notice = if human {
+            Notice {
+                icon: Icon::User,
+                message: "Você está no controle desta aba",
+                label: "Devolver ao agente",
+                action: BrowserAction::ReturnControl(tab),
+                tone: Fill::Solid(ColorU::new(0xE5, 0xA0, 0x1A, 0xFF)),
+            }
         } else {
-            (
-                Icon::Agent,
-                "Um agente controla esta aba",
-                "Assumir controle",
-                BrowserAction::TakeControl(tab),
-                theme.accent(),
-            )
+            Notice {
+                icon: Icon::Agent,
+                message: "Um agente controla esta aba",
+                label: "Assumir controle",
+                action: BrowserAction::TakeControl(tab),
+                tone: theme.accent(),
+            }
         };
-        let mut row = Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_spacing(10.)
-            .with_child(sized_icon(icon, tone, 14.))
-            .with_child(
-                Expanded::new(
-                    1.,
-                    Text::new_inline(message.to_owned(), appearance.ui_font_family(), 12.)
-                        .with_color(theme.main_text_color(theme.surface_1()).into())
-                        .soft_wrap(false)
-                        .with_clip(ClipConfig::ellipsis())
-                        .finish(),
-                )
-                .finish(),
-            );
-        row.add_child(text_button(
-            theme,
-            appearance,
-            ("control", 0),
-            label,
-            action,
-        ));
-        ConstrainedBox::new(
-            Container::new(row.finish())
-                .with_background(tone.with_opacity(25))
-                .with_padding_left(12.)
-                .with_padding_right(12.)
-                .with_border(Border::bottom(1.).with_border_fill(tone))
-                .finish(),
-        )
-        .with_height(32.)
-        .finish()
+        notice_strip(appearance, theme, notice)
+    }
+
+    fn picker_banner(&self, appearance: &Appearance, theme: &WarpTheme) -> Box<dyn Element> {
+        let message = if self.owner.terminal_session_id.is_some() {
+            "Clique no que quer mostrar ao agente desta aba · Shift+clique escolhe vários · Esc sai"
+        } else {
+            "Clique no que quer mostrar ao Claude do projeto · Shift+clique escolhe vários · Esc sai"
+        };
+        let notice = Notice {
+            icon: Icon::CursorSelect,
+            message,
+            label: "Cancelar",
+            action: BrowserAction::TogglePicker,
+            tone: theme.accent(),
+        };
+        notice_strip(appearance, theme, notice)
     }
 
     fn banner(
@@ -2104,6 +2107,52 @@ fn text_button(
     })
     .with_cursor(Cursor::PointingHand)
     .on_click(move |ctx, _, _| dispatch(ctx, action.clone()))
+    .finish()
+}
+
+/// A strip under the address bar with something the user can do about it.
+struct Notice {
+    icon: Icon,
+    message: &'static str,
+    label: &'static str,
+    action: BrowserAction,
+    tone: Fill,
+}
+
+fn notice_strip(appearance: &Appearance, theme: &WarpTheme, notice: Notice) -> Box<dyn Element> {
+    let Notice {
+        icon,
+        message,
+        label,
+        action,
+        tone,
+    } = notice;
+    let mut row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(10.)
+        .with_child(sized_icon(icon, tone, 14.))
+        .with_child(
+            Expanded::new(
+                1.,
+                Text::new_inline(message.to_owned(), appearance.ui_font_family(), 12.)
+                    .with_color(theme.main_text_color(theme.surface_1()).into())
+                    .soft_wrap(false)
+                    .with_clip(ClipConfig::ellipsis())
+                    .finish(),
+            )
+            .finish(),
+        );
+    row.add_child(text_button(theme, appearance, (label, 0), label, action));
+    ConstrainedBox::new(
+        Container::new(row.finish())
+            .with_background(tone.with_opacity(25))
+            .with_padding_left(12.)
+            .with_padding_right(12.)
+            .with_border(Border::bottom(1.).with_border_fill(tone))
+            .finish(),
+    )
+    .with_height(32.)
     .finish()
 }
 
@@ -2434,6 +2483,9 @@ fn shown_first<T>(mut pages: Vec<(T, bool)>) -> Vec<(T, bool)> {
     pages.sort_by_key(|(_, visible)| !visible);
     pages
 }
+
+#[path = "view_picker.rs"]
+mod show;
 
 #[path = "view_modes.rs"]
 mod modes;

@@ -17,14 +17,6 @@ pub(super) struct BrowserExtension {
     pub(super) panel: String,
 }
 
-impl BrowserExtension {
-    /// Claude in Chrome only runs in the side panel of Chrome, Edge or Brave, which WebView2 lacks,
-    /// and refuses to work in a page.
-    pub(super) fn needs_native_side_panel(&self) -> bool {
-        self.id == "fcoeoabgfenejglbffodgkkbkcdhcgfn"
-    }
-}
-
 /// Extensions in the browser data folder with something to open from the toolbar.
 pub(super) fn installed(data_dir: &Path) -> Vec<BrowserExtension> {
     extension_folders(&data_dir.join(EXTENSIONS_DIR))
@@ -46,8 +38,7 @@ fn read(folder: &Path) -> Option<BrowserExtension> {
         .as_str()
         .or_else(|| manifest["action"]["default_popup"].as_str())
         .filter(|panel| !panel.is_empty())
-        .map(str::to_owned)
-        .or_else(|| undeclared_side_panel(folder, &manifest))?;
+        .map(str::to_owned)?;
     let name = manifest["name"]
         .as_str()
         .filter(|name| !name.starts_with("__MSG_"))
@@ -59,16 +50,6 @@ fn read(folder: &Path) -> Option<BrowserExtension> {
         icon: icon(folder, &manifest),
         panel,
     })
-}
-
-/// Claude in Chrome sets its panel per tab at run time, so the manifest only shows the permission.
-fn undeclared_side_panel(folder: &Path, manifest: &Value) -> Option<String> {
-    const PAGE: &str = "sidepanel.html";
-    let permitted = manifest["permissions"]
-        .as_array()?
-        .iter()
-        .any(|permission| permission == "sidePanel");
-    (permitted && folder.join(PAGE).is_file()).then(|| PAGE.to_owned())
 }
 
 fn icon(folder: &Path, manifest: &Value) -> Option<PathBuf> {

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use futures::channel::oneshot;
+use futures::future::BoxFuture;
 use pathfinder_color::ColorU;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL, COREWEBVIEW2_COLOR,
@@ -726,7 +727,7 @@ impl BrowserPage {
         for _ in 0..3 {
             anyhow::ensure!(!self.closed.get(), "browser page is closed");
             match self
-                .call_devtools("Runtime.evaluate", FIRST_FRAME_PROBE)
+                .devtools_command("Runtime.evaluate", FIRST_FRAME_PROBE)
                 .await
             {
                 Ok(_) => return Ok(()),
@@ -882,8 +883,7 @@ impl BrowserPage {
 
     /// Queries this page's native CDP identity, including when no debugging port is exposed.
     pub async fn devtools_target_id(&self) -> Result<String> {
-        anyhow::ensure!(!self.closed.get(), "browser page is closed");
-        let response = self.call_devtools("Target.getTargetInfo", "{}").await?;
+        let response = self.devtools_command("Target.getTargetInfo", "{}").await?;
         parse_target_id(&response)
     }
 
@@ -910,25 +910,44 @@ impl BrowserPage {
         Ok(())
     }
 
-    async fn call_devtools(&self, method: &str, params: &str) -> Result<String> {
+    /// Sends a DevTools Protocol command at once. The answer does not borrow the page, so it can be
+    /// awaited on any thread.
+    pub fn devtools_command(
+        &self,
+        method: &str,
+        params: &str,
+    ) -> BoxFuture<'static, Result<String>> {
+        let answer = self.start_devtools_command(method, params);
+        let method = method.to_owned();
+        Box::pin(async move {
+            Ok(answer?
+                .await
+                .with_context(|| format!("browser {method} callback dropped"))??)
+        })
+    }
+
+    fn start_devtools_command(
+        &self,
+        method: &str,
+        params: &str,
+    ) -> Result<oneshot::Receiver<windows::core::Result<String>>> {
+        anyhow::ensure!(!self.closed.get(), "browser page is closed");
         let (tx, rx) = oneshot::channel();
         let handler =
             CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {
                 let _ = tx.send(result.map(|()| json));
                 Ok(())
             }));
-        let method_name = HSTRING::from(method);
+        let method = HSTRING::from(method);
         let params = HSTRING::from(params);
         unsafe {
             self.webview.CallDevToolsProtocolMethod(
-                PCWSTR(method_name.as_ptr()),
+                PCWSTR(method.as_ptr()),
                 PCWSTR(params.as_ptr()),
                 &handler,
             )?
         };
-        Ok(rx
-            .await
-            .with_context(|| format!("browser {method} callback dropped"))??)
+        Ok(rx)
     }
 }
 
