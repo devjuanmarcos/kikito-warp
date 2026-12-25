@@ -8,8 +8,7 @@ fn element(name: &str) -> PickedElement {
         name: name.to_owned(),
         width: 128,
         height: 32,
-        component: None,
-        source: None,
+        origin: Origin::default(),
     }
 }
 
@@ -20,8 +19,10 @@ fn address(url: &str) -> Url {
 #[test]
 fn an_element_is_named_with_its_code_and_page() {
     let element = PickedElement {
-        component: Some("Acoes".to_owned()),
-        source: Some(r"src\painel\Acoes.tsx:42".to_owned()),
+        origin: Origin {
+            component: Some("Botao < Acoes".to_owned()),
+            source: Some(r"src\painel\Acoes.tsx:42".to_owned()),
+        },
         ..element("Salvar")
     };
     assert_eq!(
@@ -30,7 +31,7 @@ fn an_element_is_named_with_its_code_and_page() {
             &address("http://localhost:3000/painel"),
             Some("7F2C")
         ),
-        "[Elemento \"Salvar\" button.btn-primary · Acoes em src/painel/Acoes.tsx:42 · 128×32 · \
+        "[Elemento \"Salvar\" button.btn-primary · Botao < Acoes em src/painel/Acoes.tsx:42 · 128×32 · \
          http://localhost:3000/painel · target_id 7F2C] "
     );
 }
@@ -84,14 +85,14 @@ fn addresses_keep_the_route_and_drop_secrets() {
 fn answers_of_the_page_are_read() {
     let chosen = json!({ "result": { "type": "object", "value": [{
         "tag": "button", "selector": "button.btn-primary", "name": "Salvar",
-        "width": 128, "height": 32, "component": null, "source": null,
+        "width": 128, "height": 32,
     }] } });
     assert_eq!(
-        picked_elements(&chosen.to_string()),
-        Ok(vec![element("Salvar")])
+        picked_elements(&chosen.to_string()).unwrap(),
+        [element("Salvar")]
     );
     let cancelled = json!({ "result": { "type": "object", "subtype": "null", "value": null } });
-    assert_eq!(picked_elements(&cancelled.to_string()), Ok(Vec::new()));
+    assert!(picked_elements(&cancelled.to_string()).unwrap().is_empty());
     let failed = json!({ "result": {}, "exceptionDetails": { "text": "Uncaught" } });
     assert!(picked_elements(&failed.to_string()).is_err());
 }

@@ -4,14 +4,18 @@
 //! one, hide text from the user, or grow without limit.
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use url::Url;
+use warpui::windowing::winit::browser::BrowserPage;
 
 const PICK: &str = include_str!("picker.js");
-const CANCEL: &str = "window.__kikitoPick?.()";
+const ORIGINS: &str = include_str!("picker_origins.js");
+const CANCEL: &str = "document.dispatchEvent(new Event('kikito-pick-cancel'))";
 const MAX_ELEMENTS: usize = 10;
 const MAX_NAME: usize = 80;
 const MAX_SELECTOR: usize = 200;
+const MAX_COMPONENT: usize = 120;
 const MAX_SOURCE: usize = 160;
 const MAX_ADDRESS: usize = 200;
 
@@ -21,29 +25,59 @@ pub(super) struct PickedElement {
     name: String,
     width: i64,
     height: i64,
+    #[serde(skip)]
+    origin: Origin,
+}
+
+/// Where the framework of the page says an element was written.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+struct Origin {
     component: Option<String>,
     source: Option<String>,
 }
 
-/// `Runtime.evaluate` parameters that let the user choose, answered once they do.
-pub(super) fn pick_params() -> String {
-    json!({ "expression": PICK, "awaitPromise": true, "returnByValue": true }).to_string()
+/// Waits for the user to choose elements of the page; none when they give up.
+pub(super) async fn pick(page: &BrowserPage) -> anyhow::Result<Vec<PickedElement>> {
+    let mut elements = picked_elements(&page.evaluate_isolated(PICK).await?)?;
+    if elements.is_empty() {
+        return Ok(elements);
+    }
+    let answer = page
+        .devtools_command("Runtime.evaluate", &origins_params(&elements))
+        .await
+        .and_then(|response| evaluated::<Vec<Origin>>(&response));
+    match answer {
+        Ok(origins) => {
+            for (element, origin) in elements.iter_mut().zip(origins) {
+                element.origin = origin;
+            }
+        }
+        Err(error) => log::info!("Page did not say where its elements come from: {error:#}"),
+    }
+    Ok(elements)
+}
+
+fn origins_params(elements: &[PickedElement]) -> String {
+    let selectors: Vec<_> = elements.iter().map(|element| &element.selector).collect();
+    let expression = format!("{ORIGINS}({})", json!(selectors));
+    json!({ "expression": expression, "returnByValue": true }).to_string()
 }
 
 pub(super) fn cancel_params() -> String {
     json!({ "expression": CANCEL }).to_string()
 }
 
-/// The chosen elements in the answer to [`pick_params`]; none when the user gave up.
-pub(super) fn picked_elements(response: &str) -> Result<Vec<PickedElement>, String> {
-    let mut response: Value = serde_json::from_str(response).map_err(|error| error.to_string())?;
+fn picked_elements(response: &str) -> anyhow::Result<Vec<PickedElement>> {
+    Ok(evaluated::<Option<_>>(response)?.unwrap_or_default())
+}
+
+/// The value in an answer to `Runtime.evaluate`.
+fn evaluated<T: DeserializeOwned>(response: &str) -> anyhow::Result<T> {
+    let mut response: Value = serde_json::from_str(response)?;
     if let Some(exception) = response.get("exceptionDetails") {
-        return Err(format!("falha do script na página: {}", exception["text"]));
+        anyhow::bail!("script failed in the page: {}", exception["text"]);
     }
-    match response["result"]["value"].take() {
-        Value::Null => Ok(Vec::new()),
-        elements => serde_json::from_value(elements).map_err(|error| error.to_string()),
-    }
+    Ok(serde_json::from_value(response["result"]["value"].take())?)
 }
 
 /// Points an agent at elements of the page `target`.
@@ -89,9 +123,9 @@ fn describe_element(element: &PickedElement) -> String {
         .trim_start()
         .to_owned(),
     ];
-    let component = element.component.as_deref().map(|name| label(name, 60));
-    let source = element
-        .source
+    let Origin { component, source } = &element.origin;
+    let component = component.as_deref().map(|name| label(name, MAX_COMPONENT));
+    let source = source
         .as_deref()
         .map(|path| label(&path.replace('\\', "/"), MAX_SOURCE));
     parts.extend(match (component, source) {
