@@ -293,6 +293,12 @@ fn tab_entries(state: TabMenuState) -> Vec<Entry> {
         entry(Icon::LayoutAlt01, split_label, can_split, split_action),
         Entry::Separator,
         entry(
+            Icon::CursorSelect,
+            "Mostrar ao Claude",
+            has_address,
+            BrowserAction::ShowTabToAgent(tab),
+        ),
+        entry(
             Icon::Copy,
             "Copiar endereço",
             has_address,
