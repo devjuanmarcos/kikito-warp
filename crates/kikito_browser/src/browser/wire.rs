@@ -155,12 +155,17 @@ type Answer = Result<Value, String>;
 
 pub(super) const NO_ANSWER: &str = "a página não respondeu";
 
+struct Waiting {
+    next_id: u64,
+    answers: HashMap<u64, Sender<Answer>>,
+}
+
 /// Commands sent over a connection whose answers another thread reads.
 pub(super) struct Commands {
     outgoing: Box<dyn Link>,
     first_id: u64,
-    /// The next id and who waits for each answer; `None` once the connection ends.
-    waiting: Mutex<Option<(u64, HashMap<u64, Sender<Answer>>)>>,
+    /// `None` once the connection ends.
+    waiting: Mutex<Option<Waiting>>,
 }
 
 impl Commands {
@@ -169,7 +174,10 @@ impl Commands {
         Self {
             outgoing: Box::new(outgoing),
             first_id,
-            waiting: Mutex::new(Some((first_id, HashMap::new()))),
+            waiting: Mutex::new(Some(Waiting {
+                next_id: first_id,
+                answers: HashMap::new(),
+            })),
         }
     }
 
@@ -187,10 +195,10 @@ impl Commands {
     ) -> Result<(), String> {
         let id = {
             let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-            let (next_id, waiting) = waiting.as_mut().ok_or("a página foi fechada")?;
-            let id = *next_id;
-            *next_id += 1;
-            waiting.insert(id, answer);
+            let waiting = waiting.as_mut().ok_or("a página foi fechada")?;
+            let id = waiting.next_id;
+            waiting.next_id += 1;
+            waiting.answers.insert(id, answer);
             id
         };
         let mut command = json!({ "id": id, "method": method, "params": params });
@@ -224,7 +232,7 @@ impl Commands {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_mut()
-            .and_then(|(_, waiting)| waiting.remove(&id));
+            .and_then(|waiting| waiting.answers.remove(&id));
         if let Some(answer) = answer {
             let result = match message["error"]["message"].as_str() {
                 Some(error) => Err(error.to_owned()),

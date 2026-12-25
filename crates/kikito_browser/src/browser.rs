@@ -514,18 +514,22 @@ impl Session {
         }
     }
 
-    fn read_socket(&mut self, timeout: Duration) -> tungstenite::Result<Option<Message>> {
+    fn read_socket(&mut self, timeout: Duration) -> Result<Option<Message>, String> {
         let deadline = Instant::now() + timeout;
         let short = timeout < SHORT_WAIT;
         if let Some(stream) = self.stream() {
-            stream.set_nonblocking(short)?;
+            stream
+                .set_nonblocking(short)
+                .map_err(|err| err.to_string())?;
             if !short {
-                stream.set_read_timeout(Some(timeout))?;
+                stream
+                    .set_read_timeout(Some(timeout))
+                    .map_err(|err| err.to_string())?;
             }
         }
         let read = loop {
             let Some(socket) = &mut self.socket else {
-                break Err(tungstenite::Error::ConnectionClosed);
+                break Err("a conexão terminou".to_owned());
             };
             match socket.read() {
                 Ok(message) => break Ok(Some(message)),
@@ -537,11 +541,13 @@ impl Session {
                     }
                     thread::sleep(Duration::from_millis(2));
                 }
-                Err(error) => break Err(error),
+                Err(error) => break Err(error.to_string()),
             }
         };
         if short && let Some(stream) = self.stream() {
-            stream.set_nonblocking(false)?;
+            stream
+                .set_nonblocking(false)
+                .map_err(|err| err.to_string())?;
         }
         read
     }
@@ -549,7 +555,7 @@ impl Session {
     /// Reads the next message, keeping what it says about the page. `None` when nothing came
     /// within `timeout`.
     fn receive(&mut self, timeout: Duration) -> Result<Option<Value>, String> {
-        let Some(message) = self.read_socket(timeout).map_err(|err| err.to_string())? else {
+        let Some(message) = self.read_socket(timeout)? else {
             return Ok(None);
         };
         let Message::Text(text) = message else {
