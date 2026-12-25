@@ -51,6 +51,6 @@ retries = 2
 
 [[profile.ci.overrides]]
 # They race real timers against the rest of the suite, which a busy machine can lose.
-filter = 'package(warp) and (test(=ai::agent_sdk::driver::tests::ambient_driver_elapsed_idle_window_blocks_buffered_child_event_from_restarting_maa) or test(=ai::agent_sdk::driver::tests::debug_window_controller_pin_blocks_refresh_and_finish_rearms))'
+filter = 'package(warp) and (test(=ai::agent_sdk::driver::tests::ambient_driver_elapsed_idle_window_blocks_buffered_child_event_from_restarting_maa) or test(=ai::agent_sdk::driver::tests::debug_window_controller_pin_blocks_refresh_and_finish_rearms) or test(=ai::agent_events::message_hydrator_tests::read_message_with_timeout_times_out_after_retrying_transient_failures))'
 platform = { host = 'cfg(target_os = "windows")' }
 retries = 2

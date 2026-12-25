@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
+use instant::Instant;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// Written in the environment of the terminal of each service, and so of all it runs.

@@ -12,6 +12,7 @@ anyhow.workspace = true
 command.workspace = true
 dirs.workspace = true
 hex.workspace = true
+instant.workspace = true
 regex.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
