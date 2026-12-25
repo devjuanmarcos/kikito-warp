@@ -1977,16 +1977,17 @@ impl Workspace {
             .filter(|panel| panel.as_ref(app).has_screen())
     }
 
-    fn send_to_local_project_agent(
-        &mut self,
-        text: &str,
-        launch: bool,
-        ctx: &mut ViewContext<Self>,
-    ) {
+    /// The coding agent running in the selected project, starting from the tabs used last.
+    fn local_project_agent(&self, ctx: &AppContext) -> Option<(usize, ViewHandle<TerminalView>)> {
         let model = self.local_workspace.as_ref(ctx);
         let selected = model.selected_project();
-        let agent = std::iter::once(self.active_tab_index)
-            .chain((0..self.tabs.len()).filter(|index| *index != self.active_tab_index))
+        let recent = self
+            .tab_mru_order
+            .iter()
+            .filter_map(|id| self.tabs.iter().position(|tab| tab.pane_group.id() == *id));
+        std::iter::once(self.active_tab_index)
+            .chain(recent)
+            .chain(0..self.tabs.len())
             .filter(|index| {
                 self.tabs.get(*index).is_some_and(|tab| {
                     local_workspace::can_activate_tab_in_selected_project(
@@ -2004,12 +2005,84 @@ impl Workspace {
                     .into_iter()
                     .find(|terminal| terminal.as_ref(ctx).active_cli_agent(ctx).is_some())
                     .map(|terminal| (index, terminal))
-            });
-        let notice = if let Some((index, terminal)) = agent {
-            self.activate_tab(index, ctx);
-            terminal.update(ctx, |terminal, ctx| {
-                terminal.try_send_text_to_cli_agent_or_rich_input(text.to_owned(), ctx)
-            });
+            })
+    }
+
+    /// The coding agent running in the terminal `session`.
+    fn agent_of_session(
+        &self,
+        session: uuid::Uuid,
+        ctx: &AppContext,
+    ) -> Option<(usize, ViewHandle<TerminalView>)> {
+        self.tabs.iter().enumerate().find_map(|(index, tab)| {
+            let group = tab.pane_group.as_ref(ctx);
+            let pane = group.find_terminal_pane_by_session_uuid(session.as_bytes())?;
+            let terminal = group.terminal_view_from_pane_id(pane, ctx)?;
+            terminal.as_ref(ctx).active_cli_agent(ctx)?;
+            Some((index, terminal))
+        })
+    }
+
+    fn type_into_agent(
+        &mut self,
+        (index, terminal): (usize, ViewHandle<TerminalView>),
+        text: &str,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.activate_tab(index, ctx);
+        terminal.update(ctx, |terminal, ctx| {
+            terminal.try_send_text_to_cli_agent_or_rich_input(text.to_owned(), ctx)
+        });
+    }
+
+    /// The text comes from a web page, so it only goes to a running agent, never to a shell.
+    fn show_to_local_project_agent(
+        &mut self,
+        text: &str,
+        terminal_session: Option<uuid::Uuid>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let agent = terminal_session
+            .and_then(|session| self.agent_of_session(session, ctx))
+            .or_else(|| self.local_project_agent(ctx));
+        if let Some(agent) = agent {
+            self.type_into_agent(agent, text, ctx);
+            return;
+        }
+        ctx.clipboard()
+            .write(ClipboardContent::plain_text(text.to_owned()));
+        #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+        {
+            let project = self
+                .local_workspace
+                .as_ref(ctx)
+                .selected_project()
+                .and_then(project_browser::ProjectId::new);
+            let browsers = ctx
+                .views_of_type::<crate::browser::view::BrowserView>(ctx.window_id())
+                .unwrap_or_default();
+            for browser in browsers {
+                browser.update(ctx, |browser, ctx| {
+                    if Some(browser.project()) == project {
+                        browser.show_message(
+                            "Nenhum Claude aberto neste projeto. Copiei a referência: abra o \
+                             Claude e cole.",
+                            ctx,
+                        );
+                    }
+                });
+            }
+        }
+    }
+
+    fn send_to_local_project_agent(
+        &mut self,
+        text: &str,
+        launch: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let notice = if let Some(agent) = self.local_project_agent(ctx) {
+            self.type_into_agent(agent, text, ctx);
             "Texto no terminal do agente. Confira e aperte Enter."
         } else if launch {
             self.add_local_workspace_terminal(ctx);
@@ -29439,6 +29512,12 @@ impl TypedActionView for Workspace {
             }
             SendToLocalProjectAgent { text, launch } => {
                 self.send_to_local_project_agent(text, *launch, ctx);
+            }
+            ShowToLocalProjectAgent {
+                text,
+                terminal_session,
+            } => {
+                self.show_to_local_project_agent(text, *terminal_session, ctx);
             }
             ToggleLocalWorkspaceSourceControlForProject(project_id) => {
                 if let Some(organization_id) = self

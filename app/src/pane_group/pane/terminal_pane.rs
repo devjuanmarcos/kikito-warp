@@ -221,6 +221,24 @@ impl TerminalPane {
         self.view.as_ref(ctx).child_data(ctx).clone()
     }
 
+    /// Nobody is left to close the browser tabs of an agent once its terminal is gone.
+    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    fn close_agent_browser_tabs(&self, ctx: &mut ViewContext<PaneGroup>) {
+        use crate::browser::view::BrowserView;
+
+        let Ok(session) = uuid::Uuid::from_slice(&self.uuid) else {
+            return;
+        };
+        let windows: Vec<_> = ctx.window_ids().collect();
+        for window in windows {
+            for browser in ctx.views_of_type::<BrowserView>(window).unwrap_or_default() {
+                browser.update(ctx, |browser, ctx| {
+                    browser.close_tabs_of_terminal(session, ctx)
+                });
+            }
+        }
+    }
+
     /// Instructs the SQLite thread to delete blocks for this session.
     pub(in crate::pane_group) fn delete_blocks(&self, ctx: &AppContext) {
         if !AppExecutionMode::as_ref(ctx).can_save_session() {
@@ -414,6 +432,8 @@ impl PaneContent for TerminalPane {
                 );
             });
             self.delete_blocks(ctx);
+            #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+            self.close_agent_browser_tabs(ctx);
         }
 
         // Unsubscribe from all views in the pane stack.

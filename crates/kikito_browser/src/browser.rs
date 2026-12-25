@@ -27,7 +27,6 @@ use std::time::{Duration, Instant, SystemTime};
 pub(crate) use capture::screenshot;
 pub(crate) use fields::{type_text, upload};
 pub(crate) use playwright::playwright;
-use reqwest::Url;
 use reqwest::blocking::Client;
 pub(crate) use schemas::*;
 pub(crate) use screen::resize;
