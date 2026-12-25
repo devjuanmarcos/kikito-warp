@@ -12,6 +12,7 @@ use anyhow::Result;
 use kikito_designs::{
     Catalog, Design, ProjectDesigns, catalog_path, load_catalog, load_project, update_project,
 };
+use pathfinder_geometry::vector::Vector2F;
 use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::clipboard::ClipboardContent;
 use warpui::elements::{
@@ -44,7 +45,10 @@ pub(crate) enum DesignsAction {
     SetScope(Scope),
     SetFilter(KindFilter),
     Select(String),
+    OpenMenu(CardMenu),
+    CloseMenu,
     Open(String),
+    OpenExternal(String),
     CopyLink(String),
     UseInTerminal(Design),
     Link(Design),
@@ -54,6 +58,19 @@ pub(crate) enum DesignsAction {
     CancelLinking,
     ToggleCandidate(Design),
     ConfirmLinking,
+    StartRenaming(Design),
+    SaveName,
+    CancelRenaming,
+}
+
+/// The context menu of one card of the list.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CardMenu {
+    /// The card, as an artifact can be listed in more than one group.
+    card: String,
+    url: String,
+    /// Where it was clicked, from the card's top left corner.
+    offset: Vector2F,
 }
 
 /// Everything read from disk, replaced as a whole on each refresh.
@@ -74,10 +91,16 @@ pub(crate) struct DesignsPanel {
     scope: Scope,
     filter: KindFilter,
     selected: Option<String>,
+    menu: Option<CardMenu>,
     /// Artifacts checked in the "Vincular" list, while it is open.
     linking: Option<Vec<Design>>,
     search_input: ViewHandle<EditorView>,
     search: String,
+    /// Link of the artifact whose name is being edited.
+    renaming: Option<String>,
+    name_input: ViewHandle<EditorView>,
+    /// Names the open pages showed in the last refresh.
+    page_titles: Vec<(String, String)>,
     notice: Option<String>,
     refresh_task: Option<SpawnedFutureHandle>,
     poll_task: Option<SpawnedFutureHandle>,
@@ -104,9 +127,13 @@ impl DesignsPanel {
             scope: Scope::Project,
             filter: KindFilter::All,
             selected: None,
+            menu: None,
             linking: None,
             search_input: Self::search_input(ctx),
             search: String::new(),
+            renaming: None,
+            name_input: Self::name_input(ctx),
+            page_titles: Vec::new(),
             notice: None,
             refresh_task: None,
             poll_task: None,
@@ -145,12 +172,39 @@ impl DesignsPanel {
         editor
     }
 
+    fn name_input(ctx: &mut ViewContext<Self>) -> ViewHandle<EditorView> {
+        let editor = ctx.add_typed_action_view(|ctx| {
+            let appearance = Appearance::as_ref(ctx);
+            EditorView::single_line(
+                SingleLineEditorOptions {
+                    text: TextOptions::ui_text(Some(12.), appearance),
+                    select_all_on_focus: true,
+                    ..Default::default()
+                },
+                ctx,
+            )
+        });
+        editor.update(ctx, |editor, ctx| {
+            editor.set_placeholder_text("Vazio volta ao nome original", ctx)
+        });
+        ctx.subscribe_to_view(&editor, |me, _, event, ctx| match event {
+            EditorEvent::Enter => me.save_name(ctx),
+            EditorEvent::Escape => {
+                me.renaming = None;
+                ctx.notify();
+            }
+            _ => {}
+        });
+        editor
+    }
+
     /// Follows the files on disk only while the panel is shown.
     pub(crate) fn set_visible(&mut self, visible: bool, ctx: &mut ViewContext<Self>) {
         if self.visible == visible {
             return;
         }
         self.visible = visible;
+        self.menu = None;
         if visible {
             self.notice = None;
             self.refresh(ctx);
@@ -184,7 +238,9 @@ impl DesignsPanel {
             self.project = project;
             self.scope = Scope::Project;
             self.selected = None;
+            self.menu = None;
             self.linking = None;
+            self.renaming = None;
             self.notice = None;
             if self.visible {
                 self.refresh(ctx);
@@ -237,6 +293,7 @@ impl DesignsPanel {
                     me.data = data;
                     ctx.notify();
                 }
+                me.name_from_open_pages(ctx);
                 if me.visible {
                     me.poll_task = Some(ctx.spawn(Timer::after(POLL_INTERVAL), |me, _, ctx| {
                         me.poll_task = None;
@@ -282,6 +339,45 @@ impl DesignsPanel {
         );
     }
 
+    /// Names artifacts linked by a pasted link after the page the browser shows for them. A title
+    /// must hold for two refreshes: while a page loads, the browser still has the previous one.
+    fn name_from_open_pages(&mut self, ctx: &mut ViewContext<Self>) {
+        let unnamed: Vec<&str> = self
+            .current()
+            .into_iter()
+            .flat_map(|project| &project.links.designs)
+            .filter(|design| design.has_placeholder_title())
+            .map(|design| design.url.as_str())
+            .collect();
+        if unnamed.is_empty() {
+            self.page_titles.clear();
+            return;
+        }
+        let titles: Vec<(String, String)> = open_artifact_pages(ctx)
+            .into_iter()
+            .filter(|(url, _)| unnamed.contains(&url.as_str()))
+            .collect();
+        let settled = titles
+            .iter()
+            .find(|page| self.page_titles.contains(page))
+            .cloned();
+        self.page_titles = titles;
+        if let Some((url, title)) = settled {
+            self.change_links(move |links| links.set_page_title(&url, &title), ctx);
+        }
+    }
+
+    fn save_name(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.saving {
+            return;
+        }
+        if let Some(url) = self.renaming.take() {
+            let title = self.name_input.as_ref(ctx).buffer_text(ctx);
+            self.change_links(move |links| links.rename(&url, &title), ctx);
+        }
+        ctx.notify();
+    }
+
     fn start_linking(&mut self, ctx: &mut ViewContext<Self>) {
         let Some(project) = self.current() else {
             return;
@@ -320,9 +416,18 @@ impl DesignsPanel {
                 self.list_scroll = ClippedScrollStateHandle::default();
             }
             DesignsAction::Select(url) => {
+                if self.renaming.as_ref() != Some(url) {
+                    self.renaming = None;
+                }
                 self.selected = Some(url.clone());
                 self.notice = None;
             }
+            DesignsAction::OpenMenu(menu) => {
+                self.handle(&DesignsAction::Select(menu.url.clone()), ctx);
+                self.menu = Some(menu.clone());
+            }
+            DesignsAction::CloseMenu => self.menu = None,
+            DesignsAction::OpenExternal(url) => ctx.open_url(url),
             DesignsAction::Open(url) => {
                 self.selected = Some(url.clone());
                 if cfg!(all(
@@ -376,6 +481,16 @@ impl DesignsPanel {
                     ctx,
                 );
             }
+            DesignsAction::StartRenaming(design) => {
+                self.renaming = Some(design.url.clone());
+                self.selected = Some(design.url.clone());
+                self.name_input.update(ctx, |editor, ctx| {
+                    editor.set_buffer_text_ignoring_undo(&design.title, ctx)
+                });
+                ctx.focus(&self.name_input);
+            }
+            DesignsAction::SaveName => self.save_name(ctx),
+            DesignsAction::CancelRenaming => self.renaming = None,
             DesignsAction::StartLinking => self.start_linking(ctx),
             DesignsAction::CancelLinking => self.linking = None,
             DesignsAction::ToggleCandidate(design) => {
@@ -404,6 +519,22 @@ impl DesignsPanel {
         }
         ctx.notify();
     }
+}
+
+#[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+fn open_artifact_pages(ctx: &AppContext) -> Vec<(String, String)> {
+    use crate::browser::view::BrowserView;
+
+    ctx.window_ids()
+        .filter_map(|window| ctx.views_of_type::<BrowserView>(window))
+        .flatten()
+        .flat_map(|view| view.as_ref(ctx).artifact_pages(ctx))
+        .collect()
+}
+
+#[cfg(not(all(windows, feature = "local_fs", feature = "project-browser")))]
+fn open_artifact_pages(_: &AppContext) -> Vec<(String, String)> {
+    Vec::new()
 }
 
 fn read_all(folders: Vec<(ProjectId, String, PathBuf)>) -> Snapshot {

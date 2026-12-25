@@ -1,8 +1,9 @@
 use super::{
-    TabActivationRoute, branch_from_head, can_activate_tab_in_selected_project, drag_target_index,
-    first_unassigned_tab, keycaps_from_display, preferred_open_project_tab,
-    renders_beside_tab_content, should_render_empty_organization_state,
-    should_render_project_sidebar, tab_activation_route, tab_after_close,
+    TabActivationRoute, branch_from_head, can_activate_tab_in_selected_project,
+    contiguous_tab_order, drag_target_index, first_unassigned_tab, keycaps_from_display,
+    open_neighbor_tab, preferred_open_project_tab, renders_beside_tab_content,
+    should_render_empty_organization_state, should_render_project_sidebar, tab_activation_route,
+    tab_after_close, tabs_share_project,
 };
 use crate::local_workspace::model::WorkspaceModel;
 use crate::workspace::header_toolbar_item::HeaderToolbarItemKind;
@@ -288,4 +289,59 @@ fn every_side_panel_except_tabs_renders_beside_tab_content() {
         let expected = item != HeaderToolbarItemKind::TabsPanel;
         assert_eq!(renders_beside_tab_content(&item), expected, "{item:?}");
     }
+}
+
+#[test]
+fn tabs_share_a_project_only_with_the_same_owner() {
+    let mut model = WorkspaceModel::new();
+    let organization = model.add_organization("Equipe").unwrap();
+    let first = model.add_project(organization, "A", r"C:\a").unwrap();
+    let second = model.add_project(organization, "B", r"C:\b").unwrap();
+    for (project, identity) in [(first, "a1"), (first, "a2"), (second, "b1")] {
+        let tab_id = model.ensure_tab_identity(identity).unwrap();
+        model.assign_tab(project, tab_id).unwrap();
+    }
+
+    assert!(tabs_share_project(&model, "a1", "a2"));
+    assert!(!tabs_share_project(&model, "a1", "b1"));
+    assert!(!tabs_share_project(&model, "a1", "unassigned"));
+    assert!(tabs_share_project(&model, "unassigned", "other-unassigned"));
+}
+
+#[test]
+fn moving_a_tab_skips_neighbors_open_in_other_windows() {
+    let mut model = WorkspaceModel::new();
+    let organization = model.add_organization("Equipe").unwrap();
+    let project = model.add_project(organization, "A", r"C:\a").unwrap();
+    let ids: Vec<_> = ["here", "elsewhere", "last"]
+        .into_iter()
+        .map(|identity| {
+            let tab_id = model.ensure_tab_identity(identity).unwrap();
+            model.assign_tab(project, tab_id).unwrap();
+            tab_id
+        })
+        .collect();
+    let open = ["here".to_owned(), "last".to_owned()];
+
+    assert_eq!(open_neighbor_tab(&model, ids[0], 1, &open), Some(2));
+    assert_eq!(open_neighbor_tab(&model, ids[2], -1, &open), Some(0));
+    assert_eq!(open_neighbor_tab(&model, ids[0], -1, &open), None);
+    assert_eq!(open_neighbor_tab(&model, ids[0], 1, &open[..1]), None);
+}
+
+#[test]
+fn reordering_keeps_groups_together_and_pinned_tabs_first() {
+    // A tab dropped between two members lands after the group.
+    assert_eq!(
+        contiguous_tab_order(&[(false, Some('g')), (false, None), (false, Some('g'))]),
+        vec![0, 2, 1]
+    );
+    assert_eq!(
+        contiguous_tab_order(&[(false, None::<char>), (true, None), (false, None)]),
+        vec![1, 0, 2]
+    );
+    assert_eq!(
+        contiguous_tab_order(&[(true, None), (false, Some('g')), (false, Some('g'))]),
+        vec![0, 1, 2]
+    );
 }

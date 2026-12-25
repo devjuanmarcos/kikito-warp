@@ -11,9 +11,13 @@ name = "kikito-browser"
 path = "src/main.rs"
 
 [dependencies]
+anyhow.workspace = true
 base64.workspace = true
 chrono.workspace = true
 image.workspace = true
+futures.workspace = true
+kikito_api.workspace = true
+kikito_conversation.workspace = true
 kikito_designs.workspace = true
 kikito_environments.workspace = true
 local_control.workspace = true

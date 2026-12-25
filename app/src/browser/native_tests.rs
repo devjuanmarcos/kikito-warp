@@ -286,3 +286,11 @@ fn failed_workspace_restore_preserves_browser_metadata_and_denies_native_creatio
         });
     });
 }
+
+#[test]
+fn a_process_that_keeps_dying_is_not_brought_back() {
+    let now = Instant::now();
+    assert!(may_recover(None, now));
+    assert!(!may_recover(Some(now), now + Duration::from_secs(5)));
+    assert!(may_recover(Some(now), now + CRASH_LOOP));
+}

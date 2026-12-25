@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 const OWN_PORT: &str = "{porta}";
 const DEFAULT_TIMEOUT_SECONDS: u64 = 60;
+const MAX_RESTARTS: u32 = 10;
 
 /// Port in use by each service, by name.
 pub type Ports = HashMap<String, u16>;
@@ -16,6 +17,16 @@ pub type Ports = HashMap<String, u16>;
 pub struct Project {
     #[serde(default, rename = "ambientes")]
     pub environments: Vec<Environment>,
+}
+
+impl Project {
+    /// The environment called like `known`, when it is not the same anymore.
+    pub fn changed_since(&self, known: &Environment) -> Option<&Environment> {
+        self.environments
+            .iter()
+            .find(|environment| environment.name == known.name)
+            .filter(|environment| *environment != known)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -139,6 +150,9 @@ pub struct Service {
     pub ready: Ready,
     #[serde(default = "default_timeout", rename = "limite_segundos")]
     pub timeout_seconds: u64,
+    /// How many times in a row a command that falls after being ready runs again by itself.
+    #[serde(default, rename = "reiniciar", skip_serializing_if = "is_zero")]
+    pub restarts: u32,
     /// Values may use `{porta}` and `{Serviço.porta}`, as the command may.
     #[serde(
         default,
@@ -153,6 +167,10 @@ pub struct Service {
         skip_serializing_if = "String::is_empty"
     )]
     pub instructions: String,
+}
+
+fn is_zero(number: &u32) -> bool {
+    *number == 0
 }
 
 fn default_timeout() -> u64 {
@@ -193,6 +211,7 @@ impl Default for Service {
             after: Vec::new(),
             ready: Ready::default(),
             timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
+            restarts: 0,
             variables: BTreeMap::new(),
             instructions: String::new(),
         }
@@ -272,6 +291,20 @@ impl Service {
         }
     }
 
+    /// How the service behaves once started. A command that leaves containers running and ends is
+    /// a container, whatever type was written for it.
+    pub fn runs_as(&self) -> ServiceKind {
+        match self.kind {
+            ServiceKind::Command if leaves_containers(&self.command) => ServiceKind::Container,
+            kind => kind,
+        }
+    }
+
+    /// Existing containers the command starts by name, as in `docker start banco`.
+    pub fn containers(&self) -> Vec<&str> {
+        started_containers(&self.command)
+    }
+
     /// Equal for two services exactly when they run the same thing the same way.
     pub fn runs_like(&self, other: &Self) -> bool {
         self.name == other.name
@@ -299,14 +332,31 @@ impl Environment {
         self.services.iter().find(|service| service.name == name)
     }
 
-    /// Renames the service at `index` and whatever refers to it.
-    pub fn rename_service(&mut self, index: usize, name: &str) {
-        let Some(service) = self.services.get_mut(index) else {
-            return;
-        };
-        let old = std::mem::replace(&mut service.name, name.to_owned());
-        if old.is_empty() || old == name {
-            return;
+    /// Renames the service at `index` and whatever refers to it. References can't follow an empty
+    /// or repeated name: then it returns the name they keep, to pass as `referred` next time.
+    #[must_use]
+    pub fn rename_service(
+        &mut self,
+        index: usize,
+        name: &str,
+        referred: Option<String>,
+    ) -> Option<String> {
+        let repeated = self
+            .services
+            .iter()
+            .enumerate()
+            .any(|(other, service)| other != index && service.name == name);
+        let service = self.services.get_mut(index)?;
+        let current = std::mem::replace(&mut service.name, name.to_owned());
+        let old = referred.unwrap_or(current);
+        if old == name {
+            return None;
+        }
+        if name.is_empty() || repeated {
+            return Some(old);
+        }
+        if old.is_empty() {
+            return None;
         }
         let (from, to) = (port_token(&old), port_token(name));
         for service in &mut self.services {
@@ -320,6 +370,7 @@ impl Environment {
                 *value = value.replace(&from, &to);
             }
         }
+        None
     }
 
     /// Saved ports, with `overrides` on top.
@@ -405,6 +456,15 @@ impl Environment {
             if service.timeout_seconds == 0 {
                 bail!("{name}: o tempo limite precisa ser maior que zero");
             }
+            if service.restarts > MAX_RESTARTS {
+                bail!("{name}: reiniciar vai de 0 a {MAX_RESTARTS} vezes");
+            }
+            if service.restarts > 0 && service.runs_as() != ServiceKind::Command {
+                bail!(
+                    "{name}: só um comando que fica rodando pode reiniciar sozinho. Num container, \
+                     use a opção restart do Docker"
+                );
+            }
             if service.port.is_none() {
                 let needs_port = match &service.ready {
                     Ready::Port => true,
@@ -416,7 +476,7 @@ impl Environment {
                     bail!("{name}: informe a porta, ou mude quando fica pronto");
                 }
             }
-            if service.kind == ServiceKind::Command && service.ready == Ready::Finished {
+            if service.runs_as() == ServiceKind::Command && service.ready == Ready::Finished {
                 bail!("{name}: um comando que termina é do tipo Preparação");
             }
             if let Some(variable) = service
@@ -454,10 +514,58 @@ impl Environment {
     }
 }
 
+const SHELL_SYNTAX: [char; 9] = ['"', '\'', ';', '&', '|', '`', '$', '<', '>'];
+
+fn started_containers(command: &str) -> Vec<&str> {
+    if command.contains(SHELL_SYNTAX) {
+        return Vec::new();
+    }
+    let mut words = command.split_whitespace().peekable();
+    if words.next() != Some("docker") {
+        return Vec::new();
+    }
+    words.next_if_eq(&"container");
+    if !matches!(words.next(), Some("start" | "restart")) {
+        return Vec::new();
+    }
+    let names: Vec<&str> = words.collect();
+    let is_name = |name: &&str| {
+        name.starts_with(|first: char| first.is_ascii_alphanumeric())
+            && name
+                .chars()
+                .all(|char| char.is_ascii_alphanumeric() || "_.-".contains(char))
+    };
+    // An option such as `--attach` keeps the command open.
+    if names.iter().all(is_name) {
+        names
+    } else {
+        Vec::new()
+    }
+}
+
+fn leaves_containers(command: &str) -> bool {
+    if !started_containers(command).is_empty() {
+        return true;
+    }
+    if command.contains(SHELL_SYNTAX) {
+        return false;
+    }
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let detached = words
+        .iter()
+        .any(|word| matches!(*word, "-d" | "-dit" | "-itd" | "--detach" | "--wait"));
+    let starts = match words.as_slice() {
+        ["docker", "compose", rest @ ..] | ["docker-compose", rest @ ..] => rest.contains(&"up"),
+        ["docker", "run", ..] | ["docker", "container", "run", ..] => true,
+        _ => false,
+    };
+    starts && detached
+}
+
 /// Arguments for `docker` that stop what a `docker compose … up …` command starts, or `None`
 /// for any other command.
 pub fn compose_stop_arguments(command: &str) -> Option<Vec<String>> {
-    if command.contains(['"', '\'', ';', '&', '|', '`', '$', '<', '>']) {
+    if command.contains(SHELL_SYNTAX) {
         return None;
     }
     let mut words = command.split_whitespace();
@@ -480,6 +588,14 @@ pub fn compose_stop_arguments(command: &str) -> Option<Vec<String>> {
         }
     }
     up_found.then_some(arguments)
+}
+
+/// Services a `docker compose … up …` command names, empty when it starts them all, or `None` for
+/// any other command.
+pub fn compose_services(command: &str) -> Option<Vec<String>> {
+    let arguments = compose_stop_arguments(command)?;
+    let stop = arguments.iter().position(|argument| argument == "stop")?;
+    Some(arguments[stop + 1..].to_vec())
 }
 
 #[cfg(test)]

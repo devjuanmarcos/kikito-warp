@@ -1,7 +1,7 @@
 use ::local_control::{ActionKind, ErrorCode};
 
 #[cfg(feature = "local_fs")]
-use super::resolve_against_working_directory;
+use super::{ensure_file, resolve_against_working_directory};
 use super::{ensure_surface_available, validate_staged_input_text};
 use crate::features::FeatureFlag;
 use crate::local_control::handlers::metadata::SurfaceDestination;
@@ -80,4 +80,16 @@ fn unavailable_surface_open_returns_structured_error() {
         assert!(error.message.contains("surface.agent_management.open"));
     });
     drop(flag_guard);
+}
+
+#[cfg(feature = "local_fs")]
+#[test]
+fn file_open_refuses_what_is_not_a_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("existe.txt");
+    std::fs::write(&file, "oi").unwrap();
+    assert!(ensure_file(&file).is_ok());
+    let message = |path| ensure_file(path).unwrap_err().message;
+    assert!(message(folder.path()).contains("é uma pasta"));
+    assert!(message(&folder.path().join("nada.txt")).contains("não existe"));
 }

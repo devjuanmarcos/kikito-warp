@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use lazy_static::lazy_static;
 use parking_lot::FairMutex;
-use pathfinder_geometry::vector::vec2f;
+use pathfinder_geometry::vector::{Vector2F, vec2f};
 use settings::Setting as _;
 use uuid::Uuid;
 use warp_core::features::FeatureFlag;
@@ -293,11 +293,12 @@ pub enum RequestedCommandViewAction {
         text: String,
     },
     /// Opens the right-click context menu for an MCP JSON tree row, carrying
-    /// the serialized subtree JSON and the position anchor ID of the clicked
-    /// row so the menu can be positioned below it.
+    /// the serialized subtree JSON, the position anchor ID of the clicked row
+    /// and the click's offset from that row.
     ShowMcpContextMenu {
         json_text: String,
         anchor_id: String,
+        offset: Vector2F,
     },
     /// Copy the currently selected MCP tree text to the clipboard.
     CopyMcpSelection,
@@ -361,9 +362,9 @@ pub struct RequestedCommandView {
     // Right-click context menu for MCP JSON tree rows (Copy / Copy JSON items).
     mcp_context_menu: ViewHandle<Menu<RequestedCommandViewAction>>,
     mcp_context_menu_open: bool,
-    // The SavePosition anchor ID of the row that was last right-clicked, used
-    // to position the context menu below the correct row.
-    mcp_context_menu_anchor_id: Option<String>,
+    // The SavePosition anchor ID of the row that was last right-clicked and
+    // the click's offset from it, used to open the context menu at the click.
+    mcp_context_menu_anchor: Option<(String, Vector2F)>,
     // The originating MCP server id for this tool call, captured when the
     // action streams in so the header can surface the server name across
     // every lifecycle state (blocked, queued, running, finished) — even after
@@ -626,7 +627,7 @@ impl RequestedCommandView {
             mcp_scroll_state: Default::default(),
             mcp_context_menu,
             mcp_context_menu_open: false,
-            mcp_context_menu_anchor_id: None,
+            mcp_context_menu_anchor: None,
             mcp_server_id: None,
             mcp_tool_name: None,
         }
@@ -1707,13 +1708,18 @@ impl View for RequestedCommandView {
                             tree: McpTree::Request,
                         });
                     });
-                    let on_copy_req: Arc<CopyJsonFn> = Arc::new(|ctx, _path, value, anchor_id| {
-                        let json_text = serde_json::to_string_pretty(&value).unwrap_or_default();
-                        ctx.dispatch_typed_action(RequestedCommandViewAction::ShowMcpContextMenu {
-                            json_text,
-                            anchor_id,
+                    let on_copy_req: Arc<CopyJsonFn> =
+                        Arc::new(|ctx, _path, value, anchor_id, offset| {
+                            let json_text =
+                                serde_json::to_string_pretty(&value).unwrap_or_default();
+                            ctx.dispatch_typed_action(
+                                RequestedCommandViewAction::ShowMcpContextMenu {
+                                    json_text,
+                                    anchor_id,
+                                    offset,
+                                },
+                            );
                         });
-                    });
                     let on_toggle_string_req: Arc<ToggleStringFn> = Arc::new(|ctx, path| {
                         ctx.dispatch_typed_action(RequestedCommandViewAction::ToggleJsonString {
                             path,
@@ -1773,13 +1779,14 @@ impl View for RequestedCommandView {
                                 );
                             });
                             let on_copy_resp: Arc<CopyJsonFn> =
-                                Arc::new(|ctx, _path, value, anchor_id| {
+                                Arc::new(|ctx, _path, value, anchor_id, offset| {
                                     let json_text =
                                         serde_json::to_string_pretty(&value).unwrap_or_default();
                                     ctx.dispatch_typed_action(
                                         RequestedCommandViewAction::ShowMcpContextMenu {
                                             json_text,
                                             anchor_id,
+                                            offset,
                                         },
                                     );
                                 });
@@ -2039,9 +2046,9 @@ impl View for RequestedCommandView {
         }
 
         if self.mcp_context_menu_open
-            && let Some(anchor_id) = &self.mcp_context_menu_anchor_id
+            && let Some((anchor_id, offset)) = &self.mcp_context_menu_anchor
         {
-            root_stack.add_positioned_child(
+            root_stack.add_positioned_overlay_child(
                 Dismiss::new(ChildView::new(&self.mcp_context_menu).finish())
                     .on_dismiss(|ctx, _app| {
                         ctx.dispatch_typed_action(RequestedCommandViewAction::CloseMcpContextMenu);
@@ -2050,9 +2057,9 @@ impl View for RequestedCommandView {
                     .finish(),
                 OffsetPositioning::offset_from_save_position_element(
                     anchor_id.as_str(),
-                    vec2f(0., 0.),
+                    *offset,
                     PositionedElementOffsetBounds::WindowByPosition,
-                    PositionedElementAnchor::BottomLeft,
+                    PositionedElementAnchor::TopLeft,
                     ChildAnchor::TopLeft,
                 ),
             );
@@ -2132,6 +2139,7 @@ impl TypedActionView for RequestedCommandView {
             RequestedCommandViewAction::ShowMcpContextMenu {
                 json_text,
                 anchor_id,
+                offset,
             } => {
                 // Determine whether the Copy item should be enabled based on whether
                 // there is currently a non-empty text selection in the MCP section.
@@ -2159,7 +2167,7 @@ impl TypedActionView for RequestedCommandView {
                 self.mcp_context_menu.update(ctx, move |menu, ctx| {
                     menu.set_items(vec![copy_item, copy_json_item], ctx);
                 });
-                self.mcp_context_menu_anchor_id = Some(anchor_id.clone());
+                self.mcp_context_menu_anchor = Some((anchor_id.clone(), *offset));
                 self.mcp_context_menu_open = true;
                 ctx.notify();
             }

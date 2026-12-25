@@ -1,8 +1,45 @@
 use std::ffi::OsStr;
 use std::os::windows::process::CommandExt as _;
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use warp_errors::report_error;
+use windows::Win32::System::JobObjects::{
+    JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    JOBOBJECT_BASIC_LIMIT_INFORMATION, JobObjectBasicLimitInformation, QueryInformationJobObject,
+};
+use windows::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
+
+/// Flags for every child process: no console window, and outside this process's Job Object so the
+/// child is not killed along with it.
+pub(crate) fn child_creation_flags() -> u32 {
+    // Windows refuses to spawn at all when the job forbids breakaway, as when the app is started
+    // by a tool that runs its children in a restricted job.
+    static BREAKAWAY_ALLOWED: LazyLock<bool> = LazyLock::new(|| {
+        let mut limits = JOBOBJECT_BASIC_LIMIT_INFORMATION::default();
+        // With no job this fails, and breaking away is then harmless.
+        unsafe {
+            QueryInformationJobObject(
+                None,
+                JobObjectBasicLimitInformation,
+                std::ptr::from_mut(&mut limits).cast(),
+                size_of_val(&limits) as u32,
+                None,
+            )
+        }
+        .is_err()
+            || limits.LimitFlags.contains(JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+            || limits
+                .LimitFlags
+                .contains(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)
+    });
+
+    if *BREAKAWAY_ALLOWED {
+        CREATE_NO_WINDOW.0 | CREATE_BREAKAWAY_FROM_JOB.0
+    } else {
+        CREATE_NO_WINDOW.0
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum JobObjectError {

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use pathfinder_color::ColorU;
+use pathfinder_geometry::vector::Vector2F;
 use warp_core::ui::icons::Icon;
 use warp_core::ui::theme::WarpTheme;
 use warp_core::ui::theme::color::internal_colors;
@@ -26,9 +27,10 @@ use crate::appearance::Appearance;
 pub type ToggleFn = dyn Fn(&mut EventContext, Vec<PathSegment>, usize) + Send + Sync;
 /// Callback invoked when a long-string value is toggled.
 pub type ToggleStringFn = dyn Fn(&mut EventContext, Vec<PathSegment>) + Send + Sync;
-/// Callback invoked when "Copy JSON" is activated via right-click on a row.
+/// Callback invoked when "Copy JSON" is activated via right-click on a row, with the row's saved
+/// position id and the click's offset from the row's top-left corner.
 pub type CopyJsonFn =
-    dyn Fn(&mut EventContext, Vec<PathSegment>, serde_json::Value, String) + Send + Sync;
+    dyn Fn(&mut EventContext, Vec<PathSegment>, serde_json::Value, String, Vector2F) + Send + Sync;
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -596,12 +598,14 @@ fn render_long_string_row(
         .on_click(move |ctx, _app, _pos| {
             on_toggle_clone(ctx, path_for_toggle.clone());
         })
-        .on_right_click(move |ctx, _app, _pos| {
+        .on_right_click(move |ctx, _app, position| {
+            let offset = offset_in_row(ctx, &anchor_for_copy, position);
             on_copy_clone(
                 ctx,
                 path_for_copy.clone(),
                 value_for_copy.clone(),
                 anchor_for_copy.clone(),
+                offset,
             );
         })
         .finish();
@@ -708,12 +712,14 @@ fn render_container_node(
             .on_click(move |ctx, _app, _pos| {
                 on_toggle_clone(ctx, path_for_toggle.clone(), depth);
             })
-            .on_right_click(move |ctx, _app, _pos| {
+            .on_right_click(move |ctx, _app, position| {
+                let offset = offset_in_row(ctx, &anchor_for_copy, position);
                 on_copy_clone(
                     ctx,
                     path_for_copy.clone(),
                     value_for_copy.clone(),
                     anchor_for_copy.clone(),
+                    offset,
                 );
             })
             .finish();
@@ -775,17 +781,24 @@ fn render_scalar_row(
     let row_element = row.finish();
 
     let hoverable = Hoverable::new(state_handle, move |_| row_element)
-        .on_right_click(move |ctx, _app, _pos| {
+        .on_right_click(move |ctx, _app, position| {
+            let offset = offset_in_row(ctx, &anchor_for_copy, position);
             on_copy_clone(
                 ctx,
                 path_for_copy.clone(),
                 value_for_copy.clone(),
                 anchor_for_copy.clone(),
+                offset,
             );
         })
         .finish();
 
     column.add_child(SavePosition::new(hoverable, &anchor_id).finish());
+}
+
+fn offset_in_row(ctx: &EventContext, anchor_id: &str, position: Vector2F) -> Vector2F {
+    ctx.element_position_by_id(anchor_id)
+        .map_or_else(Vector2F::zero, |bounds| position - bounds.origin())
 }
 
 /// Returns a fixed-width transparent spacer for the given indentation depth.

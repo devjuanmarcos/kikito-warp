@@ -4,22 +4,25 @@ use warp_core::ui::Icon;
 use warp_core::ui::theme::Fill;
 use warpui::AppContext;
 use warpui::elements::{
-    Align, Border, ConstrainedBox, Container, CrossAxisAlignment, DragBarSide, Element, Expanded,
-    Flex, Hoverable, MainAxisAlignment, MainAxisSize, ParentElement, Resizable,
+    Align, Border, ChildAnchor, ConstrainedBox, Container, CrossAxisAlignment, DragBarSide,
+    Element, Expanded, Flex, Hoverable, MainAxisAlignment, MainAxisSize, OffsetPositioning,
+    ParentAnchor, ParentElement, ParentOffsetBounds, Resizable, SavePosition, Stack,
 };
 use warpui::platform::Cursor;
 
+use super::super::context_menu::{MenuItem, menu_for};
 use super::super::panel_widgets::{
     self as widgets, AMBER_TEXT, ButtonVariant, GREEN_TEXT, RED_TEXT, Tone,
 };
 use super::super::ws_style::{fg_overlay, radius, sized_icon};
 use super::listing::{self, Group, KindFilter, ProjectLinks};
-use super::{DesignsAction, DesignsPanel};
+use super::{CardMenu, DesignsAction, DesignsPanel};
 use crate::appearance::Appearance;
 use crate::containers::Scope;
 
 const HEADER_HEIGHT: f32 = 40.;
 const MINIMUM_WIDTH: f32 = 340.;
+const CARD_MENU_WIDTH: f32 = 236.;
 
 pub(super) fn render(
     panel: &DesignsPanel,
@@ -36,7 +39,7 @@ pub(super) fn render(
             theme.sub_text_color(theme.surface_1()),
         )),
         (Some(checked), Some(project)) => linking(panel, project, checked, appearance, today, app),
-        (Some(_), None) | (None, _) => browsing(panel, appearance, today),
+        (Some(_), None) | (None, _) => browsing(panel, appearance, today, app),
     };
     let content = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
@@ -127,7 +130,12 @@ fn header(panel: &DesignsPanel, appearance: &Appearance) -> Box<dyn Element> {
     .finish()
 }
 
-fn browsing(panel: &DesignsPanel, appearance: &Appearance, today: NaiveDate) -> Box<dyn Element> {
+fn browsing(
+    panel: &DesignsPanel,
+    appearance: &Appearance,
+    today: NaiveDate,
+    app: &AppContext,
+) -> Box<dyn Element> {
     let groups = match panel.scope {
         Scope::Project => panel
             .current()
@@ -165,7 +173,7 @@ fn browsing(panel: &DesignsPanel, appearance: &Appearance, today: NaiveDate) -> 
         column.add_child(message(appearance, notice, color));
     }
     if let Some(design) = panel.selected_design() {
-        column.add_child(selection(panel, design, appearance));
+        column.add_child(selection(panel, design, appearance, app));
     }
     column.finish()
 }
@@ -413,15 +421,137 @@ fn row(
     .with_cursor(Cursor::PointingHand)
     .on_click(move |ctx, _, _| ctx.dispatch_typed_action(click.clone()));
     if is_choice {
-        row.finish()
-    } else {
-        row.on_double_click(move |ctx, _, _| ctx.dispatch_typed_action(open.clone()))
-            .finish()
+        return row.finish();
     }
+    let position_id = format!("designs-card-{key}");
+    let card = row
+        .on_double_click(move |ctx, _, _| ctx.dispatch_typed_action(open.clone()))
+        .on_right_click({
+            let position_id = position_id.clone();
+            let (card, url) = (key.clone(), design.url.clone());
+            move |ctx, _, position| {
+                let Some(bounds) = ctx.element_position_by_id(&position_id) else {
+                    return;
+                };
+                ctx.dispatch_typed_action(DesignsAction::OpenMenu(CardMenu {
+                    card: card.clone(),
+                    url: url.clone(),
+                    offset: position - bounds.origin(),
+                }));
+            }
+        })
+        .finish();
+    let card = SavePosition::new(card, &position_id).finish();
+    let Some(menu) = panel.menu.as_ref().filter(|menu| menu.card == key) else {
+        return card;
+    };
+    let mut anchor = Stack::new().with_child(card);
+    anchor.add_positioned_overlay_child(
+        card_menu(panel, design, appearance),
+        OffsetPositioning::offset_from_parent(
+            menu.offset,
+            ParentOffsetBounds::WindowByPosition,
+            ParentAnchor::TopLeft,
+            ChildAnchor::TopLeft,
+        ),
+    );
+    anchor.finish()
+}
+
+fn is_linked_here(panel: &DesignsPanel, design: &Design) -> bool {
+    panel
+        .current()
+        .is_some_and(|project| project.links.contains(&design.url))
+}
+
+fn card_menu(panel: &DesignsPanel, design: &Design, appearance: &Appearance) -> Box<dyn Element> {
+    menu_for(
+        card_menu_items(
+            design,
+            is_linked_here(panel, design),
+            panel.current().is_some(),
+        ),
+        None,
+        CARD_MENU_WIDTH,
+        DesignsAction::CloseMenu,
+        |action, _| action,
+        appearance,
+    )
+}
+
+pub(super) fn card_menu_items(
+    design: &Design,
+    linked_here: bool,
+    has_project: bool,
+) -> Vec<MenuItem<DesignsAction>> {
+    let item = |label: &'static str, icon, action| MenuItem {
+        label: label.into(),
+        icon,
+        action,
+        danger: false,
+        separator_before: false,
+        checked: false,
+    };
+    let url = || design.url.clone();
+    let mut items = vec![
+        item("Abrir", Icon::Globe, DesignsAction::Open(url())),
+        item(
+            "Abrir no navegador externo",
+            Icon::LinkExternal,
+            DesignsAction::OpenExternal(url()),
+        ),
+        item(
+            "Usar no terminal",
+            Icon::Terminal,
+            DesignsAction::UseInTerminal(design.clone()),
+        ),
+        item("Copiar link", Icon::Link, DesignsAction::CopyLink(url())),
+    ];
+    if linked_here {
+        items.push(MenuItem {
+            separator_before: true,
+            ..item(
+                "Renomear",
+                Icon::Pencil,
+                DesignsAction::StartRenaming(design.clone()),
+            )
+        });
+        if design.kind == DesignKind::DesignSystem && !design.main {
+            items.push(item(
+                "Tornar principal",
+                Icon::Check,
+                DesignsAction::SetMain(url()),
+            ));
+        }
+        items.push(MenuItem {
+            danger: true,
+            separator_before: true,
+            ..item(
+                "Tirar do projeto",
+                Icon::Trash,
+                DesignsAction::Unlink(url()),
+            )
+        });
+    } else if has_project {
+        items.push(MenuItem {
+            separator_before: true,
+            ..item(
+                "Trazer para este projeto",
+                Icon::Plus,
+                DesignsAction::Link(design.clone()),
+            )
+        });
+    }
+    items
 }
 
 /// Actions for the selected artifact, at the bottom of the panel.
-fn selection(panel: &DesignsPanel, design: &Design, appearance: &Appearance) -> Box<dyn Element> {
+fn selection(
+    panel: &DesignsPanel,
+    design: &Design,
+    appearance: &Appearance,
+    app: &AppContext,
+) -> Box<dyn Element> {
     let theme = appearance.theme();
     let background = theme.surface_1();
     let owners: Vec<&str> = panel
@@ -436,9 +566,7 @@ fn selection(panel: &DesignsPanel, design: &Design, appearance: &Appearance) -> 
     } else {
         format!("Vinculado a {}", owners.join(", "))
     };
-    let linked_here = panel
-        .current()
-        .is_some_and(|project| project.links.contains(&design.url));
+    let linked_here = is_linked_here(panel, design);
     let mut primary = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -482,6 +610,16 @@ fn selection(panel: &DesignsPanel, design: &Design, appearance: &Appearance) -> 
             DesignsAction::SetMain(design.url.clone()),
         ));
     }
+    if linked_here {
+        secondary.add_child(widgets::button(
+            appearance,
+            None,
+            "Renomear",
+            ButtonVariant::Naked,
+            panel.mouse("selection", "rename"),
+            DesignsAction::StartRenaming(design.clone()),
+        ));
+    }
     secondary.add_child(if linked_here {
         widgets::button(
             appearance,
@@ -501,16 +639,21 @@ fn selection(panel: &DesignsPanel, design: &Design, appearance: &Appearance) -> 
             DesignsAction::Link(design.clone()),
         )
     });
-    let column = Flex::column()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .with_spacing(6.)
-        .with_child(widgets::strong(
+    let title = if linked_here && panel.renaming.as_ref() == Some(&design.url) {
+        name_editor(panel, appearance, app)
+    } else {
+        widgets::strong(
             appearance,
             design.title.clone(),
             13.,
             theme.main_text_color(background),
-        ))
+        )
+    };
+    let column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(6.)
+        .with_child(title)
         .with_child(widgets::label(
             appearance,
             owner,
@@ -522,6 +665,40 @@ fn selection(panel: &DesignsPanel, design: &Design, appearance: &Appearance) -> 
         .finish();
     Container::new(padded(column, 14., 12., 10.))
         .with_border(Border::top(1.).with_border_fill(theme.outline()))
+        .finish()
+}
+
+fn name_editor(
+    panel: &DesignsPanel,
+    appearance: &Appearance,
+    app: &AppContext,
+) -> Box<dyn Element> {
+    let input = widgets::field(
+        appearance,
+        &panel.name_input,
+        panel.name_input.is_focused(app),
+    );
+    Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.)
+        .with_child(Expanded::new(1., input).finish())
+        .with_child(widgets::button(
+            appearance,
+            None,
+            "Salvar",
+            ButtonVariant::Primary,
+            panel.mouse("rename", "save"),
+            DesignsAction::SaveName,
+        ))
+        .with_child(widgets::button(
+            appearance,
+            None,
+            "Cancelar",
+            ButtonVariant::Naked,
+            panel.mouse("rename", "cancel"),
+            DesignsAction::CancelRenaming,
+        ))
         .finish()
 }
 
@@ -732,3 +909,7 @@ fn linking(
         )
         .finish()
 }
+
+#[cfg(test)]
+#[path = "render_tests.rs"]
+mod tests;

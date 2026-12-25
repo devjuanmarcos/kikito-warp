@@ -16,11 +16,12 @@ pub(crate) mod launch_modal;
 pub(crate) mod left_panel;
 mod local_workspace;
 pub(crate) use local_workspace::ServiceLaunch as EnvironmentServiceLaunch;
+pub(crate) use local_workspace::{ConversationEvent, ConversationView};
 pub(crate) use local_workspace::{
     GIT_GRAPH_CURRENT_BRANCH_ONLY_FLAG, GitConfirmation as LocalGitConfirmation,
-    GitPanelSection as LocalGitPanelSection, GitRemoteAction as LocalGitRemoteAction,
-    GitSyncAction as LocalGitSyncAction, REMEMBER_COLLAPSED_GIT_SECTIONS_FLAG,
-    SourceControlSettings,
+    GitPanelSection as LocalGitPanelSection, GitRefTarget as LocalGitRefTarget,
+    GitRemoteAction as LocalGitRemoteAction, GitSyncAction as LocalGitSyncAction,
+    REMEMBER_COLLAPSED_GIT_SECTIONS_FLAG, SourceControlSettings,
 };
 pub(crate) mod onboarding;
 pub(crate) mod openwarp_launch_modal;
@@ -635,6 +636,13 @@ enum TeamNavigationMode {
     TeamSwitcher,
 }
 
+/// Commits get the short form of Git; names stay whole.
+#[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+fn short_revision(revision: &str) -> &str {
+    let is_commit = revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if is_commit { &revision[..7] } else { revision }
+}
+
 fn team_navigation_mode(
     has_current_team: bool,
     has_teams: bool,
@@ -1043,6 +1051,7 @@ fn query_for_rewind_prefill(inputs: &[AIAgentInput]) -> Option<String> {
 /// animation continues seamlessly after a handoff.
 pub struct TransferredTab {
     pub pane_group: ViewHandle<PaneGroup>,
+    pub workspace_tab_id: String,
     pub color: Option<AnsiColorIdentifier>,
     pub custom_title: Option<String>,
     pub left_panel_open: bool,
@@ -1152,6 +1161,7 @@ pub struct Workspace {
     model_event_sender: Option<mpsc::SyncSender<ModelEvent>>,
     local_workspace: ModelHandle<crate::local_workspace::model::WorkspaceModel>,
     local_project_path_check_generation: u64,
+    local_project_path_check_running: bool,
     #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
     /// Repository the Git panel runs its commands in.
     local_workspace_git_path: Option<String>,
@@ -1167,6 +1177,8 @@ pub struct Workspace {
     local_workspace_git_cache: HashMap<String, LocalGitPanelCache>,
     local_workspace_git_discovery: Option<SpawnedFutureHandle>,
     local_workspace_git_stashes: Vec<crate::local_git::LocalStash>,
+    local_workspace_git_movements: Vec<crate::local_git::BranchMovement>,
+    local_workspace_git_conflicts: Vec<crate::local_git::FileConflict>,
     local_workspace_git_remote_branches: Vec<String>,
     /// Merge, cherry-pick or revert Git stopped in the middle of.
     local_workspace_git_merging: Option<crate::local_git::PendingOperation>,
@@ -1192,6 +1204,12 @@ pub struct Workspace {
     local_workspace_designs_open: bool,
     local_workspace_environments: Option<ViewHandle<local_workspace::EnvironmentsPanel>>,
     local_workspace_environments_open: bool,
+    local_workspace_usage: Option<ViewHandle<local_workspace::UsagePanel>>,
+    local_workspace_usage_open: bool,
+    local_workspace_archive: Option<ViewHandle<local_workspace::ArchivePanel>>,
+    local_workspace_archive_open: bool,
+    local_workspace_copies: Option<ViewHandle<local_workspace::CopiesPanel>>,
+    local_workspace_copies_open: bool,
     local_workspace_git_amend_confirmation: bool,
     local_workspace_git_undo_confirmation: bool,
     local_workspace_git_revert_confirmation: bool,
@@ -1202,7 +1220,7 @@ pub struct Workspace {
     #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
     local_workspace_git_status: Option<RepositoryStatus>,
     local_workspace_git_branches: Vec<LocalBranch>,
-    local_workspace_git_branch_menu: Option<String>,
+    local_workspace_git_ref_menu: Option<Vector2F>,
     local_workspace_git_create_branch_from: Option<String>,
     local_workspace_git_rename_branch: Option<String>,
     #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
@@ -1213,6 +1231,9 @@ pub struct Workspace {
     local_workspace_git_diff_preview: Option<local_workspace::DiffPreview>,
     #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
     local_workspace_git_error: Option<String>,
+    /// The error on screen came from reading the repository, so a successful read clears it.
+    #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+    local_workspace_git_read_failed: bool,
     #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
     local_workspace_git_refresh: Option<SpawnedFutureHandle>,
     #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
@@ -1447,6 +1468,214 @@ impl Workspace {
         ctx.notify();
     }
 
+    /// Shows or hides the panel with the usage of Claude, in place of the one that is open.
+    fn set_local_workspace_usage_open(&mut self, open: bool, ctx: &mut ViewContext<Self>) {
+        let open = open && FeatureFlag::KikitoUsage.is_enabled();
+        if open {
+            self.set_local_workspace_source_control_open(false, ctx);
+            self.set_local_workspace_containers_open(false, ctx);
+            self.set_local_workspace_designs_open(false, ctx);
+            self.set_local_workspace_environments_open(false, ctx);
+            self.set_local_workspace_archive_open(false, ctx);
+            self.set_local_workspace_copies_open(false, ctx);
+            if self.local_workspace_usage.is_none() {
+                let model = self.local_workspace.clone();
+                self.local_workspace_usage = Some(
+                    ctx.add_typed_action_view(|ctx| local_workspace::UsagePanel::new(model, ctx)),
+                );
+            }
+        }
+        self.local_workspace_usage_open = open;
+        if let Some(panel) = &self.local_workspace_usage {
+            panel.update(ctx, |panel, ctx| panel.set_visible(open, ctx));
+        }
+        ctx.notify();
+    }
+
+    /// Shows or hides the search in the conversations of Claude, in place of the open panel.
+    fn set_local_workspace_archive_open(&mut self, open: bool, ctx: &mut ViewContext<Self>) {
+        let open = open && FeatureFlag::KikitoArchive.is_enabled();
+        if open {
+            self.set_local_workspace_source_control_open(false, ctx);
+            self.set_local_workspace_containers_open(false, ctx);
+            self.set_local_workspace_designs_open(false, ctx);
+            self.set_local_workspace_environments_open(false, ctx);
+            self.set_local_workspace_usage_open(false, ctx);
+            self.set_local_workspace_copies_open(false, ctx);
+            if self.local_workspace_archive.is_none() {
+                let model = self.local_workspace.clone();
+                self.local_workspace_archive =
+                    Some(ctx.add_typed_action_view(|ctx| {
+                        local_workspace::ArchivePanel::new(model, ctx)
+                    }));
+            }
+        }
+        self.local_workspace_archive_open = open;
+        if let Some(panel) = &self.local_workspace_archive {
+            panel.update(ctx, |panel, ctx| panel.set_visible(open, ctx));
+        }
+        ctx.notify();
+    }
+
+    /// Shows or hides the working copies of the project, in place of the open panel.
+    fn set_local_workspace_copies_open(&mut self, open: bool, ctx: &mut ViewContext<Self>) {
+        let open = open && FeatureFlag::KikitoCopies.is_enabled();
+        if open {
+            self.set_local_workspace_source_control_open(false, ctx);
+            self.set_local_workspace_containers_open(false, ctx);
+            self.set_local_workspace_designs_open(false, ctx);
+            self.set_local_workspace_environments_open(false, ctx);
+            self.set_local_workspace_usage_open(false, ctx);
+            self.set_local_workspace_archive_open(false, ctx);
+            if self.local_workspace_copies.is_none() {
+                let model = self.local_workspace.clone();
+                self.local_workspace_copies =
+                    Some(ctx.add_typed_action_view(|ctx| {
+                        local_workspace::CopiesPanel::new(model, ctx)
+                    }));
+            }
+        }
+        self.local_workspace_copies_open = open;
+        if let Some(panel) = &self.local_workspace_copies {
+            panel.update(ctx, |panel, ctx| panel.set_visible(open, ctx));
+        }
+        ctx.notify();
+    }
+
+    fn open_local_terminal_in_folder(
+        &mut self,
+        folder: PathBuf,
+        commands: Vec<String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.add_new_session_tab_internal_with_default_session_mode_behavior(
+            NewSessionSource::Tab,
+            Some(ctx.window_id()),
+            None,
+            None,
+            false,
+            DefaultSessionModeBehavior::Ignore,
+            Some(folder),
+            ctx,
+        );
+        if commands.is_empty() {
+            return;
+        }
+        let terminal = self
+            .active_tab_pane_group()
+            .as_ref(ctx)
+            .active_session_view(ctx);
+        if let Some(terminal) = terminal {
+            terminal.update(ctx, |terminal, ctx| {
+                terminal.set_pending_command_queue(commands, ctx)
+            });
+        }
+    }
+
+    fn reopen_claude_conversation(
+        &mut self,
+        session: &str,
+        folder: &Path,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(claude) = kikito_conversation::claude_folder() else {
+            return;
+        };
+        // The id goes to a command line and comes from the name of a file.
+        if !kikito_conversation::is_session_id(session) {
+            return;
+        }
+        let shells: Vec<(String, u32)> = self
+            .tabs
+            .iter()
+            .flat_map(|tab| {
+                tab.pane_group
+                    .as_ref(ctx)
+                    .terminal_views(ctx)
+                    .into_iter()
+                    .filter_map(|terminal| terminal.as_ref(ctx).claude_shell(ctx))
+                    .map(|shell| (tab.workspace_tab_id.clone(), shell))
+            })
+            .collect();
+        let session = session.to_owned();
+        let folder = folder.to_path_buf();
+        ctx.spawn(
+            async move {
+                let place = kikito_conversation::find_open_session(&claude, &session, shells);
+                let folder_exists = folder.is_dir();
+                (session, folder, place, folder_exists)
+            },
+            |me, (session, folder, place, folder_exists), ctx| {
+                use kikito_conversation::OpenIn;
+
+                let notice = match place {
+                    OpenIn::Shell(workspace_tab_id) => {
+                        me.show_local_project_tab(&workspace_tab_id, ctx);
+                        None
+                    }
+                    // Two programs writing the same conversation would mix it up.
+                    OpenIn::Elsewhere => Some(
+                        "Esta conversa está aberta em outra janela ou programa. Feche lá para \
+                         reabrir aqui."
+                            .to_owned(),
+                    ),
+                    OpenIn::Nowhere if !folder_exists => Some(format!(
+                        "A pasta desta conversa não existe mais: {}",
+                        folder.display()
+                    )),
+                    OpenIn::Nowhere => {
+                        me.resume_claude_conversation(&session, folder, ctx);
+                        None
+                    }
+                };
+                if let Some(panel) = &me.local_workspace_archive {
+                    panel.update(ctx, |panel, ctx| panel.set_notice(notice, ctx));
+                }
+            },
+        );
+    }
+
+    /// Selects the project of the tab before showing it.
+    fn show_local_project_tab(&mut self, workspace_tab_id: &str, ctx: &mut ViewContext<Self>) {
+        let model = self.local_workspace.as_ref(ctx);
+        let project = model
+            .tab_identity_id(workspace_tab_id)
+            .and_then(|tab_id| model.tab_owner(tab_id));
+        self.select_project_if_needed(project, ctx);
+        if let Some(index) = self.tab_index_of(workspace_tab_id) {
+            self.activate_tab(index, ctx);
+        }
+    }
+
+    fn select_project_if_needed(
+        &mut self,
+        project: Option<crate::local_workspace::model::ProjectId>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let model = self.local_workspace.as_ref(ctx);
+        let Some(project) = project
+            .filter(|project| model.selected_project() != Some(*project))
+            .and_then(|project| model.project(project))
+        else {
+            return;
+        };
+        let (organization_id, project_id) = (project.organization_id, project.id);
+        self.select_local_workspace(Some(organization_id), Some(project_id), ctx);
+    }
+
+    fn resume_claude_conversation(
+        &mut self,
+        session: &str,
+        folder: PathBuf,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let project = local_workspace::project_of_folder(self.local_workspace.as_ref(ctx), &folder);
+        self.select_project_if_needed(project, ctx);
+        // Claude Code only finds a conversation from the folder where it started.
+        self.open_local_terminal_in_folder(folder, vec![format!("claude --resume {session}")], ctx);
+        ctx.notify();
+    }
+
     fn local_workspace_environments_panel(
         &mut self,
         ctx: &mut ViewContext<Self>,
@@ -1457,8 +1686,16 @@ impl Workspace {
         let model = self.local_workspace.clone();
         let panel =
             ctx.add_typed_action_view(|ctx| local_workspace::EnvironmentsPanel::new(model, ctx));
-        // The editor of an environment is drawn here, in the place of the project's content.
-        ctx.subscribe_to_view(&panel, |_, _, (), ctx| ctx.notify());
+        // An environment and its editor are drawn here, in the place of the project's content.
+        ctx.subscribe_to_view(&panel, |me, _, event, ctx| {
+            match event {
+                local_workspace::EnvironmentsEvent::ScreenOpened
+                | local_workspace::EnvironmentsEvent::SignalsChanged => {}
+                // What had the keyboard in there is no longer drawn.
+                local_workspace::EnvironmentsEvent::ScreenClosed => me.focus_active_tab(ctx),
+            }
+            ctx.notify();
+        });
         self.local_workspace_environments = Some(panel.clone());
         panel
     }
@@ -1474,6 +1711,9 @@ impl Workspace {
             self.set_local_workspace_source_control_open(false, ctx);
             self.set_local_workspace_containers_open(false, ctx);
             self.set_local_workspace_designs_open(false, ctx);
+            self.set_local_workspace_usage_open(false, ctx);
+            self.set_local_workspace_archive_open(false, ctx);
+            self.set_local_workspace_copies_open(false, ctx);
             self.local_workspace_environments_panel(ctx);
         }
         self.local_workspace_environments_open = open;
@@ -1489,14 +1729,7 @@ impl Workspace {
         ctx: &mut ViewContext<Self>,
     ) -> Result<serde_json::Value, String> {
         let panel = self.local_workspace_environments_panel(ctx);
-        let result = panel.update(ctx, |panel, ctx| {
-            panel.control(
-                params.operation,
-                &params.project,
-                params.name.as_deref(),
-                ctx,
-            )
-        });
+        let result = panel.update(ctx, |panel, ctx| panel.control(params, ctx));
         if result.is_ok()
             && params.operation == local_control::protocol::EnvironmentOperation::Start
             && panel.as_ref(ctx).is_confirming()
@@ -1506,13 +1739,94 @@ impl Workspace {
         result
     }
 
+    /// Opens a panel of the selected project, in place of the one that is open.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn open_local_project_panel(
+        &mut self,
+        panel: local_control::protocol::ProjectPanel,
+        ctx: &mut ViewContext<Self>,
+    ) -> Result<(), &'static str> {
+        use local_control::protocol::ProjectPanel;
+
+        if self
+            .local_workspace
+            .as_ref(ctx)
+            .selected_project()
+            .is_none()
+        {
+            return Err("nenhum projeto selecionado no Kikito. Peça ao usuário para abrir um.");
+        }
+        let enabled = match panel {
+            ProjectPanel::Git => true,
+            ProjectPanel::Containers => FeatureFlag::KikitoContainers.is_enabled(),
+            ProjectPanel::Designs => FeatureFlag::KikitoDesigns.is_enabled(),
+            ProjectPanel::Ambientes => FeatureFlag::KikitoEnvironments.is_enabled(),
+            ProjectPanel::Api => FeatureFlag::KikitoApiClient.is_enabled(),
+            ProjectPanel::Uso => FeatureFlag::KikitoUsage.is_enabled(),
+            ProjectPanel::Conversas => FeatureFlag::KikitoArchive.is_enabled(),
+            ProjectPanel::Copias => FeatureFlag::KikitoCopies.is_enabled(),
+        };
+        if !enabled {
+            return Err("este painel não está disponível nesta versão do Kikito.");
+        }
+        match panel {
+            ProjectPanel::Git => self.set_local_workspace_source_control_open(true, ctx),
+            ProjectPanel::Containers => {
+                self.set_local_workspace_source_control_open(false, ctx);
+                self.set_local_workspace_designs_open(false, ctx);
+                self.set_local_workspace_environments_open(false, ctx);
+                self.set_local_workspace_usage_open(false, ctx);
+                self.set_local_workspace_archive_open(false, ctx);
+                self.set_local_workspace_copies_open(false, ctx);
+                self.set_local_workspace_containers_open(true, ctx);
+            }
+            ProjectPanel::Designs => {
+                self.set_local_workspace_source_control_open(false, ctx);
+                self.set_local_workspace_containers_open(false, ctx);
+                self.set_local_workspace_environments_open(false, ctx);
+                self.set_local_workspace_usage_open(false, ctx);
+                self.set_local_workspace_archive_open(false, ctx);
+                self.set_local_workspace_copies_open(false, ctx);
+                self.set_local_workspace_designs_open(true, ctx);
+            }
+            ProjectPanel::Ambientes => self.set_local_workspace_environments_open(true, ctx),
+            ProjectPanel::Api => self.open_local_api_client(ctx),
+            ProjectPanel::Uso => self.set_local_workspace_usage_open(true, ctx),
+            ProjectPanel::Conversas => self.set_local_workspace_archive_open(true, ctx),
+            ProjectPanel::Copias => self.set_local_workspace_copies_open(true, ctx),
+        }
+        Ok(())
+    }
+
+    /// Shows the tab of a DevTools target when its browser is in this window.
+    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    pub(crate) fn select_local_browser_target(
+        &mut self,
+        target_id: &str,
+        ctx: &mut ViewContext<Self>,
+    ) -> bool {
+        let browsers = ctx
+            .views_of_type::<crate::browser::view::BrowserView>(ctx.window_id())
+            .unwrap_or_default();
+        for browser in browsers {
+            let Some(locator) = browser.as_ref(ctx).locator() else {
+                continue;
+            };
+            if browser.update(ctx, |browser, ctx| browser.select_target(target_id, ctx)) {
+                self.focus_pane(locator, ctx);
+                return true;
+            }
+        }
+        false
+    }
+
     fn tab_index_of(&self, workspace_tab_id: &str) -> Option<usize> {
         self.tabs
             .iter()
             .position(|tab| tab.workspace_tab_id == workspace_tab_id)
     }
 
-    /// Opens the service in a background tab of its project, grouped by environment.
+    /// Runs the service in a terminal that lives in the environments panel instead of in a tab.
     fn open_local_environment_service(
         &mut self,
         launch: &local_workspace::ServiceLaunch,
@@ -1524,21 +1838,6 @@ impl Workspace {
         if !panel.as_ref(ctx).wants(launch.run_id) {
             return;
         }
-        let typing_in = panel.as_ref(ctx).focused_input(ctx);
-        let previous = self
-            .tabs
-            .get(self.active_tab_index)
-            .filter(|tab| {
-                let model = self.local_workspace.as_ref(ctx);
-                // With no tab open, the project shows the service's instead of an empty state.
-                model.selected_project() != Some(launch.project)
-                    || local_workspace::can_activate_tab_in_selected_project(
-                        model,
-                        Some(launch.project),
-                        &tab.workspace_tab_id,
-                    )
-            })
-            .map(|tab| tab.workspace_tab_id.clone());
         let options = NewTerminalOptions {
             initial_directory: Some(launch.folder.clone()),
             env_vars: launch
@@ -1549,33 +1848,26 @@ impl Workspace {
             hide_homepage: true,
             ..Default::default()
         };
-        let known: HashSet<String> = self
-            .tabs
-            .iter()
-            .map(|tab| tab.workspace_tab_id.clone())
-            .collect();
-        self.suppress_local_project_assignment = true;
-        self.add_tab_with_pane_layout(
-            PanesLayout::SingleTerminal(Box::new(options)),
-            Arc::new(HashMap::new()),
-            Some(launch.service.clone()),
-            ctx,
-        );
-        // The new tab is not the active one: activation skips tabs outside the selected project,
-        // and this one has no project yet.
-        let Some((workspace_tab_id, pane_group)) = self
-            .tabs
-            .iter()
-            .find(|tab| !known.contains(&tab.workspace_tab_id))
-            .map(|tab| (tab.workspace_tab_id.clone(), tab.pane_group.clone()))
-        else {
-            self.suppress_local_project_assignment = false;
-            return;
-        };
-        self.assign_environment_tab(launch.project, &workspace_tab_id, previous.is_none(), ctx);
-        self.group_environment_tab(launch, &workspace_tab_id, ctx);
+        // A new pane group may ask for the keyboard, which would take it from who is typing.
+        let window_id = ctx.window_id();
+        ctx.set_suppress_focus_for_window(Some(window_id));
+        let pane_group = ctx.add_typed_action_view(|ctx| {
+            PaneGroup::new_with_panes_layout(
+                self.tips_completed.clone(),
+                self.user_default_shell_unsupported_banner_model_handle
+                    .clone(),
+                self.server_api.clone(),
+                PanesLayout::SingleTerminal(Box::new(options)),
+                Arc::new(HashMap::new()),
+                None,
+                ctx,
+            )
+        });
+        ctx.subscribe_to_view(&pane_group, |me, pane_group, event, ctx| {
+            me.handle_environment_terminal_event(pane_group, event, ctx)
+        });
         let terminal = pane_group.as_ref(ctx).active_session_view(ctx);
-        if let Some(terminal) = terminal {
+        if let Some(terminal) = &terminal {
             #[cfg(feature = "local_tty")]
             if ctx.has_singleton_model::<ShellStartupQueue>() {
                 ShellStartupQueue::handle(ctx)
@@ -1584,111 +1876,105 @@ impl Workspace {
             terminal.update(ctx, |terminal, ctx| {
                 terminal.set_pending_command_queue(launch.commands.clone(), ctx)
             });
+        }
+        // Focus requests are effects, which run after this update and before the spawned task.
+        let run_id = launch.run_id;
+        ctx.spawn(async {}, move |me, _, ctx| {
+            ctx.set_suppress_focus_for_window(None);
+            if let Some(panel) = &me.local_workspace_environments
+                && panel.as_ref(ctx).shows_run(run_id)
+            {
+                panel.update(ctx, |panel, ctx| panel.focus_screen(ctx));
+            }
+        });
+        if let Some(terminal) = terminal {
             panel.update(ctx, |panel, ctx| {
-                panel.attach_terminal(launch.run_id, workspace_tab_id.clone(), &terminal, ctx)
+                panel.attach_terminal(run_id, pane_group, &terminal, ctx)
             });
-        }
-        let on_screen = previous.unwrap_or(workspace_tab_id);
-        if let Some(index) = self.tab_index_of(&on_screen) {
-            self.activate_tab_internal(index, ctx);
-        }
-        self.suppress_local_project_assignment = false;
-        if let Some(input) = typing_in {
-            ctx.focus(&input);
         }
         ctx.notify();
     }
 
-    fn assign_environment_tab(
+    fn handle_environment_terminal_event(
         &mut self,
-        project_id: crate::local_workspace::model::ProjectId,
-        workspace_tab_id: &str,
-        activate: bool,
+        pane_group: ViewHandle<PaneGroup>,
+        event: &pane_group::Event,
         ctx: &mut ViewContext<Self>,
     ) {
-        let active_tab = self.local_workspace.update(ctx, |model, ctx| {
-            let tab_id = model.ensure_tab_identity(workspace_tab_id).ok()?;
-            let previous = model.project(project_id)?.active_tab;
-            model.assign_tab(project_id, tab_id).ok()?;
-            let active_tab = if activate { Some(tab_id) } else { previous };
-            let _ = model.set_active_tab(project_id, active_tab);
-            ctx.notify();
-            Some(active_tab)
-        });
-        if let Some(active_tab) = active_tab {
-            self.persist_local_project_tabs(project_id, active_tab, ctx);
-        }
-    }
-
-    fn group_environment_tab(
-        &mut self,
-        launch: &local_workspace::ServiceLaunch,
-        workspace_tab_id: &str,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        if !FeatureFlag::GroupedTabs.is_enabled() {
-            return;
-        }
-        let Some(index) = self.tab_index_of(workspace_tab_id) else {
+        let Some(panel) = self.local_workspace_environments.clone() else {
             return;
         };
-        let existing = self.tabs.iter().enumerate().find_map(|(other, tab)| {
-            let group_id = tab.group_id.filter(|_| other != index)?;
-            let model = self.local_workspace.as_ref(ctx);
-            let owner = model
-                .tab_identity_id(&tab.workspace_tab_id)
-                .and_then(|tab_id| model.tab_owner(tab_id));
-            let group = self.tab_groups.get(&group_id)?;
-            (owner == Some(launch.project)
-                && group.name.as_deref() == Some(launch.environment.as_str()))
-            .then_some(group_id)
-        });
-        let group_id = existing.unwrap_or_else(|| {
-            let mut group = TabGroup::new();
-            group.name = Some(launch.environment.clone());
-            let id = group.id;
-            self.tab_groups.insert(id, group);
-            id
-        });
-        self.move_tab_to_group(index, group_id, ctx);
-    }
-
-    fn close_local_environment_service(
-        &mut self,
-        workspace_tab_id: &str,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        /// Lets the program end on its own before its terminal goes away.
-        const GRACE: Duration = Duration::from_millis(1200);
-
-        let Some(index) = self.tab_index_of(workspace_tab_id) else {
-            return;
-        };
-        for terminal in self.tabs[index].pane_group.as_ref(ctx).terminal_views(ctx) {
-            terminal.update(ctx, |terminal, ctx| {
-                let is_running = terminal
-                    .model
-                    .lock()
-                    .block_list()
-                    .active_block()
-                    .is_active_and_long_running();
-                if is_running {
-                    terminal.user_write_ctrl_c_to_pty(ctx);
-                }
-            });
-        }
-        let workspace_tab_id = workspace_tab_id.to_owned();
-        ctx.spawn(warpui::r#async::Timer::after(GRACE), move |me, _, ctx| {
-            if let Some(index) = me.tab_index_of(&workspace_tab_id) {
-                me.close_tabs(
-                    std::iter::once(index),
-                    OpenDialogSource::CloseTab { tab_index: index },
-                    true,
-                    false,
-                    ctx,
-                );
+        match event {
+            pane_group::Event::Exited { .. } => {
+                panel.update(ctx, |panel, ctx| {
+                    panel.on_terminal_closed(pane_group.id(), ctx)
+                });
+                return;
             }
-        });
+            // About the tab of a pane group, which this one doesn't have.
+            pane_group::Event::AppStateChanged
+            | pane_group::Event::ActiveSessionChanged
+            | pane_group::Event::PaneTitleUpdated
+            | pane_group::Event::SyncInput(_)
+            | pane_group::Event::TerminalViewStateChanged
+            | pane_group::Event::PaneFocused
+            | pane_group::Event::RepoChanged
+            | pane_group::Event::FocusPaneGroup
+            | pane_group::Event::FocusPane { .. }
+            | pane_group::Event::DroppedOnTabBar { .. }
+            | pane_group::Event::SwitchTabFocusAndMovePane { .. }
+            | pane_group::Event::UpdateHoveredTabIndex { .. }
+            | pane_group::Event::ClearHoveredTabIndex => return,
+            pane_group::Event::OpenFileInWarp { .. } | pane_group::Event::OpenCodeDiff { .. } => {
+                panel.update(ctx, |panel, ctx| panel.hide_screen(ctx));
+            }
+            #[cfg(feature = "local_fs")]
+            pane_group::Event::OpenCodeInWarp { .. }
+            | pane_group::Event::PreviewCodeInWarp { .. } => {
+                panel.update(ctx, |panel, ctx| panel.hide_screen(ctx));
+            }
+            _ => {}
+        }
+        self.handle_file_tree_event(pane_group, event, ctx);
+    }
+
+    /// Shows the environment whose service runs in this pane group. False when none does.
+    fn show_environment_terminal(
+        &mut self,
+        pane_group_id: EntityId,
+        ctx: &mut ViewContext<Self>,
+    ) -> bool {
+        let Some(panel) = self.local_workspace_environments.clone() else {
+            return false;
+        };
+        let Some(project_id) = panel.as_ref(ctx).project_of_terminal(pane_group_id) else {
+            return false;
+        };
+        if self.local_workspace.as_ref(ctx).selected_project() != Some(project_id) {
+            self.handle_action(
+                &WorkspaceAction::SelectLocalWorkspaceProject(project_id),
+                ctx,
+            );
+        }
+        self.set_local_workspace_environments_open(true, ctx);
+        panel.update(ctx, |panel, ctx| panel.show_terminal(pane_group_id, ctx));
+        true
+    }
+
+    fn environment_terminals(&self, app: &AppContext) -> Vec<ViewHandle<PaneGroup>> {
+        self.local_workspace_environments
+            .as_ref()
+            .map(|panel| panel.as_ref(app).terminals().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn environment_screen(
+        &self,
+        app: &AppContext,
+    ) -> Option<&ViewHandle<local_workspace::EnvironmentsPanel>> {
+        self.local_workspace_environments
+            .as_ref()
+            .filter(|panel| panel.as_ref(app).has_screen())
     }
 
     fn send_to_local_project_agent(
@@ -1923,9 +2209,19 @@ impl Workspace {
             .iter()
             .find(|branch| branch.is_current)
             .and_then(|branch| branch.upstream.as_deref())
-            .and_then(|upstream| upstream.split('/').next())
-            .unwrap_or("origin")
-            .to_owned()
+            .and_then(|upstream| {
+                // An upstream without a known remote is a local branch.
+                self.local_workspace_git_remotes
+                    .iter()
+                    .filter(|remote| {
+                        upstream
+                            .strip_prefix(remote.as_str())
+                            .is_some_and(|rest| rest.starts_with('/'))
+                    })
+                    .max_by_key(|remote| remote.len())
+            })
+            .cloned()
+            .unwrap_or_else(|| "origin".to_owned())
     }
 
     #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
@@ -2079,6 +2375,7 @@ impl Workspace {
         image_data: Option<Vec<u8>>,
         ctx: &mut ViewContext<Self>,
     ) {
+        let running_commands = self.running_commands_closed_by(&kind, ctx);
         let body = ctx.add_typed_action_view(|ctx| {
             local_workspace::create_dialog::CreateDialog::new(
                 kind,
@@ -2088,6 +2385,9 @@ impl Workspace {
                 image_data,
                 ctx,
             )
+        });
+        body.update(ctx, |dialog, ctx| {
+            dialog.set_running_commands(running_commands, ctx)
         });
         ctx.subscribe_to_view(&body, |me, _, event, ctx| match event {
             local_workspace::create_dialog::CreateDialogEvent::Close => {
@@ -2490,31 +2790,169 @@ impl Workspace {
         Ok(())
     }
 
-    /// Closes the open tabs of projects that are being removed, which would otherwise keep
-    /// running hidden outside every project.
+    fn other_workspaces(&self, ctx: &AppContext) -> Vec<ViewHandle<Self>> {
+        WorkspaceRegistry::as_ref(ctx)
+            .all_workspaces(ctx)
+            .into_iter()
+            .filter(|(window_id, _)| *window_id != self.window_id)
+            .map(|(_, workspace)| workspace)
+            .collect()
+    }
+
+    fn local_project_tab_identities(
+        &self,
+        project_ids: &[crate::local_workspace::model::ProjectId],
+        ctx: &AppContext,
+    ) -> Vec<String> {
+        let model = self.local_workspace.as_ref(ctx);
+        project_ids
+            .iter()
+            .filter_map(|project_id| model.project(*project_id))
+            .flat_map(|project| project.tabs.iter())
+            .filter_map(|tab_id| model.workspace_tab_id(*tab_id).map(str::to_owned))
+            .collect()
+    }
+
+    /// Commands, in any window, that removing an organization or project would end.
+    fn running_commands_closed_by(
+        &self,
+        kind: &local_workspace::create_dialog::CreateDialogKind,
+        ctx: &mut ViewContext<Self>,
+    ) -> usize {
+        use local_workspace::create_dialog::CreateDialogKind as Kind;
+
+        let project_ids: Vec<_> = match kind {
+            Kind::RemoveOrganization(id) => self
+                .local_workspace
+                .as_ref(ctx)
+                .projects_for_organization(*id)
+                .map(|project| project.id)
+                .collect(),
+            Kind::RemoveProject(id) => vec![*id],
+            Kind::CreateOrganization
+            | Kind::EditOrganization(_)
+            | Kind::CreateProject(_)
+            | Kind::EditProject(_) => return 0,
+        };
+        let workspace_tab_ids = self.local_project_tab_identities(&project_ids, ctx);
+        let pane_groups_in = |workspace: &Self| {
+            workspace
+                .tabs
+                .iter()
+                .filter(|tab| workspace_tab_ids.contains(&tab.workspace_tab_id))
+                .map(|tab| tab.pane_group.downgrade())
+                .collect_vec()
+        };
+        let mut pane_groups = pane_groups_in(self);
+        for workspace in self.other_workspaces(ctx) {
+            if let Some(workspace) = workspace.try_as_ref(ctx) {
+                pane_groups.extend(pane_groups_in(workspace));
+            }
+        }
+        UnsavedStateSummary::for_tabs(pane_groups, ctx).total_long_running_commands
+    }
+
+    /// Closes the open tabs, in every window, of projects that are being removed, which would
+    /// otherwise keep running hidden outside every project.
     fn close_local_project_tabs(
         &mut self,
         project_ids: &[crate::local_workspace::model::ProjectId],
         ctx: &mut ViewContext<Self>,
     ) {
-        let workspace_tab_ids: Vec<String> = {
-            let model = self.local_workspace.as_ref(ctx);
-            project_ids
-                .iter()
-                .filter_map(|project_id| model.project(*project_id))
-                .flat_map(|project| project.tabs.iter())
-                .filter_map(|tab_id| model.workspace_tab_id(*tab_id).map(str::to_owned))
-                .collect()
-        };
+        let workspace_tab_ids = self.local_project_tab_identities(project_ids, ctx);
+        self.close_tabs_by_identity(&workspace_tab_ids, ctx);
+        for workspace in self.other_workspaces(ctx) {
+            workspace.update(ctx, |workspace, ctx| {
+                workspace.close_tabs_by_identity(&workspace_tab_ids, ctx)
+            });
+        }
+    }
+
+    fn close_tabs_by_identity(
+        &mut self,
+        workspace_tab_ids: &[String],
+        ctx: &mut ViewContext<Self>,
+    ) {
         for workspace_tab_id in workspace_tab_ids {
-            if let Some(index) = self
-                .tabs
-                .iter()
-                .position(|tab| tab.workspace_tab_id == workspace_tab_id)
-            {
+            if let Some(index) = self.tab_index_of(workspace_tab_id) {
                 self.close_tab(index, true, true, ctx);
             }
         }
+    }
+
+    /// Takes this closed window's tabs out of their projects once it can no longer be reopened.
+    /// Nothing is written: quitting by closing the last window must leave the saved session whole.
+    pub(crate) fn forget_local_project_tabs(&self, ctx: &mut ViewContext<Self>) {
+        // The tabs went on to another window.
+        if self.suppress_detach_panes_on_window_close || self.is_tab_drag_preview {
+            return;
+        }
+        let mut closed_tabs: Vec<&str> = self
+            .tabs
+            .iter()
+            .map(|tab| tab.workspace_tab_id.as_str())
+            .collect();
+        for workspace in self.other_workspaces(ctx) {
+            // A window that can't be read right now may be the one the tabs went to.
+            let Some(workspace) = workspace.try_as_ref(ctx) else {
+                return;
+            };
+            closed_tabs.retain(|identity| workspace.tab_index_of(identity).is_none());
+        }
+        self.local_workspace.update(ctx, |model, ctx| {
+            model.forget_tabs(closed_tabs);
+            ctx.notify();
+        });
+    }
+
+    /// Whether the tabs at both indices belong to the same local project, or to none.
+    pub(crate) fn tabs_share_local_project(
+        &self,
+        left: usize,
+        right: usize,
+        app: &AppContext,
+    ) -> bool {
+        match (self.tabs.get(left), self.tabs.get(right)) {
+            (Some(left), Some(right)) => local_workspace::tabs_share_project(
+                self.local_workspace.as_ref(app),
+                &left.workspace_tab_id,
+                &right.workspace_tab_id,
+            ),
+            (Some(_), None) | (None, Some(_)) | (None, None) => false,
+        }
+    }
+
+    /// Project a browser opened for `terminal_session` belongs to: the terminal's own, else the
+    /// selected one.
+    pub(crate) fn local_browser_project(
+        &self,
+        terminal_session: Option<uuid::Uuid>,
+        app: &AppContext,
+    ) -> Option<crate::local_workspace::model::ProjectId> {
+        let model = self.local_workspace.as_ref(app);
+        let terminal_project = terminal_session.and_then(|session| {
+            let tab_hosting_session = |workspace: &Self| {
+                workspace
+                    .tabs
+                    .iter()
+                    .find(|tab| {
+                        tab.pane_group
+                            .as_ref(app)
+                            .find_terminal_pane_by_session_uuid(session.as_bytes())
+                            .is_some()
+                    })
+                    .map(|tab| tab.workspace_tab_id.clone())
+            };
+            let workspace_tab_id = tab_hosting_session(self).or_else(|| {
+                self.other_workspaces(app)
+                    .iter()
+                    .filter_map(|workspace| workspace.try_as_ref(app))
+                    .find_map(tab_hosting_session)
+            })?;
+            let (project_id, _) = model.tab_membership(&workspace_tab_id)?;
+            Some(project_id)
+        });
+        terminal_project.or_else(|| model.selected_project())
     }
 
     fn submit_local_workspace_change(
@@ -2940,6 +3378,7 @@ impl Workspace {
             }
             ctx.notify();
         });
+        self.refresh_stale_local_project_paths(ctx);
         ctx.notify();
 
         self.restore_selected_local_workspace_tab(ctx);
@@ -2967,6 +3406,9 @@ impl Workspace {
             self.set_local_workspace_containers_open(false, ctx);
             self.set_local_workspace_designs_open(false, ctx);
             self.set_local_workspace_environments_open(false, ctx);
+            self.set_local_workspace_usage_open(false, ctx);
+            self.set_local_workspace_archive_open(false, ctx);
+            self.set_local_workspace_copies_open(false, ctx);
             #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
             self.refresh_selected_local_workspace_git(ctx);
         } else {
@@ -3020,6 +3462,8 @@ impl Workspace {
                 branches: self.local_workspace_git_branches.clone(),
                 history: self.local_workspace_git_history.clone(),
                 stashes: self.local_workspace_git_stashes.clone(),
+                movements: self.local_workspace_git_movements.clone(),
+                conflicts: self.local_workspace_git_conflicts.clone(),
                 remote_branches: self.local_workspace_git_remote_branches.clone(),
                 merging: self.local_workspace_git_merging,
                 remotes: self.local_workspace_git_remotes.clone(),
@@ -3081,6 +3525,8 @@ impl Workspace {
                         self.local_workspace_git_branches.clear();
                         self.local_workspace_git_history.clear();
                         self.local_workspace_git_stashes.clear();
+                        self.local_workspace_git_movements.clear();
+                        self.local_workspace_git_conflicts.clear();
                         self.local_workspace_git_remote_branches.clear();
                         self.local_workspace_git_merging = None;
                         self.local_workspace_git_remotes.clear();
@@ -3197,6 +3643,8 @@ impl Workspace {
             branches,
             history,
             stashes,
+            movements,
+            conflicts,
             remote_branches,
             merging,
             remotes,
@@ -3214,6 +3662,8 @@ impl Workspace {
         self.local_workspace_git_branches = branches;
         self.local_workspace_git_history = history;
         self.local_workspace_git_stashes = stashes;
+        self.local_workspace_git_movements = movements;
+        self.local_workspace_git_conflicts = conflicts;
         self.local_workspace_git_remote_branches = remote_branches;
         self.local_workspace_git_merging = merging;
         self.refresh_local_workspace_commit_placeholder(ctx);
@@ -3280,45 +3730,22 @@ impl Workspace {
     /// Commits, then pulls and pushes the branch, like VS Code's "Commit & Sync".
     #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
     fn run_local_workspace_git_commit_and_sync(&mut self, ctx: &mut ViewContext<Self>) {
-        let message = self
-            .local_workspace_commit_input
-            .as_ref(ctx)
-            .buffer_text(ctx)
-            .trim()
-            .to_owned();
-        if message.is_empty() {
-            self.local_workspace_git_error =
-                Some(crate::local_git::GitError::EmptyCommitMessage.to_string());
-            ctx.notify();
-            return;
-        }
-        let Some(HeadState::Branch(branch)) = self
-            .local_workspace_git_status
-            .as_ref()
-            .map(|status| status.head.clone())
-        else {
+        if !matches!(
+            self.local_workspace_git_status
+                .as_ref()
+                .map(|status| &status.head),
+            Some(HeadState::Branch(_))
+        ) {
             self.local_workspace_git_error =
                 Some("Faça checkout de uma branch para sincronizar.".to_owned());
             ctx.notify();
             return;
-        };
-        let remote = self.local_workspace_git_remote();
+        }
         let commit_all = !self.local_workspace_has_staged_changes();
-        self.local_workspace_commit_input
-            .update(ctx, |editor, ctx| {
-                editor.clear_buffer_and_reset_undo_stack(ctx);
-            });
-        self.run_local_workspace_git_task(
-            "Commit sincronizado com o remoto",
-            move |repository| async move {
-                if commit_all {
-                    crate::local_git::commit_all(&repository, &message).await?;
-                } else {
-                    crate::local_git::commit(&repository, &message, false).await?;
-                }
-                crate::local_git::pull_branch(&repository, &remote, &branch).await?;
-                crate::local_git::push_branch(&repository, &remote, &branch).await
-            },
+        self.run_local_workspace_git_commit(
+            false,
+            commit_all,
+            local_workspace::GitCommitFollowUp::Sync,
             ctx,
         );
     }
@@ -3408,6 +3835,8 @@ impl Workspace {
             self.local_workspace_git_branches.clear();
             self.local_workspace_git_history.clear();
             self.local_workspace_git_stashes.clear();
+            self.local_workspace_git_movements.clear();
+            self.local_workspace_git_conflicts.clear();
             self.local_workspace_git_remote_branches.clear();
             self.local_workspace_git_merging = None;
             self.local_workspace_git_remotes.clear();
@@ -3420,7 +3849,7 @@ impl Workspace {
         self.local_workspace_git_sync_menu = None;
         self.local_workspace_git_name_form = None;
         self.local_workspace_git_history_limit = GIT_HISTORY_LIMIT;
-        self.local_workspace_git_branch_menu = None;
+        self.local_workspace_git_ref_menu = None;
         self.local_workspace_git_create_branch_from = None;
         self.local_workspace_git_rename_branch = None;
         self.local_workspace_git_error = None;
@@ -3522,12 +3951,16 @@ impl Workspace {
                             branches,
                             history,
                             stashes,
+                            movements,
+                            conflicts,
                             remote_branches,
                             merging,
                             remotes,
                         } = snapshot;
                         workspace.local_workspace_git_remotes = remotes;
                         workspace.local_workspace_git_stashes = stashes;
+                        workspace.local_workspace_git_movements = movements;
+                        workspace.local_workspace_git_conflicts = conflicts;
                         workspace.local_workspace_git_remote_branches = remote_branches;
                         workspace.local_workspace_git_merging = merging;
                         if let Some((_, listed)) = workspace
@@ -3541,7 +3974,11 @@ impl Workspace {
                         workspace.local_workspace_git_branches = branches;
                         workspace.local_workspace_git_history = history;
                         workspace.refresh_local_workspace_commit_placeholder(ctx);
-                        workspace.local_workspace_git_error = None;
+                        // Rereading the repository must not hide why an operation failed.
+                        if workspace.local_workspace_git_read_failed {
+                            workspace.local_workspace_git_error = None;
+                        }
+                        workspace.local_workspace_git_read_failed = false;
                         workspace.local_workspace_git_diff_generation = workspace
                             .local_workspace_git_diff_generation
                             .wrapping_add(1);
@@ -3553,6 +3990,7 @@ impl Workspace {
                     Err(error) => {
                         workspace.local_workspace_git_status = None;
                         workspace.local_workspace_git_error = Some(error.to_string());
+                        workspace.local_workspace_git_read_failed = true;
                     }
                 }
                 ctx.notify();
@@ -3614,7 +4052,7 @@ impl Workspace {
         &mut self,
         amend: bool,
         all: bool,
-        push: bool,
+        follow_up: local_workspace::GitCommitFollowUp,
         ctx: &mut ViewContext<Self>,
     ) {
         let Some(repository_path) = self.local_workspace_git_path.as_deref().map(PathBuf::from)
@@ -3647,11 +4085,18 @@ impl Workspace {
             .as_ref()
             .map(|status| &status.head)
         {
-            Some(HeadState::Branch(branch)) if push => {
+            Some(HeadState::Branch(branch))
+                if follow_up != local_workspace::GitCommitFollowUp::None =>
+            {
                 Some((self.local_workspace_git_remote(), branch.clone()))
             }
             _ => None,
         };
+        let pull_first = follow_up == local_workspace::GitCommitFollowUp::Sync
+            && self
+                .local_workspace_git_branches
+                .iter()
+                .any(|branch| branch.is_current && branch.upstream.is_some());
         let generation = self.local_workspace_git_generation;
         if self.local_workspace_git_operation_pending {
             return;
@@ -3670,10 +4115,19 @@ impl Workspace {
                 } else {
                     crate::local_git::commit(&repository_path, &message, amend).await?;
                 }
+                let mut sent = Ok(());
                 if let Some((remote, branch)) = &push_for_task {
-                    crate::local_git::push_branch(&repository_path, remote, branch).await?;
+                    if pull_first {
+                        sent =
+                            crate::local_git::pull_branch(&repository_path, remote, branch).await;
+                    }
+                    if sent.is_ok() {
+                        sent =
+                            crate::local_git::push_branch(&repository_path, remote, branch).await;
+                    }
                 }
-                crate::local_git::read_status(&repository_path).await
+                let status = crate::local_git::read_status(&repository_path).await;
+                Ok::<_, crate::local_git::GitError>((status, sent))
             },
             move |workspace, result, ctx| {
                 workspace.local_workspace_git_operation = None;
@@ -3683,9 +4137,14 @@ impl Workspace {
                     return;
                 }
                 match result {
-                    Ok(status) => {
-                        workspace.local_workspace_git_status = Some(status);
-                        workspace.local_workspace_git_error = None;
+                    Ok((status, sent)) => {
+                        if let Ok(status) = status {
+                            workspace.local_workspace_git_status = Some(status);
+                        }
+                        // The commit exists: keeping the message would invite committing again.
+                        workspace.local_workspace_git_error = sent.as_ref().err().map(|error| {
+                            format!("O commit foi criado, mas não foi enviado. {error}")
+                        });
                         workspace.local_workspace_git_diff_generation = workspace
                             .local_workspace_git_diff_generation
                             .wrapping_add(1);
@@ -3699,14 +4158,18 @@ impl Workspace {
                                 editor.set_buffer_text_ignoring_undo("", ctx);
                             });
                         workspace.local_workspace_git_amend_confirmation = false;
-                        workspace.local_workspace_git_panel.note =
-                            Some(match (&push_target, committed_files) {
+                        workspace.local_workspace_git_panel.note = Some(
+                            match (
+                                push_target.as_ref().filter(|_| sent.is_ok()),
+                                committed_files,
+                            ) {
                                 (Some((remote, branch)), _) => {
                                     format!("Commit enviado para {remote}/{branch}")
                                 }
                                 (None, 1) => "1 arquivo commitado".to_owned(),
                                 (None, count) => format!("{count} arquivos commitados"),
-                            });
+                            },
+                        );
                     }
                     Err(error) => workspace.local_workspace_git_error = Some(error.to_string()),
                 }
@@ -3846,7 +4309,7 @@ impl Workspace {
             .wrapping_add(1);
         self.local_workspace_git_file_menu = None;
         self.local_workspace_git_sync_menu = None;
-        self.local_workspace_git_branch_menu = None;
+        self.local_workspace_git_ref_menu = None;
         self.local_workspace_git_panel.history_menu = None;
         self.local_workspace_git_panel.commit_menu = None;
         self.local_workspace_git_context_menu
@@ -4080,7 +4543,7 @@ impl Workspace {
                         workspace.local_workspace_git_status = Some(status);
                         workspace.local_workspace_git_branches = branches;
                         workspace.local_workspace_git_error = None;
-                        workspace.local_workspace_git_branch_menu = None;
+                        workspace.local_workspace_git_ref_menu = None;
                         workspace.local_workspace_git_diff_generation = workspace
                             .local_workspace_git_diff_generation
                             .wrapping_add(1);
@@ -4138,7 +4601,7 @@ impl Workspace {
                         workspace.local_workspace_git_status = Some(status);
                         workspace.local_workspace_git_branches = branches;
                         workspace.local_workspace_git_error = None;
-                        workspace.local_workspace_git_branch_menu = None;
+                        workspace.local_workspace_git_ref_menu = None;
                         workspace.local_workspace_git_create_branch_from = None;
                         workspace
                             .local_workspace_git_branch_name_input
@@ -4201,7 +4664,7 @@ impl Workspace {
                         workspace.local_workspace_git_status = Some(status);
                         workspace.local_workspace_git_branches = branches;
                         workspace.local_workspace_git_error = None;
-                        workspace.local_workspace_git_branch_menu = None;
+                        workspace.local_workspace_git_ref_menu = None;
                         workspace.local_workspace_git_rename_branch = None;
                         workspace
                             .local_workspace_git_branch_name_input
@@ -4250,15 +4713,16 @@ impl Workspace {
         use crate::browser::view::BrowserView;
         use crate::pane_group::BrowserPane;
 
-        let model = self.local_workspace.as_ref(ctx);
-        let Some(selected) = model.selected_project() else {
+        let Some(owner) = self.local_browser_project(terminal_session, ctx) else {
             return;
         };
-        let Some(project) = model.project(selected) else {
+        let model = self.local_workspace.as_ref(ctx);
+        let Some(project) = model.project(owner) else {
             return;
         };
         let name = project.name.clone();
-        let Some(project_id) = project_browser::ProjectId::new(selected) else {
+        let organization_id = project.organization_id;
+        let Some(project_id) = project_browser::ProjectId::new(owner) else {
             return;
         };
         // One presenter per project: a native page belongs to the window that created it. Panes
@@ -4285,6 +4749,13 @@ impl Workspace {
                         view.open_address(address, terminal_session, ctx)
                     });
                 }
+                return;
+            }
+        }
+        // New tabs join the selected project.
+        if self.local_workspace.as_ref(ctx).selected_project() != Some(owner) {
+            self.select_local_workspace(Some(organization_id), Some(owner), ctx);
+            if self.local_workspace.as_ref(ctx).selected_project() != Some(owner) {
                 return;
             }
         }
@@ -4372,7 +4843,9 @@ impl Workspace {
                 "Working Tree".to_owned()
             }
             GitDiffComparison::Commit(commit) => commit.chars().take(7).collect(),
-            GitDiffComparison::Revisions { before, after } => format!("{before} ↔ {after}"),
+            GitDiffComparison::Revisions { before, after } => {
+                format!("{} ↔ {}", short_revision(before), short_revision(after))
+            }
         };
         let title = format!(
             "{} ({label})",
@@ -4457,63 +4930,41 @@ impl Workspace {
         let Some(project_id) = self.local_workspace.as_ref(ctx).selected_project() else {
             return;
         };
-        let Some(project) = self
+        let previous_active_tab = self
             .local_workspace
             .as_ref(ctx)
             .project(project_id)
-            .cloned()
-        else {
-            return;
-        };
-        let open_tabs: Vec<i32> = project
-            .tabs
-            .iter()
-            .copied()
-            .filter(|tab_id| {
-                self.local_workspace
-                    .as_ref(ctx)
-                    .workspace_tab_id(*tab_id)
-                    .is_some_and(|identity| {
-                        self.tabs.iter().any(|tab| tab.workspace_tab_id == identity)
-                    })
-            })
-            .collect();
+            .and_then(|project| project.active_tab);
         let available_workspace_tabs: Vec<String> = self
             .tabs
             .iter()
             .map(|tab| tab.workspace_tab_id.clone())
             .collect();
-        let active_tab_id = local_workspace::preferred_open_project_tab(
+        // The project's other tabs may be open in, or about to be restored to, other windows.
+        let Some(active_tab_id) = local_workspace::preferred_open_project_tab(
             self.local_workspace.as_ref(ctx),
             project_id,
             &available_workspace_tabs,
-        );
-        if open_tabs != project.tabs || active_tab_id != project.active_tab {
+        ) else {
+            return;
+        };
+        if Some(active_tab_id) != previous_active_tab {
+            if !self.persist_local_project_tabs(project_id, Some(active_tab_id), ctx) {
+                return;
+            }
             self.local_workspace.update(ctx, |model, ctx| {
-                if let Err(error) =
-                    model.replace_project_tabs(project_id, &open_tabs, active_tab_id)
-                {
-                    log::error!("Could not reconcile local project tabs: {error:?}");
+                if let Err(error) = model.set_active_tab(project_id, Some(active_tab_id)) {
+                    log::error!("Could not update active local project tab: {error:?}");
                 }
                 ctx.notify();
             });
-            if !self.persist_local_project_tabs(project_id, active_tab_id, ctx) {
-                self.local_workspace.update(ctx, |model, ctx| {
-                    let _ =
-                        model.replace_project_tabs(project_id, &project.tabs, project.active_tab);
-                    ctx.notify();
-                });
-                return;
-            }
         }
-        let active_identity = active_tab_id
-            .and_then(|tab_id| self.local_workspace.as_ref(ctx).workspace_tab_id(tab_id))
-            .map(str::to_owned);
-        if let Some(index) = active_identity.and_then(|identity| {
-            self.tabs
-                .iter()
-                .position(|tab| tab.workspace_tab_id == identity)
-        }) {
+        let active_index = self
+            .local_workspace
+            .as_ref(ctx)
+            .workspace_tab_id(active_tab_id)
+            .and_then(|identity| self.tab_index_of(identity));
+        if let Some(index) = active_index {
             self.activate_tab(index, ctx);
         }
     }
@@ -4648,6 +5099,19 @@ impl Workspace {
             .iter()
             .position(|tab| tab.workspace_tab_id == identity)
         else {
+            let hosting_workspace = self.other_workspaces(ctx).into_iter().find(|workspace| {
+                workspace
+                    .try_as_ref(ctx)
+                    .is_some_and(|workspace| workspace.tab_index_of(identity).is_some())
+            });
+            if let Some(workspace) = hosting_workspace {
+                let window_id = workspace.window_id(ctx);
+                workspace.update(ctx, |workspace, ctx| {
+                    workspace.select_local_workspace_tab(tab_id, ctx)
+                });
+                ctx.windows().show_window_and_focus_app(window_id);
+                return;
+            }
             let project_id = self.local_workspace.as_ref(ctx).tab_owner(tab_id);
             let original = project_id.and_then(|project_id| {
                 self.local_workspace
@@ -4713,11 +5177,20 @@ impl Workspace {
         let Some(index) = reordered.iter().position(|candidate| *candidate == tab_id) else {
             return;
         };
-        let target = index as i32 + delta;
-        if !(0..reordered.len() as i32).contains(&target) {
+        let available_workspace_tabs: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|tab| tab.workspace_tab_id.clone())
+            .collect();
+        let Some(target) = local_workspace::open_neighbor_tab(
+            self.local_workspace.as_ref(ctx),
+            tab_id,
+            delta,
+            &available_workspace_tabs,
+        ) else {
             return;
-        }
-        reordered.swap(index, target as usize);
+        };
+        reordered.swap(index, target);
         self.local_workspace.update(ctx, |model, ctx| {
             let _ = model.reorder_project_tabs(project_id, &reordered);
             ctx.notify();
@@ -4940,10 +5413,30 @@ impl Workspace {
         if !changed {
             return;
         }
+        let layout: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|tab| (self.is_tab_effectively_pinned(tab), tab.group_id))
+            .collect();
+        let order = local_workspace::contiguous_tab_order(&layout);
+        let regrouped = !order.is_sorted();
+        if regrouped {
+            let mut tabs: Vec<Option<TabData>> = std::mem::take(&mut self.tabs)
+                .into_iter()
+                .map(Some)
+                .collect();
+            self.tabs = order
+                .into_iter()
+                .filter_map(|index| tabs[index].take())
+                .collect();
+        }
         if let Some(index) = active_pane_group
             .and_then(|id| self.tabs.iter().position(|tab| tab.pane_group.id() == id))
         {
             self.active_tab_index = index;
+        }
+        if regrouped {
+            self.sync_local_project_tab_order_with_window(ctx);
         }
         ctx.dispatch_global_action("workspace:save_app", ());
         ctx.notify();
@@ -5069,6 +5562,14 @@ impl Workspace {
         }
     }
 
+    /// Checks the project folders again unless a check is still running, which an unreachable share
+    /// can keep busy for long.
+    fn refresh_stale_local_project_paths(&mut self, ctx: &mut ViewContext<Self>) {
+        if !self.local_project_path_check_running {
+            self.refresh_local_project_paths(ctx);
+        }
+    }
+
     fn refresh_local_project_paths(&mut self, ctx: &mut ViewContext<Self>) {
         use futures::StreamExt;
 
@@ -5076,6 +5577,7 @@ impl Workspace {
             self.local_project_path_check_generation.wrapping_add(1);
         let generation = self.local_project_path_check_generation;
         let paths = self.local_workspace.as_ref(ctx).all_project_paths();
+        self.local_project_path_check_running = !paths.is_empty();
         if paths.is_empty() {
             return;
         }
@@ -5103,6 +5605,7 @@ impl Workspace {
             if workspace.local_project_path_check_generation != generation {
                 return;
             }
+            workspace.local_project_path_check_running = false;
             workspace.local_workspace.update(ctx, |model, ctx| {
                 for (project_id, status, branch) in statuses {
                     model.set_project_path_status(project_id, status);
@@ -7384,6 +7887,7 @@ impl Workspace {
             model_event_sender,
             local_workspace,
             local_project_path_check_generation: 0,
+            local_project_path_check_running: false,
             #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
             local_workspace_git_path: None,
             local_workspace_git_project_path: None,
@@ -7393,6 +7897,8 @@ impl Workspace {
             local_workspace_git_cache: HashMap::new(),
             local_workspace_git_discovery: None,
             local_workspace_git_stashes: Vec::new(),
+            local_workspace_git_movements: Vec::new(),
+            local_workspace_git_conflicts: Vec::new(),
             local_workspace_git_remote_branches: Vec::new(),
             local_workspace_git_merging: None,
             local_workspace_git_confirmation: None,
@@ -7413,6 +7919,12 @@ impl Workspace {
             local_workspace_designs_open: false,
             local_workspace_environments: None,
             local_workspace_environments_open: false,
+            local_workspace_usage: None,
+            local_workspace_usage_open: false,
+            local_workspace_archive: None,
+            local_workspace_archive_open: false,
+            local_workspace_copies: None,
+            local_workspace_copies_open: false,
             local_workspace_git_amend_confirmation: false,
             local_workspace_git_undo_confirmation: false,
             local_workspace_git_revert_confirmation: false,
@@ -7423,7 +7935,7 @@ impl Workspace {
             #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
             local_workspace_git_status: None,
             local_workspace_git_branches: Vec::new(),
-            local_workspace_git_branch_menu: None,
+            local_workspace_git_ref_menu: None,
             local_workspace_git_create_branch_from: None,
             local_workspace_git_rename_branch: None,
             #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
@@ -7434,6 +7946,8 @@ impl Workspace {
             local_workspace_git_diff_preview: None,
             #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
             local_workspace_git_error: None,
+            #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+            local_workspace_git_read_failed: false,
             #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
             local_workspace_git_refresh: None,
             #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
@@ -8055,6 +8569,9 @@ impl Workspace {
     ) {
         self.vertical_tabs_panel_open =
             Self::initial_vertical_tabs_panel_open(&workspace_setting, ctx);
+        let restores_window = matches!(workspace_setting, NewWorkspaceSource::Restored { .. });
+        self.local_workspace
+            .update(ctx, |model, _| model.begin_session(restores_window));
         match workspace_setting {
             NewWorkspaceSource::Empty {
                 previous_active_window,
@@ -8257,12 +8774,15 @@ impl Workspace {
                 ..
             } => {
                 self.set_is_tab_drag_preview(is_tab_drag_preview);
+                // The dragged tab replaces this placeholder.
+                self.suppress_local_project_assignment = true;
                 self.add_tab_with_pane_layout(
                     Default::default(),
                     Arc::new(HashMap::new()),
                     custom_title,
                     ctx,
                 );
+                self.suppress_local_project_assignment = false;
                 if let (Some(color), Some(tab)) = (tab_color, self.tabs.last_mut()) {
                     tab.selected_color = SelectedTabColor::Color(color);
                 }
@@ -8286,12 +8806,15 @@ impl Workspace {
                 ..
             } => {
                 self.set_is_tab_drag_preview(is_tab_drag_preview);
+                // The dragged tab replaces this placeholder.
+                self.suppress_local_project_assignment = true;
                 self.add_tab_with_pane_layout(
                     Default::default(),
                     Arc::new(HashMap::new()),
                     custom_title,
                     ctx,
                 );
+                self.suppress_local_project_assignment = false;
                 if let (Some(color), Some(tab)) = (tab_color, self.tabs.last_mut()) {
                     tab.selected_color = SelectedTabColor::Color(color);
                 }
@@ -9379,6 +9902,8 @@ impl Workspace {
             .position(|t| t.pane_group.id() == pane_group_id)
         {
             self.activate_tab(index, ctx);
+        } else {
+            self.show_environment_terminal(pane_group_id, ctx);
         }
     }
 
@@ -9469,13 +9994,25 @@ impl Workspace {
         window_id: WindowId,
         app: &'a AppContext,
     ) -> impl Iterator<Item = SessionNavigationData> + 'a {
-        self.tabs.iter().flat_map(move |tab| {
-            // Each tab has a pane group
-            let pane_group_id = tab.pane_group.id();
-            let view = tab.pane_group.as_ref(app);
+        self.tabs
+            .iter()
+            .flat_map(move |tab| {
+                // Each tab has a pane group
+                let pane_group_id = tab.pane_group.id();
+                let view = tab.pane_group.as_ref(app);
 
-            view.pane_sessions(pane_group_id, window_id, app)
-        })
+                view.pane_sessions(pane_group_id, window_id, app)
+            })
+            .chain(
+                self.environment_terminals(app)
+                    .into_iter()
+                    .flat_map(move |pane_group| {
+                        pane_group
+                            .as_ref(app)
+                            .pane_sessions(pane_group.id(), window_id, app)
+                            .collect_vec()
+                    }),
+            )
     }
 
     pub fn set_server_time(&mut self, server_time: Arc<ServerTime>) {
@@ -9519,11 +10056,11 @@ impl Workspace {
                 self.set_is_agent_management_view_open(false, ctx);
             }
 
-            // Tabs opened in the background leave the environment editor on screen.
+            // Tabs opened in the background leave the environment's screen up.
             if !self.suppress_local_project_assignment
                 && let Some(panel) = &self.local_workspace_environments
             {
-                panel.update(ctx, |panel, ctx| panel.hide_workbench(ctx));
+                panel.update(ctx, |panel, ctx| panel.hide_screen(ctx));
             }
 
             self.set_active_tab_index(index, ctx);
@@ -10217,6 +10754,8 @@ impl Workspace {
             });
             self.activate_tab_internal(index, ctx);
             ctx.notify();
+        } else {
+            self.show_environment_terminal(pane_view_locator.pane_group_id, ctx);
         }
     }
 
@@ -12073,7 +12612,10 @@ impl Workspace {
             return;
         };
         let indices: Vec<usize> = (0..self.tabs.len())
-            .filter(|i| self.tabs[*i].group_id != Some(group_id))
+            .filter(|i| {
+                self.tabs[*i].group_id != Some(group_id)
+                    && self.tabs_share_local_project(*i, first, ctx)
+            })
             .collect();
         if indices.is_empty() {
             return;
@@ -16463,8 +17005,9 @@ impl Workspace {
     }
 
     pub fn activate_last_tab(&mut self, ctx: &mut ViewContext<Self>) {
-        if self.tabs.len() > 1 {
-            let target_index = self.tabs.len() - 1;
+        if self.tabs.len() > 1
+            && let Some(target_index) = self.local_tab_cycle_scope(ctx).last().copied()
+        {
             self.activate_tab(target_index, ctx);
         }
     }
@@ -16565,7 +17108,7 @@ impl Workspace {
         }
 
         let active_tab_ordering = index.cmp(&self.active_tab_index);
-        let tab_data = self.tabs.remove(index);
+        let mut tab_data = self.tabs.remove(index);
         // Close callbacks and empty-project landing can inspect the active pane before full
         // activation below, so keep its positional index valid throughout the transition.
         self.active_tab_index = match active_tab_ordering {
@@ -16587,6 +17130,10 @@ impl Workspace {
         // Re-adopted child tabs leave no useful tab contents to restore; the
         // live pane already moved back.
         if add_to_undo_stack && !re_adopted {
+            tab_data.closed_from_project = self
+                .local_workspace
+                .as_ref(ctx)
+                .tab_membership(&removed_workspace_tab_id);
             let handle = ctx.handle();
             UndoCloseStack::handle(ctx).update(ctx, |stack, ctx| {
                 log::info!("storing data for closed tab");
@@ -16615,11 +17162,9 @@ impl Workspace {
             Ordering::Less | Ordering::Greater => {}
         }
 
-        self.remove_closed_local_workspace_tab(&removed_workspace_tab_id, ctx);
-        if let Some(panel) = &self.local_workspace_environments {
-            panel.update(ctx, |panel, ctx| {
-                panel.on_tab_closed(&removed_workspace_tab_id, ctx)
-            });
+        // A tab moving to another window stays in its project.
+        if detach_panes_for_close {
+            self.remove_closed_local_workspace_tab(&removed_workspace_tab_id, ctx);
         }
 
         ctx.dispatch_global_action("workspace:save_app", ());
@@ -16791,10 +17336,12 @@ impl Workspace {
         ctx: &mut ViewContext<Self>,
     ) {
         // Figure out what indices we want to delete for the "other tabs" case.
-        let indices_to_remove = (0..self.tabs.len()).filter(|i| *i != index);
+        let indices_to_remove: Vec<usize> = (0..self.tabs.len())
+            .filter(|i| *i != index && self.tabs_share_local_project(*i, index, ctx))
+            .collect();
 
         let tabs_closed = self.close_tabs(
-            indices_to_remove,
+            indices_to_remove.into_iter(),
             OpenDialogSource::CloseOtherTabs { tab_index: index },
             skip_confirmation,
             true,
@@ -16825,8 +17372,11 @@ impl Workspace {
             TabMovement::Left => 0..index,
             TabMovement::Right => (index + 1)..self.tabs.len(),
         };
+        let indices_to_remove: Vec<usize> = indices_to_remove
+            .filter(|i| self.tabs_share_local_project(*i, index, ctx))
+            .collect();
         let tabs_closed = self.close_tabs(
-            indices_to_remove,
+            indices_to_remove.into_iter(),
             OpenDialogSource::CloseTabsDirection {
                 tab_index: index,
                 direction,
@@ -16899,7 +17449,12 @@ impl Workspace {
     /// Update this workspace when it is reopened after being closed.
     pub fn handle_reopen(&mut self, ctx: &mut ViewContext<Self>) {
         self.sync_window_button_visibility(ctx);
-        for pane_group in self.tab_views() {
+        for pane_group in self
+            .tab_views()
+            .cloned()
+            .chain(self.environment_terminals(ctx))
+            .collect_vec()
+        {
             pane_group.update(ctx, |pane_group, ctx| {
                 pane_group.reattach_panes(ctx);
             })
@@ -16914,6 +17469,21 @@ impl Workspace {
         WorkspaceRegistry::handle(ctx).update(ctx, |registry, _| {
             registry.register(window_id, weak_handle);
         });
+
+        // Sessions saved while the window was closed dropped its tabs from their projects on disk.
+        self.local_workspace_persisted_tabs.clear();
+        let projects: HashMap<_, _> = {
+            let model = self.local_workspace.as_ref(ctx);
+            self.tabs
+                .iter()
+                .filter_map(|tab| model.tab_membership(&tab.workspace_tab_id))
+                .filter_map(|(project_id, _)| model.project(project_id))
+                .map(|project| (project.id, project.active_tab))
+                .collect()
+        };
+        for (project_id, active_tab_id) in projects {
+            self.persist_local_project_tabs(project_id, active_tab_id, ctx);
+        }
     }
 
     pub fn restore_closed_tab(
@@ -16953,9 +17523,36 @@ impl Workspace {
             self.expand_tab_group(group_id, ctx);
         }
 
+        self.reassign_reopened_tab_to_local_project(insert_index, ctx);
         self.activate_tab(insert_index, ctx);
 
         ctx.notify();
+    }
+
+    fn reassign_reopened_tab_to_local_project(
+        &mut self,
+        index: usize,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let Some((project_id, position)) = tab.closed_from_project.take() else {
+            return;
+        };
+        let workspace_tab_id = tab.workspace_tab_id.clone();
+        let assigned = self.local_workspace.update(ctx, |model, ctx| {
+            ctx.notify();
+            model.reassign_reopened_tab(&workspace_tab_id, project_id, position)
+        });
+        if let Some((project_id, tab_id)) = assigned
+            && !self.persist_local_project_tabs(project_id, Some(tab_id), ctx)
+        {
+            self.local_workspace.update(ctx, |model, ctx| {
+                let _ = model.remove_tab_from_project(project_id, tab_id);
+                ctx.notify();
+            });
+        }
     }
 
     /// Insertion index for a restored tab that is not part of an existing group.
@@ -23584,6 +24181,10 @@ impl Workspace {
                 let platform_window_is_active =
                     ctx.windows().active_window() == Some(self.window_id);
 
+                if cached_window_is_active && (did_window_change_focus || app_became_active) {
+                    self.refresh_stale_local_project_paths(ctx);
+                }
+
                 // Notify focus listeners when this window is active after either a window focus
                 // change or app reactivation while the active window stayed the same.
                 // On macOS, app activation can beat the deferred key-window update, so
@@ -24153,6 +24754,11 @@ impl Workspace {
     }
 
     pub(crate) fn focus_active_tab(&mut self, ctx: &mut ViewContext<Self>) {
+        // The tab is hidden behind the environment's screen.
+        if let Some(panel) = self.environment_screen(ctx).cloned() {
+            panel.update(ctx, |panel, ctx| panel.focus_screen(ctx));
+            return;
+        }
         // The empty project state hides the active tab, whose views may never have rendered and
         // so have no recorded ancestry: focused, they would cut the workspace out of the
         // responder chain and its bindings (like the advertised new tab shortcut) would not fire.
@@ -25882,7 +26488,7 @@ impl Workspace {
                 WorkspaceAction::ToggleNotificationMailbox {
                     select_first: false,
                 },
-                "Notifications".to_string(),
+                "Notificações".to_string(),
                 keybinding_name_to_display_string(TOGGLE_NOTIFICATION_MAILBOX_BINDING_NAME, ctx),
                 is_inbox_active,
                 false,
@@ -28526,20 +29132,30 @@ impl TypedActionView for Workspace {
                 None,
                 ctx,
             ),
-            OpenLocalWorkspaceOrganizationMenu(id) => {
+            OpenLocalWorkspaceOrganizationMenu {
+                organization_id,
+                position,
+            } => {
                 self.local_workspace.update(ctx, |model, ctx| {
-                    model.set_context_menu(Some(
-                        crate::local_workspace::model::ContextMenuTarget::Organization(*id),
-                    ));
+                    model.open_context_menu(
+                        crate::local_workspace::model::ContextMenuTarget::Organization(
+                            *organization_id,
+                        ),
+                        Some(*position),
+                    );
                     ctx.notify();
                 });
                 ctx.focus_self();
             }
-            OpenLocalWorkspaceProjectMenu(id) => {
+            OpenLocalWorkspaceProjectMenu {
+                project_id,
+                position,
+            } => {
                 self.local_workspace.update(ctx, |model, ctx| {
-                    model.set_context_menu(Some(
-                        crate::local_workspace::model::ContextMenuTarget::Project(*id),
-                    ));
+                    model.open_context_menu(
+                        crate::local_workspace::model::ContextMenuTarget::Project(*project_id),
+                        *position,
+                    );
                     ctx.notify();
                 });
                 ctx.focus_self();
@@ -28681,6 +29297,9 @@ impl TypedActionView for Workspace {
                     self.set_local_workspace_source_control_open(false, ctx);
                     self.set_local_workspace_designs_open(false, ctx);
                     self.set_local_workspace_environments_open(false, ctx);
+                    self.set_local_workspace_usage_open(false, ctx);
+                    self.set_local_workspace_archive_open(false, ctx);
+                    self.set_local_workspace_copies_open(false, ctx);
                 }
                 self.set_local_workspace_containers_open(open, ctx);
             }
@@ -28690,6 +29309,9 @@ impl TypedActionView for Workspace {
                     self.set_local_workspace_source_control_open(false, ctx);
                     self.set_local_workspace_containers_open(false, ctx);
                     self.set_local_workspace_environments_open(false, ctx);
+                    self.set_local_workspace_usage_open(false, ctx);
+                    self.set_local_workspace_archive_open(false, ctx);
+                    self.set_local_workspace_copies_open(false, ctx);
                 }
                 self.set_local_workspace_designs_open(open, ctx);
             }
@@ -28697,16 +29319,27 @@ impl TypedActionView for Workspace {
                 let open = !self.local_workspace_environments_open;
                 self.set_local_workspace_environments_open(open, ctx);
             }
-            OpenLocalEnvironmentService(launch) => {
-                self.open_local_environment_service(launch, ctx);
-            }
-            ShowLocalEnvironmentService(workspace_tab_id) => {
-                if let Some(index) = self.tab_index_of(workspace_tab_id) {
-                    self.activate_tab(index, ctx);
+            ToggleLocalWorkspaceArchive => {
+                let open = !self.local_workspace_archive_open;
+                self.set_local_workspace_archive_open(open, ctx);
+                if let Some(panel) = self.local_workspace_archive.as_ref().filter(|_| open) {
+                    panel.update(ctx, |panel, ctx| panel.focus_search(ctx));
                 }
             }
-            CloseLocalEnvironmentService(workspace_tab_id) => {
-                self.close_local_environment_service(workspace_tab_id, ctx);
+            ToggleLocalWorkspaceCopies => {
+                self.set_local_workspace_copies_open(!self.local_workspace_copies_open, ctx);
+            }
+            OpenLocalTerminalInFolder { folder, commands } => {
+                self.open_local_terminal_in_folder(folder.clone(), commands.clone(), ctx);
+            }
+            ReopenClaudeConversation { session, folder } => {
+                self.reopen_claude_conversation(session, folder, ctx);
+            }
+            ToggleLocalWorkspaceUsage => {
+                self.set_local_workspace_usage_open(!self.local_workspace_usage_open, ctx);
+            }
+            OpenLocalEnvironmentService(launch) => {
+                self.open_local_environment_service(launch, ctx);
             }
             SendToLocalProjectAgent { text, launch } => {
                 self.send_to_local_project_agent(text, *launch, ctx);
@@ -28755,7 +29388,12 @@ impl TypedActionView for Workspace {
                 #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
                 {
                     let all = !self.local_workspace_has_staged_changes();
-                    self.run_local_workspace_git_commit(false, all, true, ctx);
+                    self.run_local_workspace_git_commit(
+                        false,
+                        all,
+                        local_workspace::GitCommitFollowUp::Push,
+                        ctx,
+                    );
                 }
             }
             ToggleLocalGitStagedGroup => {
@@ -28787,6 +29425,9 @@ impl TypedActionView for Workspace {
                     }
                     local_workspace::GitPanelSection::Stashes => {
                         panel.stashes_collapsed = !panel.stashes_collapsed
+                    }
+                    local_workspace::GitPanelSection::Movements => {
+                        panel.movements_open = !panel.movements_open
                     }
                     local_workspace::GitPanelSection::Graph => {
                         panel.graph_collapsed = !panel.graph_collapsed
@@ -28858,11 +29499,11 @@ impl TypedActionView for Workspace {
                                 },
                                 ctx,
                             ),
-                        local_workspace::GitConfirmation::DropStash(index) => self
+                        local_workspace::GitConfirmation::DropStash { commit, .. } => self
                             .run_local_workspace_git_task(
                                 "Stash descartado",
                                 move |repository| async move {
-                                    crate::local_git::stash_drop(&repository, index).await
+                                    crate::local_git::stash_drop(&repository, &commit).await
                                 },
                                 ctx,
                             ),
@@ -28896,6 +29537,19 @@ impl TypedActionView for Workspace {
                                 },
                                 ctx,
                             ),
+                        local_workspace::GitConfirmation::GoBack {
+                            branch,
+                            head,
+                            before,
+                            ..
+                        } => self.run_local_workspace_git_task(
+                            "Branch voltou atrás",
+                            move |repository| async move {
+                                crate::local_git::go_back(&repository, &branch, &head, &before)
+                                    .await
+                            },
+                            ctx,
+                        ),
                         local_workspace::GitConfirmation::RemoveRemote(name) => self
                             .run_local_workspace_git_task(
                                 "Remoto removido",
@@ -28960,8 +29614,8 @@ impl TypedActionView for Workspace {
                     ctx,
                 );
             }
-            ApplyLocalGitStash { index, pop } => {
-                let (index, pop) = (*index, *pop);
+            ApplyLocalGitStash { commit, pop } => {
+                let (commit, pop) = (commit.clone(), *pop);
                 #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
                 self.run_local_workspace_git_task(
                     if pop {
@@ -28970,7 +29624,7 @@ impl TypedActionView for Workspace {
                         "Stash aplicado"
                     },
                     move |repository| async move {
-                        crate::local_git::stash_apply(&repository, index, pop).await
+                        crate::local_git::stash_apply(&repository, &commit, pop).await
                     },
                     ctx,
                 );
@@ -29004,6 +29658,7 @@ impl TypedActionView for Workspace {
                     && self.local_workspace_git_file_menu.is_none()
                     && self.local_workspace_git_sync_menu.is_none()
                     && self.local_workspace_git_panel.commit_menu.is_none()
+                    && self.local_workspace_git_ref_menu.is_none()
                     && let Some(repository) =
                         self.local_workspace_git_path.as_deref().map(PathBuf::from)
                     && let Some(selected) = self
@@ -29137,6 +29792,26 @@ impl TypedActionView for Workspace {
                     },
                     ctx,
                 );
+            }
+            ResolveLocalGitConflictBlock {
+                path,
+                block,
+                choice,
+            } => {
+                let (path, block, choice) = (PathBuf::from(path), block.clone(), *choice);
+                #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+                self.run_local_workspace_git_task(
+                    "Bloco resolvido",
+                    move |repository| async move {
+                        crate::local_git::resolve_block(&repository, &path, &block, choice).await
+                    },
+                    ctx,
+                );
+            }
+            ToggleLocalGitConflictFile(path) => {
+                let open = &mut self.local_workspace_git_panel.open_conflict;
+                *open = (open.as_ref() != Some(path)).then(|| path.clone());
+                ctx.notify();
             }
             InitLocalGitRepository => {
                 #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
@@ -29481,15 +30156,30 @@ impl TypedActionView for Workspace {
             }
             CommitLocalGit => {
                 #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
-                self.run_local_workspace_git_commit(false, false, false, ctx);
+                self.run_local_workspace_git_commit(
+                    false,
+                    false,
+                    local_workspace::GitCommitFollowUp::None,
+                    ctx,
+                );
             }
             CommitAllLocalGit => {
                 #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
-                self.run_local_workspace_git_commit(false, true, false, ctx);
+                self.run_local_workspace_git_commit(
+                    false,
+                    true,
+                    local_workspace::GitCommitFollowUp::None,
+                    ctx,
+                );
             }
             AmendLocalGitCommit => {
                 #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
-                self.run_local_workspace_git_commit(true, false, false, ctx);
+                self.run_local_workspace_git_commit(
+                    true,
+                    false,
+                    local_workspace::GitCommitFollowUp::None,
+                    ctx,
+                );
             }
             RequestUndoLocalGitCommit => {
                 self.local_workspace_git_amend_confirmation = false;
@@ -29554,6 +30244,25 @@ impl TypedActionView for Workspace {
                     self.open_local_workspace_git_diff(path, *staged, *untracked, ctx);
                 }
             }
+            OpenLocalGitRevisions {
+                repository,
+                path,
+                before,
+                after,
+            } => {
+                #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+                self.open_local_git_comparison(
+                    repository.clone(),
+                    PathBuf::from(path),
+                    crate::local_git::GitDiffComparison::Revisions {
+                        before: before.clone(),
+                        after: after.clone(),
+                    },
+                    ctx,
+                );
+                #[cfg(not(all(feature = "local_fs", not(target_family = "wasm"))))]
+                let _ = (repository, path, before, after);
+            }
             OpenLocalBrowser => {
                 #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
                 self.open_local_browser(None, None, ctx);
@@ -29586,24 +30295,30 @@ impl TypedActionView for Workspace {
                     ctx,
                 );
             }
-            OpenLocalGitBranchMenu(branch) => {
+            OpenLocalGitRefMenu { target, position } => {
                 self.dismiss_local_git_menus(ctx);
-                self.local_workspace_git_branch_menu = Some(branch.clone());
-                ctx.notify();
-            }
-            DismissLocalGitBranchMenu => {
-                self.local_workspace_git_branch_menu = None;
+                let items = local_workspace::git_ref_menu_items(
+                    target,
+                    &self.local_workspace_git_branches,
+                    &self.local_workspace_git_stashes,
+                    self.local_workspace_git_operation_pending,
+                    Appearance::as_ref(ctx).theme().ui_error_color(),
+                );
+                if !items.is_empty() {
+                    self.local_workspace_git_ref_menu = Some(*position);
+                    self.open_local_git_context_menu(items, *position, 300., ctx);
+                }
                 ctx.notify();
             }
             CheckoutLocalGitBranch(branch) => {
-                self.local_workspace_git_branch_menu = None;
+                self.local_workspace_git_ref_menu = None;
                 #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
                 self.run_local_workspace_git_checkout(branch, ctx);
                 #[cfg(not(all(feature = "local_fs", not(target_family = "wasm"))))]
                 ctx.notify();
             }
             OpenLocalGitCreateBranch(source) => {
-                self.local_workspace_git_branch_menu = None;
+                self.local_workspace_git_ref_menu = None;
                 self.local_workspace_git_rename_branch = None;
                 self.local_workspace_git_create_branch_from = Some(source.clone());
                 // The form lives in the branch list, which is closed when starting from the graph.
@@ -29624,7 +30339,7 @@ impl TypedActionView for Workspace {
                 ctx.notify();
             }
             OpenLocalGitRenameBranch(branch) => {
-                self.local_workspace_git_branch_menu = None;
+                self.local_workspace_git_ref_menu = None;
                 self.local_workspace_git_create_branch_from = None;
                 self.local_workspace_git_rename_branch = Some(branch.clone());
                 self.local_workspace_git_branch_name_input
@@ -29756,7 +30471,15 @@ impl TypedActionView for Workspace {
                 self.assign_active_tab_to_local_workspace_project(ctx)
             }
             ActivateTab(index) => self.activate_tab(*index, ctx),
-            ActivateTabByNumber(num) => self.activate_tab(num.saturating_sub(1), ctx),
+            ActivateTabByNumber(num) => {
+                if let Some(index) = self
+                    .local_tab_cycle_scope(ctx)
+                    .get(num.saturating_sub(1))
+                    .copied()
+                {
+                    self.activate_tab(index, ctx);
+                }
+            }
             SetTabShortcutModifierKey { key_code, pressed } => {
                 TabShortcutModifierState::handle(ctx).update(ctx, |state, ctx| {
                     state.set_key_held(*key_code, *pressed, ctx);
@@ -29850,7 +30573,11 @@ impl TypedActionView for Workspace {
             ToggleBlockSnackbar => self.toggle_block_snackbar(ctx),
             ToggleWelcomeTips => self.toggle_welcome_tips_visiblity(ctx),
             CloseTab(index) => self.close_tab(*index, false, true, ctx),
-            CloseActiveTab => self.close_tab(self.active_tab_index, false, true, ctx),
+            CloseActiveTab => match self.environment_screen(ctx).cloned() {
+                // The active tab is hidden behind it.
+                Some(panel) => panel.update(ctx, |panel, ctx| panel.hide_screen(ctx)),
+                None => self.close_tab(self.active_tab_index, false, true, ctx),
+            },
             CloseOtherTabs(index) => self.close_other_tabs(*index, false, ctx),
             CloseNonActiveTabs => self.close_other_tabs(self.active_tab_index, false, ctx),
             CloseTabsRight(index) => {
@@ -32671,6 +33398,10 @@ impl View for Workspace {
             let git_stashes = self.local_workspace_git_stashes.as_slice();
             #[cfg(not(all(feature = "local_fs", not(target_family = "wasm"))))]
             let git_stashes: &[crate::local_git::LocalStash] = &[];
+            #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+            let git_movements = self.local_workspace_git_movements.as_slice();
+            #[cfg(not(all(feature = "local_fs", not(target_family = "wasm"))))]
+            let git_movements: &[crate::local_git::BranchMovement] = &[];
             let remote_branches: Vec<String> = self
                 .local_workspace_git_remote_branches
                 .iter()
@@ -32718,6 +33449,8 @@ impl View for Workspace {
                         operation_pending: git_operation_pending,
                         panel: &self.local_workspace_git_panel,
                         stashes: git_stashes,
+                        movements: git_movements,
+                        conflicts: &self.local_workspace_git_conflicts,
                         remote_branches: &remote_branches,
                         merging: git_merging,
                         commit_files,
@@ -32764,15 +33497,33 @@ impl View for Workspace {
                     .map(|panel| ChildView::new(panel).finish()),
                 self.local_workspace_environments
                     .as_ref()
-                    .filter(|_| self.local_workspace_environments_open)
+                    .filter(|panel| {
+                        self.local_workspace_environments_open && !panel.as_ref(app).has_screen()
+                    })
                     .map(|panel| ChildView::new(panel).finish()),
-                self.local_workspace_environments
+                self.local_workspace_usage
                     .as_ref()
-                    .and_then(|panel| panel.as_ref(app).shown_workbench())
-                    .map(|workbench| ChildView::new(workbench).finish()),
+                    .filter(|_| self.local_workspace_usage_open)
+                    .map(|panel| ChildView::new(panel).finish()),
+                self.local_workspace_archive
+                    .as_ref()
+                    .filter(|_| self.local_workspace_archive_open)
+                    .map(|panel| ChildView::new(panel).finish()),
+                self.local_workspace_copies
+                    .as_ref()
+                    .filter(|_| self.local_workspace_copies_open)
+                    .map(|panel| ChildView::new(panel).finish()),
+                self.environment_screen(app)
+                    .map(|panel| ChildView::new(panel).finish()),
+                |project_id| {
+                    let panel = self.local_workspace_environments.as_ref()?;
+                    panel.as_ref(app).signal_of(project_id)
+                },
                 *TabSettings::as_ref(app).local_workspace_tabs_in_sidebar,
                 self.local_workspace_rename_editor(app),
                 self.is_settings_tab(self.active_tab_index, app),
+                app.window_bounds(&self.window_id)
+                    .map_or(1280., |bounds| bounds.width()),
             )
         };
         let mut stack = Stack::new();
@@ -33049,7 +33800,7 @@ impl View for Workspace {
                         TabContextMenuAnchor::Pointer(position) => {
                             Some(OffsetPositioning::offset_from_parent(
                                 position,
-                                ParentOffsetBounds::Unbounded,
+                                ParentOffsetBounds::WindowByPosition,
                                 ParentAnchor::TopLeft,
                                 ChildAnchor::TopLeft,
                             ))
@@ -33082,18 +33833,11 @@ impl View for Workspace {
                     // The selection menu is never opened via the kebab button.
                     TabContextMenuAnchor::VerticalTabsKebab => Vector2F::zero(),
                 };
-                // Vertical-tabs anchors against the window; the horizontal tab
-                // bar uses unbounded positioning to match the single-tab menu.
-                let bounds = if is_vertical {
-                    ParentOffsetBounds::WindowByPosition
-                } else {
-                    ParentOffsetBounds::Unbounded
-                };
                 stack.add_positioned_overlay_child(
                     ChildView::new(&self.tab_right_click_menu).finish(),
                     OffsetPositioning::offset_from_parent(
                         position,
-                        bounds,
+                        ParentOffsetBounds::WindowByPosition,
                         ParentAnchor::TopLeft,
                         ChildAnchor::TopLeft,
                     ),
@@ -33140,7 +33884,7 @@ impl View for Workspace {
                     tab_bar_mode.has_tab_bar().then(|| {
                         OffsetPositioning::offset_from_parent(
                             position,
-                            ParentOffsetBounds::Unbounded,
+                            ParentOffsetBounds::WindowByPosition,
                             ParentAnchor::TopLeft,
                             ChildAnchor::TopLeft,
                         )
@@ -34036,7 +34780,8 @@ impl View for Workspace {
                     .map(|(_, _, _, position)| *position)
             })
             .or(self.local_workspace_git_panel.commit_menu)
-            .or(self.local_workspace_git_sync_menu);
+            .or(self.local_workspace_git_sync_menu)
+            .or(self.local_workspace_git_ref_menu);
         if let Some(position) = git_menu_position {
             stack.add_positioned_overlay_child(
                 ChildView::new(&self.local_workspace_git_context_menu).finish(),
@@ -34050,7 +34795,16 @@ impl View for Workspace {
         }
         if let Some((tab_id, position)) = self.local_workspace_tab_menu {
             stack.add_positioned_overlay_child(
-                local_workspace::tab_menu(self.local_workspace.as_ref(app), tab_id, appearance),
+                local_workspace::tab_menu(
+                    self.local_workspace.as_ref(app),
+                    tab_id,
+                    &self
+                        .tabs
+                        .iter()
+                        .map(|tab| tab.workspace_tab_id.clone())
+                        .collect_vec(),
+                    appearance,
+                ),
                 OffsetPositioning::offset_from_parent(
                     position,
                     ParentOffsetBounds::WindowByPosition,
@@ -34197,7 +34951,12 @@ impl View for Workspace {
     /// Update this workspace when it has been closed, but may still be restored.
     fn on_window_closed(&mut self, ctx: &mut ViewContext<Self>) {
         if !self.suppress_detach_panes_on_window_close {
-            for pane_group in self.tab_views() {
+            for pane_group in self
+                .tab_views()
+                .cloned()
+                .chain(self.environment_terminals(ctx))
+                .collect_vec()
+            {
                 pane_group.update(ctx, |pane_group, ctx| {
                     pane_group.detach_panes(ctx);
                 });
@@ -34242,6 +35001,7 @@ impl Workspace {
 
         Some(TransferredTab {
             pane_group,
+            workspace_tab_id: tab.workspace_tab_id.clone(),
             color,
             custom_title,
             left_panel_open,
@@ -34298,6 +35058,7 @@ impl Workspace {
     ) {
         let TransferredTab {
             pane_group,
+            workspace_tab_id,
             color,
             draggable_state,
             ..
@@ -34313,6 +35074,7 @@ impl Workspace {
         // run is pushed past the group's last member instead.
         let index = self.clamp_past_group(index);
         let mut tab_data = TabData::new(pane_group);
+        tab_data.workspace_tab_id = workspace_tab_id;
         tab_data.selected_color = color.map_or(SelectedTabColor::Unset, SelectedTabColor::Color);
         tab_data.draggable_state = draggable_state;
         self.tabs.insert(index, tab_data);
@@ -34912,6 +35674,7 @@ impl Workspace {
                     return;
                 };
 
+                let workspace_tab_id = transferred_tab.workspace_tab_id.clone();
                 let preview_window_id = crate::root_view::create_transferred_window(
                     transferred_tab,
                     source_window_id,
@@ -34920,6 +35683,14 @@ impl Workspace {
                     true,
                     ctx,
                 );
+                if let Some(preview) = WorkspaceRegistry::as_ref(ctx).get(preview_window_id, ctx) {
+                    preview.update(ctx, |preview, ctx| {
+                        if let Some(tab) = preview.tabs.last_mut() {
+                            tab.workspace_tab_id = workspace_tab_id;
+                        }
+                        ctx.notify();
+                    });
+                }
                 ctx.set_suppress_focus_for_window(Some(preview_window_id));
 
                 CrossWindowTabDrag::handle(ctx).update(ctx, |drag, _ctx| {
@@ -35993,6 +36764,8 @@ struct LocalGitSnapshot {
     branches: Vec<LocalBranch>,
     history: Vec<crate::local_git::LocalCommit>,
     stashes: Vec<crate::local_git::LocalStash>,
+    movements: Vec<crate::local_git::BranchMovement>,
+    conflicts: Vec<crate::local_git::FileConflict>,
     remote_branches: Vec<String>,
     merging: Option<crate::local_git::PendingOperation>,
     remotes: Vec<String>,
@@ -36023,6 +36796,10 @@ async fn read_local_git_snapshot(
     let stashes = crate::local_git::read_stashes(path)
         .await
         .unwrap_or_default();
+    let conflicts = crate::local_git::read_conflicts(path, &status.conflicted);
+    let movements = crate::local_git::read_movements(path)
+        .await
+        .unwrap_or_default();
     let remote_branches = crate::local_git::read_remote_branches(path)
         .await
         .unwrap_or_default();
@@ -36032,6 +36809,8 @@ async fn read_local_git_snapshot(
         branches,
         history,
         stashes,
+        movements,
+        conflicts,
         remote_branches,
         merging,
         remotes,
@@ -36054,7 +36833,22 @@ fn append_to_gitignore(repository: &Path, path: &str) -> std::io::Result<()> {
     if needs_newline {
         writeln!(file)?;
     }
-    writeln!(file, "{path}")
+    writeln!(file, "{}", gitignore_pattern(path))
+}
+
+/// Pattern that ignores exactly `path`, which is relative to the `.gitignore` folder.
+#[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+fn gitignore_pattern(path: &str) -> String {
+    let mut pattern = String::from("/");
+    let name_end = path.trim_end_matches(' ').len();
+    for (position, character) in path.char_indices() {
+        let trailing_space = character == ' ' && position >= name_end;
+        if matches!(character, '\\' | '*' | '?' | '[') || trailing_space {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern
 }
 
 /// Where the repository chosen in each project folder is kept across restarts.

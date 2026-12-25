@@ -182,6 +182,29 @@ pub(crate) struct CreateDialog {
     project_validation_generation: u64,
     project_validation_pending: bool,
     image_selection_error: bool,
+    /// Commands still running in the tabs a removal closes.
+    running_commands: usize,
+}
+
+/// Explains what removing an organization or project closes.
+fn removal_message(kind: &CreateDialogKind, running_commands: usize) -> String {
+    let message = match kind {
+        CreateDialogKind::RemoveOrganization(_) => {
+            "As pastas continuarão no disco. Os projetos desta organização saem do terminal e as abas abertas deles serão fechadas."
+        }
+        CreateDialogKind::RemoveProject(_) => {
+            "A pasta continuará no disco. As abas abertas deste projeto serão fechadas."
+        }
+        CreateDialogKind::CreateOrganization
+        | CreateDialogKind::EditOrganization(_)
+        | CreateDialogKind::CreateProject(_)
+        | CreateDialogKind::EditProject(_) => return String::new(),
+    };
+    match running_commands {
+        0 => message.to_owned(),
+        1 => format!("{message} 1 processo em execução será encerrado."),
+        count => format!("{message} {count} processos em execução serão encerrados."),
+    }
 }
 
 impl CreateDialog {
@@ -208,9 +231,9 @@ impl CreateDialog {
                     kind_for_placeholder,
                     CreateDialogKind::CreateProject(_) | CreateDialogKind::EditProject(_)
                 ) {
-                    "Ex.: keener-api"
+                    "Ex.: loja-api"
                 } else {
-                    "Ex.: Keener"
+                    "Ex.: Loja"
                 },
                 ctx,
             );
@@ -291,7 +314,13 @@ impl CreateDialog {
             project_validation_generation: 0,
             project_validation_pending: false,
             image_selection_error: false,
+            running_commands: 0,
         }
+    }
+
+    pub(crate) fn set_running_commands(&mut self, count: usize, ctx: &mut ViewContext<Self>) {
+        self.running_commands = count;
+        ctx.notify();
     }
 
     pub(crate) fn set_project_path(&mut self, path: PathBuf, ctx: &mut ViewContext<Self>) {
@@ -1068,17 +1097,9 @@ impl View for CreateDialog {
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(14.);
         if confirmation {
-            let message = match &self.kind {
-                CreateDialogKind::RemoveOrganization(_) => {
-                    "As pastas continuarão no disco. Os projetos desta organização saem do terminal e as abas abertas deles serão fechadas."
-                }
-                CreateDialogKind::RemoveProject(_) => {
-                    "A pasta continuará no disco. As abas abertas deste projeto serão fechadas."
-                }
-                _ => "",
-            };
+            let message = removal_message(&self.kind, self.running_commands);
             body.add_child(
-                Text::new(message.to_owned(), appearance.ui_font_family(), 12.)
+                Text::new(message, appearance.ui_font_family(), 12.)
                     .with_line_height_ratio(BODY_LINE_HEIGHT / 12.)
                     .with_color(theme.sub_text_color(theme.background()).into())
                     .finish(),

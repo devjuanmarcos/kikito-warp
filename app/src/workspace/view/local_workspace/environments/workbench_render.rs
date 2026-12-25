@@ -9,7 +9,7 @@ use warpui::elements::{
 use warpui::platform::Cursor;
 
 use super::super::panel_widgets::{self as widgets, AMBER_TEXT, ButtonVariant, RED_TEXT, Tone};
-use super::super::ws_style::{fg_overlay, radius, sized_icon};
+use super::super::ws_style::{radius, sized_icon};
 use super::render::{boxed, button_row, column, padded, row, spacer};
 use super::workbench::{EnvironmentWorkbench, Field, Mode, ReadyKind, WorkbenchAction};
 use crate::appearance::Appearance;
@@ -370,7 +370,7 @@ fn detected_row(
             theme.main_text_color(background),
         )
     });
-    let check = check_box(item.selected, appearance);
+    let check = widgets::check_box(item.selected, appearance);
     let border = if item.selected {
         theme.accent()
     } else {
@@ -393,35 +393,6 @@ fn detected_row(
     .with_cursor(Cursor::PointingHand)
     .on_click(move |ctx, _, _| ctx.dispatch_typed_action(WorkbenchAction::ToggleDetected(index)))
     .finish()
-}
-
-fn check_box(on: bool, appearance: &Appearance) -> Box<dyn Element> {
-    let theme = appearance.theme();
-    let mut mark = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center);
-    if on {
-        mark.add_child(sized_icon(
-            Icon::Check,
-            theme.main_text_color(theme.accent()),
-            12.,
-        ));
-    }
-    let mut container = Container::new(mark.finish())
-        .with_uniform_padding(1.)
-        .with_border(Border::all(1.).with_border_fill(if on {
-            theme.accent()
-        } else {
-            fg_overlay(theme, 40)
-        }))
-        .with_corner_radius(radius(3.));
-    if on {
-        container = container.with_background(theme.accent());
-    }
-    ConstrainedBox::new(container.finish())
-        .with_width(16.)
-        .with_height(16.)
-        .finish()
 }
 
 fn editing(
@@ -551,11 +522,19 @@ fn service_form(
     }
     form.add_child(choices("Está pronto quando", ready, appearance));
     let timeout = field(Field::Timeout, "Espera até (segundos)", None);
-    form.add_child(if ready_kind == ReadyKind::Address {
-        two(field(Field::Address, "Endereço", None), timeout)
+    let restarts = if service.runs_as() == ServiceKind::Command || service.restarts > 0 {
+        field(
+            Field::Restarts,
+            "Se cair, reinicia até (vezes)",
+            Some("0 não reinicia. Ctrl+C no terminal dele nunca reinicia."),
+        )
     } else {
-        two(timeout, Flex::row().finish())
-    });
+        Flex::row().finish()
+    };
+    if ready_kind == ReadyKind::Address {
+        form.add_child(field(Field::Address, "Endereço", None));
+    }
+    form.add_child(two(timeout, restarts));
     form.add_child(variables(workbench, service, appearance, app));
     form.add_child(field(
         Field::ServiceInstructions,

@@ -4,8 +4,8 @@ use pathfinder_color::ColorU;
 use warp_core::ui::Icon;
 use warpui::elements::new_scrollable::{ScrollableAppearance, SingleAxisConfig};
 use warpui::elements::{
-    Border, ChildView, ConstrainedBox, Container, CrossAxisAlignment, Element, Expanded,
-    Fill as ElementFill, Hoverable, NewScrollable, ParentElement, ScrollbarWidth,
+    Border, ChildView, Container, CrossAxisAlignment, Element, Expanded, Fill as ElementFill,
+    Hoverable, NewScrollable, ParentElement, ScrollbarWidth,
 };
 use warpui::platform::Cursor;
 use warpui::{AppContext, SingletonEntity};
@@ -14,13 +14,15 @@ use super::model::{Environment, VariableKind};
 use super::variables::REDACTED;
 use super::view::{ApiClientAction, ApiClientView, EnvironmentEditor, VariableForm};
 use super::view_style::{
-    ButtonKind, button, column, dispatch, dot, fg_overlay, field, fixed_height, fixed_width, icon,
-    icon_button, label, mono, mouse_state, overline, paragraph, parse_color, radius, rgb, row,
-    spacer, strong, text_id,
+    ButtonKind, button, by_width, column, dispatch, dot, fg_overlay, field, fixed_height,
+    fixed_width, icon, icon_button, label, mono, mouse_state, overline, paragraph, parse_color,
+    radius, rgb, row, spacer, strong, text_id, wrapping_row,
 };
 use crate::appearance::Appearance;
 
 const LIST_WIDTH: f32 = 210.;
+/// Below this width the list goes above the variables, which show only name and value.
+const NARROW_ENVIRONMENTS: f32 = 780.;
 const VARIABLE_KINDS: [VariableKind; 3] = [
     VariableKind::Manual,
     VariableKind::Secret,
@@ -38,21 +40,32 @@ impl ApiClientView {
             .collection
             .as_ref()
             .and_then(|collection| collection.environment(&editor.environment));
-        let detail: Box<dyn Element> = match environment {
-            Some(environment) => self.environment_detail(appearance, editor, environment),
-            None => Container::new(paragraph(
-                appearance,
-                "Conjunto não encontrado. Escolha outro na lista.",
-                12.,
-                theme.sub_text_color(theme.background()),
-            ))
-            .with_uniform_padding(16.)
-            .finish(),
+        let detail = |narrow: bool| -> Box<dyn Element> {
+            match environment {
+                Some(environment) => {
+                    self.environment_detail(appearance, editor, environment, narrow)
+                }
+                None => Container::new(paragraph(
+                    appearance,
+                    "Conjunto não encontrado. Escolha outro na lista.",
+                    12.,
+                    theme.sub_text_color(theme.background()),
+                ))
+                .with_uniform_padding(16.)
+                .finish(),
+            }
         };
-        let mut layout = row().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        layout.add_child(self.environment_list(appearance, editor));
-        layout.add_child(Expanded::new(1., detail).finish());
-        Container::new(layout.finish())
+        let list = |narrow: bool| self.environment_list(appearance, editor, narrow);
+        let wide = row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(fixed_width(list(false), LIST_WIDTH))
+            .with_child(Expanded::new(1., detail(false)).finish())
+            .finish();
+        let narrow = column()
+            .with_child(list(true))
+            .with_child(Expanded::new(1., detail(true)).finish())
+            .finish();
+        Container::new(by_width(NARROW_ENVIRONMENTS, narrow, wide))
             .with_background(theme.background())
             .finish()
     }
@@ -61,6 +74,7 @@ impl ApiClientView {
         &self,
         appearance: &Appearance,
         editor: &EnvironmentEditor,
+        narrow: bool,
     ) -> Box<dyn Element> {
         let theme = appearance.theme();
         let mut list = column().with_spacing(2.);
@@ -137,6 +151,13 @@ impl ApiClientView {
             .with_margin_top(8.)
             .finish(),
         );
+        if narrow {
+            return Container::new(list.finish())
+                .with_uniform_padding(10.)
+                .with_background(theme.surface_1())
+                .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
+                .finish();
+        }
         list.add_child(
             Container::new(paragraph(
                 appearance,
@@ -148,15 +169,11 @@ impl ApiClientView {
             .with_padding_left(4.)
             .finish(),
         );
-        ConstrainedBox::new(
-            Container::new(list.finish())
-                .with_uniform_padding(10.)
-                .with_background(theme.surface_1())
-                .with_border(Border::right(1.).with_border_fill(theme.outline()))
-                .finish(),
-        )
-        .with_width(LIST_WIDTH)
-        .finish()
+        Container::new(list.finish())
+            .with_uniform_padding(10.)
+            .with_background(theme.surface_1())
+            .with_border(Border::right(1.).with_border_fill(theme.outline()))
+            .finish()
     }
 
     fn environment_detail(
@@ -164,10 +181,12 @@ impl ApiClientView {
         appearance: &Appearance,
         editor: &EnvironmentEditor,
         environment: &Environment,
+        narrow: bool,
     ) -> Box<dyn Element> {
         let theme = appearance.theme();
         let mut content = column();
         let mut header = row().with_spacing(8.);
+        let mut actions: Vec<Box<dyn Element>> = Vec::new();
         header.add_child(dot(parse_color(environment.color.as_deref()), 10.));
         if environment.is_base() {
             header.add_child(strong(
@@ -176,16 +195,18 @@ impl ApiClientView {
                 14.,
                 theme.main_text_color(theme.background()),
             ));
+            if narrow {
+                header.add_child(spacer());
+            }
         } else {
-            header.add_child(fixed_width(
-                field(
-                    theme,
-                    ChildView::new(&self.environment_name_editor).finish(),
-                    28.,
-                ),
-                220.,
-            ));
-            header.add_child(button(
+            let editor = ChildView::new(&self.environment_name_editor).finish();
+            let name = field(theme, editor, 28.);
+            header.add_child(if narrow {
+                Expanded::new(1., name).finish()
+            } else {
+                fixed_width(name, 180.)
+            });
+            actions.push(button(
                 appearance,
                 ("env-rename", 0),
                 "Renomear",
@@ -196,15 +217,18 @@ impl ApiClientView {
                 ApiClientAction::SaveEnvironmentName,
             ));
         }
-        header.add_child(mono(
-            appearance,
-            format!("environments/{}.yaml", environment.id),
-            11.,
-            theme.hint_text_color(theme.background()),
-        ));
-        header.add_child(spacer());
+        if !narrow {
+            let path = mono(
+                appearance,
+                format!("environments/{}.yaml", environment.id),
+                11.,
+                theme.hint_text_color(theme.background()),
+            );
+            header.extend(actions.drain(..));
+            header.add_child(Expanded::new(1., path).finish());
+        }
         if environment.id != self.active_environment {
-            header.add_child(button(
+            actions.push(button(
                 appearance,
                 ("env-activate", 0),
                 "Usar este conjunto",
@@ -216,7 +240,7 @@ impl ApiClientView {
             ));
         }
         if !environment.is_base() {
-            header.add_child(button(
+            actions.push(button(
                 appearance,
                 ("env-delete", 0),
                 "Excluir",
@@ -227,6 +251,9 @@ impl ApiClientView {
                 ApiClientAction::DeleteEnvironment,
             ));
         }
+        if !narrow {
+            header.extend(actions.drain(..));
+        }
         header.add_child(icon_button(
             theme,
             ("env-close", 0),
@@ -234,8 +261,21 @@ impl ApiClientView {
             false,
             ApiClientAction::CloseEnvironments,
         ));
+        let mut top = column();
+        top.add_child(fixed_height(header.finish(), 44.));
+        if !actions.is_empty() {
+            let actions = wrapping_row()
+                .with_spacing(8.)
+                .with_run_spacing(6.)
+                .with_children(actions);
+            top.add_child(
+                Container::new(actions.finish())
+                    .with_padding_bottom(8.)
+                    .finish(),
+            );
+        }
         content.add_child(
-            Container::new(fixed_height(header.finish(), 44.))
+            Container::new(top.finish())
                 .with_padding_left(16.)
                 .with_padding_right(12.)
                 .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
@@ -244,8 +284,8 @@ impl ApiClientView {
         if let Some(form) = &editor.form {
             content.add_child(self.variable_form(appearance, form));
         }
-        content
-            .add_child(Expanded::new(1., self.variables_table(appearance, environment)).finish());
+        let table = self.variables_table(appearance, environment, narrow);
+        content.add_child(Expanded::new(1., table).finish());
         let mut notes = row().with_spacing(8.);
         notes.add_child(icon(
             Icon::Lock,
@@ -280,6 +320,7 @@ impl ApiClientView {
         &self,
         appearance: &Appearance,
         environment: &Environment,
+        narrow: bool,
     ) -> Box<dyn Element> {
         let theme = appearance.theme();
         let sub = theme.sub_text_color(theme.background());
@@ -287,10 +328,19 @@ impl ApiClientView {
         let scope = self.preview_scope(&environment.id);
         let mut table = column();
         let mut heading = row().with_spacing(12.);
-        heading.add_child(fixed_width(overline(appearance, "Variável"), 170.));
+        let name_cell = move |cell: Box<dyn Element>| {
+            if narrow {
+                Expanded::new(0.8, cell).finish()
+            } else {
+                fixed_width(cell, 170.)
+            }
+        };
+        heading.add_child(name_cell(overline(appearance, "Variável")));
         heading.add_child(Expanded::new(1., overline(appearance, "Valor")).finish());
-        heading.add_child(fixed_width(overline(appearance, "Tipo"), 130.));
-        heading.add_child(fixed_width(overline(appearance, "Origem"), 110.));
+        if !narrow {
+            heading.add_child(fixed_width(overline(appearance, "Tipo"), 130.));
+            heading.add_child(fixed_width(overline(appearance, "Origem"), 110.));
+        }
         table.add_child(
             Container::new(fixed_height(heading.finish(), 26.))
                 .with_padding_left(8.)
@@ -351,21 +401,20 @@ impl ApiClientView {
                         theme.main_text_color(theme.background())
                     };
                     let mut line = row().with_spacing(12.);
-                    line.add_child(fixed_width(
-                        mono(appearance, name.clone(), 12., text_color),
-                        170.,
-                    ));
+                    line.add_child(name_cell(mono(appearance, name.clone(), 12., text_color)));
                     line.add_child(
                         Expanded::new(1., mono(appearance, value.clone(), 12., sub)).finish(),
                     );
-                    line.add_child(fixed_width(
-                        label(appearance, kind.label(), 11., kind_color),
-                        130.,
-                    ));
-                    line.add_child(fixed_width(
-                        label(appearance, origin.clone(), 11., hint),
-                        110.,
-                    ));
+                    if !narrow {
+                        line.add_child(fixed_width(
+                            label(appearance, kind.label(), 11., kind_color),
+                            130.,
+                        ));
+                        line.add_child(fixed_width(
+                            label(appearance, origin.clone(), 11., hint),
+                            110.,
+                        ));
+                    }
                     let mut body = Container::new(fixed_height(line.finish(), 28.))
                         .with_padding_left(8.)
                         .with_padding_right(8.)
@@ -422,7 +471,7 @@ impl ApiClientView {
         let theme = appearance.theme();
         let sub = theme.sub_text_color(theme.surface_1());
         let mut content = column().with_spacing(8.);
-        let mut kinds = row().with_spacing(6.);
+        let mut kinds = wrapping_row().with_spacing(6.).with_run_spacing(6.);
         kinds.add_child(fixed_width(label(appearance, "Tipo", 12., sub), 70.));
         for (index, kind) in VARIABLE_KINDS.into_iter().enumerate() {
             kinds.add_child(button(
@@ -440,7 +489,6 @@ impl ApiClientView {
                 ApiClientAction::SetVariableKind(kind),
             ));
         }
-        kinds.add_child(spacer());
         content.add_child(kinds.finish());
         let labeled = |text: &str, editor: Box<dyn Element>| {
             let mut line = row().with_spacing(6.);

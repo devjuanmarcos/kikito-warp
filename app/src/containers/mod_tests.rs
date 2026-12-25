@@ -352,3 +352,49 @@ fn shortens_errors_and_masks_secrets() {
     assert!(is_secret_key("STRIPE_KEY"));
     assert!(!is_secret_key("POSTGRES_DB"));
 }
+
+#[test]
+fn classifies_port_conflicts_of_newer_engines() {
+    for (binding, address) in [
+        ("for 0.0.0.0:5432:172.17.0.2:5432/tcp:", "0.0.0.0:5432"),
+        ("for [::]:5432:[fd00::2]:5432/tcp:", "[::]:5432"),
+        ("0.0.0.0:5432/tcp:", "0.0.0.0:5432"),
+        ("for 0.0.0.0:5432:", "0.0.0.0:5432"),
+    ] {
+        let error = format!(
+            "Error response from daemon: failed to set up container networking: driver failed \
+             programming external connectivity on endpoint db: failed to bind host port {binding} \
+             address already in use"
+        );
+        assert_eq!(
+            classify_failure(&error),
+            FailureKind::PortInUse(address.to_owned())
+        );
+    }
+}
+
+#[test]
+fn a_published_range_holds_each_of_its_ports() {
+    let mut range = row("faixa", Some(2), None);
+    range.container.ports = parse_ports("0.0.0.0:8000-8005->8000-8005/tcp");
+    let rows = [range];
+    for port in ["8000", "8002", "8005"] {
+        assert!(
+            container_holding_port(&rows, port, "outro").is_some(),
+            "{port}"
+        );
+    }
+    for port in ["7999", "8006", "x"] {
+        assert!(
+            container_holding_port(&rows, port, "outro").is_none(),
+            "{port}"
+        );
+    }
+}
+
+#[test]
+fn unreadable_logs_are_retried_less_and_less() {
+    assert_eq!(log_retry_delay(0), Duration::ZERO);
+    assert!(log_retry_delay(1) < log_retry_delay(2));
+    assert_eq!(log_retry_delay(3), log_retry_delay(u32::MAX));
+}

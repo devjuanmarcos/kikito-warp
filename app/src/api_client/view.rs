@@ -5,12 +5,15 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use pathfinder_geometry::vector::Vector2F;
+use serde_json::Value;
 use warp_editor::content::buffer::InitialBufferState;
 use warp_editor::render::element::VerticalExpansionBehavior;
 use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::clipboard::ClipboardContent;
 use warpui::elements::{
-    ClippedScrollStateHandle, Element, Expanded, Flex, MainAxisSize, ParentElement,
+    Clipped, ClippedScrollStateHandle, CrossAxisAlignment, Element, Expanded, Flex, MainAxisSize,
+    ParentElement,
 };
 use warpui::keymap::EditableBinding;
 use warpui::platform::{FilePickerConfiguration, SaveFilePickerConfiguration};
@@ -18,20 +21,22 @@ use warpui::{
     AppContext, Entity, EntityId, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
     ViewHandle, WindowId,
 };
-use warpui_extras::secure_storage::AppContextExt;
+use warpui_extras::secure_storage::{self, AppContextExt};
 
-use super::agent;
 use super::assertions::{self, AssertionResult};
 use super::format::{self, ChatContent};
 use super::http::{self, ApiResponse, PreparedRequest, format_key_values, parse_key_values};
+use super::import::Addition;
 use super::model::{
-    ApiRequest, BASE_ENVIRONMENT_ID, BodyKind, ChainedSource, Collection, Environment,
-    HistoryEntry, HistorySource, HttpMethod, RequestAuth, RequestRef, Variable, VariableKind,
+    ApiRequest, BASE_ENVIRONMENT_ID, BodyKind, ChainedSource, Collection, ENVIRONMENT_COLORS,
+    Environment, HistoryEntry, HistorySource, HttpMethod, RequestAuth, RequestBody, RequestRef,
+    Variable, VariableKind,
 };
-use super::postman;
+use super::postman::ImportedSecret;
 use super::storage::{self, CollectionInfo};
 use super::variables::{ChainedValues, Scope, ValueSource, capture_chained};
 use super::view_style::{self, set_rendering_view};
+use super::{agent, import, postman};
 use crate::appearance::Appearance;
 use crate::code::editor::NavBarBehavior;
 use crate::code::editor::view::{CodeEditorEvent, CodeEditorRenderOptions, CodeEditorView};
@@ -44,10 +49,13 @@ use crate::pane_group::{BackingView, PaneConfiguration, PaneEvent};
 use crate::workspace::PaneViewLocator;
 
 const TOAST_DURATION: Duration = Duration::from_millis(2600);
+/// Longer messages stay for the time it takes to read them.
+const TOAST_DURATION_PER_CHAR: Duration = Duration::from_millis(60);
 /// Largest response body loaded into the viewer; the rest is only counted.
 const RESPONSE_VIEW_LIMIT: usize = 2 * 1024 * 1024;
 const DRAFT_KEY: &str = "\u{0}rascunho";
-const ENVIRONMENT_COLORS: [&str; 5] = ["#5FCB8E", "#F0C062", "#19AAD8", "#C9A2F2", "#F0705F"];
+/// How often the pane looks for changes that agents, git or an editor made to the files.
+const DISK_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 pub(crate) fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
@@ -126,6 +134,9 @@ impl AuthKind {
     }
 }
 
+/// Below this width the tree and the request take turns instead of sharing the pane.
+const NARROW_PANE: f32 = 620.;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuKind {
     Method,
@@ -137,19 +148,35 @@ pub(crate) enum MenuKind {
     AuthKind,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ApiClientAction {
     Send,
     Cancel,
     Save,
     Reload,
+    /// Shows the collection in the folder with this name.
+    SelectCollection(String),
     FocusSearch,
+    ToggleTree,
     SelectRequest(RequestRef),
+    /// Key of an unsaved request, see [`Edits`].
+    OpenDraft(String),
     /// New unsaved request in the folder with this path.
     NewRequest(String),
     ToggleFolder(String),
     OpenHistory(usize),
     ToggleMenu(MenuKind),
+    /// Opens the menu of the tree row with this id, at this offset from its top-left corner.
+    OpenRowMenu {
+        row: String,
+        offset: Vector2F,
+    },
+    /// Opens a request with `open` and, if it is the one with this key, runs `then` on it.
+    OpenThen {
+        key: String,
+        open: Box<ApiClientAction>,
+        then: Box<ApiClientAction>,
+    },
     CloseMenus,
     SetMethod(HttpMethod),
     SelectRequestTab(RequestTab),
@@ -168,8 +195,8 @@ pub(crate) enum ApiClientAction {
     RequestDelete,
     ConfirmDelete,
     CancelDelete,
-    ImportPostman,
-    ImportPostmanFile(String),
+    ImportCollection,
+    ImportCollectionFile(String),
     ExportPostman,
     OpenEnvironments,
     CloseEnvironments,
@@ -193,6 +220,37 @@ pub(super) struct Exchange {
     pub(super) at: i64,
     pub(super) environment: String,
     pub(super) assertions: Vec<AssertionResult>,
+    pub(super) is_json: bool,
+}
+
+/// What a request was when it was sent; the open one may change before the response.
+struct Sent {
+    /// Key in [`ApiClientView::exchanges`].
+    key: String,
+    reference: Option<RequestRef>,
+    request: ApiRequest,
+    prepared: PreparedRequest,
+    environment_id: String,
+    environment: String,
+}
+
+/// Edits of a request that is not open now, kept until the user comes back to it.
+pub(super) struct Edits {
+    /// Same as [`ApiClientView::exchange_key`] while the request was open.
+    pub(super) key: String,
+    /// `None` for a request that was never saved.
+    reference: Option<RequestRef>,
+    pub(super) request: ApiRequest,
+    /// The file's version the edits started from.
+    saved: Option<ApiRequest>,
+    folder: String,
+    folder_name: String,
+}
+
+impl Edits {
+    pub(super) fn is_draft(&self) -> bool {
+        self.reference.is_none()
+    }
 }
 
 pub(super) struct VariableForm {
@@ -206,6 +264,12 @@ pub(super) struct EnvironmentEditor {
     pub(super) form: Option<VariableForm>,
 }
 
+#[derive(Clone)]
+enum Field {
+    Line(ViewHandle<EditorView>),
+    Code(ViewHandle<CodeEditorView>),
+}
+
 pub(crate) struct ApiClientView {
     pub(super) view_id: EntityId,
     pub(super) window_id: WindowId,
@@ -215,11 +279,22 @@ pub(crate) struct ApiClientView {
     attached: Option<PaneViewLocator>,
 
     pub(super) collection: Option<Collection>,
+    /// Every collection of the project.
+    pub(super) collections: Vec<CollectionInfo>,
+    /// Folder of the collection to show; the first one when it is not there.
+    wanted_collection: Option<String>,
+    /// [`storage::fingerprint`] of what was last read.
+    disk_version: Option<u64>,
+    disk_poll: Option<SpawnedFutureHandle>,
     pub(super) load_error: Option<String>,
     pub(super) history: Vec<HistoryEntry>,
     pub(super) chained: ChainedValues,
+    /// Secrets stored by agents, used when the secure storage has no value.
+    local_secrets: ChainedValues,
     pub(super) active_environment: String,
     pub(super) collapsed: HashSet<String>,
+    /// Where the tree and the request do not fit side by side, whether the tree is the one shown.
+    pub(super) shows_tree: bool,
     pub(super) tree_scroll: ClippedScrollStateHandle,
     pub(super) tests_scroll: ClippedScrollStateHandle,
     pub(super) variables_scroll: ClippedScrollStateHandle,
@@ -231,6 +306,12 @@ pub(crate) struct ApiClientView {
     /// Fields of the open request that do not live in an editor (method, kinds, metadata).
     pub(super) draft: ApiRequest,
     pub(super) saved: Option<ApiRequest>,
+    /// Key of the open request while it is not saved.
+    draft_key: String,
+    last_draft: u64,
+    /// What an unsaved request looked like before the user changed it.
+    pristine: ApiRequest,
+    pub(super) edits: Vec<Edits>,
     pub(super) auth_kind: AuthKind,
 
     pub(super) search: ViewHandle<EditorView>,
@@ -249,6 +330,10 @@ pub(crate) struct ApiClientView {
     pub(super) response_tab: ResponseTab,
     pub(super) raw_body: bool,
     pub(super) open_menu: Option<MenuKind>,
+    /// Id of the tree row whose menu is open, and the menu's offset from it.
+    pub(super) row_menu: Option<(String, Vector2F)>,
+    /// Gets the focus back when the open menu closes.
+    field_before_menu: Option<Field>,
     pub(super) pending_delete: bool,
 
     sending: Option<SpawnedFutureHandle>,
@@ -272,6 +357,7 @@ struct StoredValues<'a> {
     app: &'a AppContext,
     project_key: &'a str,
     chained: &'a ChainedValues,
+    local_secrets: &'a ChainedValues,
     active_environment: &'a str,
 }
 
@@ -281,6 +367,7 @@ impl ValueSource for StoredValues<'_> {
             .secure_storage()
             .read_value(&secret_key(self.project_key, environment_id, name))
             .ok()
+            .or_else(|| self.local_secrets.get(environment_id, name).cloned())
     }
 
     fn chained(&self, name: &str) -> Option<String> {
@@ -350,11 +437,17 @@ impl ApiClientView {
             configuration,
             attached: None,
             collection: None,
+            collections: Vec::new(),
+            wanted_collection: None,
+            disk_version: None,
+            disk_poll: None,
             load_error: None,
             history: Vec::new(),
             chained: ChainedValues::default(),
+            local_secrets: ChainedValues::default(),
             active_environment: String::new(),
             collapsed: HashSet::new(),
+            shows_tree: false,
             tree_scroll: ClippedScrollStateHandle::default(),
             tests_scroll: ClippedScrollStateHandle::default(),
             variables_scroll: ClippedScrollStateHandle::default(),
@@ -362,6 +455,10 @@ impl ApiClientView {
             draft_folder: String::new(),
             draft: ApiRequest::new("Nova requisição"),
             saved: None,
+            draft_key: DRAFT_KEY.to_owned(),
+            last_draft: 0,
+            pristine: ApiRequest::new("Nova requisição"),
+            edits: Vec::new(),
             auth_kind: AuthKind::None,
             search,
             name_editor,
@@ -378,6 +475,8 @@ impl ApiClientView {
             response_tab: ResponseTab::Body,
             raw_body: false,
             open_menu: None,
+            row_menu: None,
+            field_before_menu: None,
             pending_delete: false,
             sending: None,
             generation: 0,
@@ -395,6 +494,7 @@ impl ApiClientView {
         };
         view.load_request(ApiRequest::new("Nova requisição"), ctx);
         view.reload(None, ctx);
+        view.schedule_disk_check(ctx);
         view
     }
 
@@ -481,6 +581,56 @@ impl ApiClientView {
         ctx.focus(&self.url_editor);
     }
 
+    fn focused_field(&self, app: &AppContext) -> Option<Field> {
+        let line = [
+            &self.search,
+            &self.name_editor,
+            &self.folder_editor,
+            &self.url_editor,
+            &self.auth_primary,
+            &self.auth_secondary,
+            &self.environment_name_editor,
+            &self.variable_name_editor,
+            &self.variable_value_editor,
+            &self.variable_request_editor,
+            &self.variable_path_editor,
+        ]
+        .into_iter()
+        .find(|editor| editor.is_focused(app));
+        if let Some(editor) = line {
+            return Some(Field::Line(editor.clone()));
+        }
+        [
+            &self.params_editor,
+            &self.headers_editor,
+            &self.body_editor,
+            &self.tests_editor,
+            &self.response_editor,
+        ]
+        .into_iter()
+        .find(|editor| editor.is_focused(app))
+        .map(|editor| Field::Code(editor.clone()))
+    }
+
+    /// Takes the focus from the field in use: its own Escape binding runs before the menu's.
+    fn focus_menu(&mut self, ctx: &mut ViewContext<Self>) {
+        if let Some(field) = self.focused_field(ctx) {
+            self.field_before_menu = Some(field);
+        }
+        ctx.focus_self();
+    }
+
+    fn close_menus(&mut self, ctx: &mut ViewContext<Self>) {
+        self.open_menu = None;
+        self.row_menu = None;
+        match self.field_before_menu.take() {
+            Some(Field::Line(editor)) => ctx.focus(&editor),
+            Some(Field::Code(editor)) => ctx.focus(&editor),
+            None => {}
+        }
+        ctx.notify();
+    }
+
     fn project_key(&self) -> String {
         self.project_path.to_string_lossy().to_lowercase()
     }
@@ -510,6 +660,7 @@ impl ApiClientView {
             app,
             project_key: &project_key,
             chained: &self.chained,
+            local_secrets: &self.local_secrets,
             active_environment: &self.active_environment,
         };
         Scope::build(
@@ -523,7 +674,7 @@ impl ApiClientView {
         self.selected
             .as_ref()
             .map(RequestRef::key)
-            .unwrap_or_else(|| DRAFT_KEY.to_owned())
+            .unwrap_or_else(|| self.draft_key.clone())
     }
 
     pub(super) fn current_exchange(&self) -> Option<&Exchange> {
@@ -574,8 +725,80 @@ impl ApiClientView {
 
     pub(super) fn is_dirty(&self, app: &AppContext) -> bool {
         match &self.saved {
-            Some(saved) => *saved != self.current_request(app),
+            Some(saved) => as_edited(saved) != self.current_request(app),
             None => true,
+        }
+    }
+
+    /// Call before opening another request.
+    fn keep_edits(&mut self, app: &AppContext) {
+        let key = self.exchange_key();
+        let request = self.current_request(app);
+        if as_edited(self.saved.as_ref().unwrap_or(&self.pristine)) == request {
+            if self.selected.is_none() {
+                self.exchanges.remove(&key);
+            }
+            return;
+        }
+        self.edits.push(Edits {
+            key,
+            reference: self.selected.clone(),
+            request,
+            saved: self.saved.clone(),
+            folder: self.draft_folder.clone(),
+            folder_name: self.folder_editor.as_ref(app).buffer_text(app),
+        });
+    }
+
+    fn take_edits(&mut self, key: &str) -> Option<Edits> {
+        let index = self.edits.iter().position(|edits| edits.key == key)?;
+        Some(self.edits.remove(index))
+    }
+
+    fn folder_name_of(&self, path: &str) -> String {
+        self.collection
+            .as_ref()
+            .and_then(|collection| collection.folders.iter().find(|f| f.path == path))
+            .map(|folder| folder.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// Turns the open request into an unsaved one, as it is in the editors.
+    fn detach(&mut self, folder: String, ctx: &mut ViewContext<Self>) {
+        self.selected = None;
+        self.saved = None;
+        self.draft_key = self.next_draft_key();
+        let folder_name = self.folder_name_of(&folder);
+        set_line(&self.folder_editor, &folder_name, ctx);
+        self.draft_folder = folder;
+    }
+
+    fn next_draft_key(&mut self) -> String {
+        self.last_draft += 1;
+        format!("{DRAFT_KEY}{}", self.last_draft)
+    }
+
+    /// Edits of files that are gone go on as unsaved requests.
+    fn detach_missing_edits(&mut self) {
+        for index in 0..self.edits.len() {
+            let Some(reference) = self.edits[index].reference.clone() else {
+                continue;
+            };
+            let exists = self
+                .collection
+                .as_ref()
+                .is_some_and(|collection| collection.request(&reference).is_some());
+            if exists {
+                continue;
+            }
+            let key = self.next_draft_key();
+            let folder_name = self.folder_name_of(&reference.folder);
+            let edits = &mut self.edits[index];
+            edits.key = key;
+            edits.reference = None;
+            edits.saved = None;
+            edits.folder = reference.folder;
+            edits.folder_name = folder_name;
         }
     }
 
@@ -637,25 +860,124 @@ impl ApiClientView {
     fn reload(&mut self, select: Option<RequestRef>, ctx: &mut ViewContext<Self>) {
         let project = self.project_path.clone();
         let name = self.project_name.clone();
+        let wanted = self.wanted_collection.clone();
+        let slug = wanted.clone();
         ctx.spawn(
             async move {
-                (
-                    storage::load_collection(&project, &name),
+                // Taken before reading, so a change made meanwhile is noticed later.
+                let version = storage::fingerprint(&project);
+                let values = (
                     storage::load_history(&project),
                     storage::load_chained_values(&project),
-                )
+                    storage::load_local_secrets(&project),
+                );
+                let collections = storage::list_collections(&project).unwrap_or_default();
+                let collection =
+                    storage::load_collection_or_first(&project, &name, slug.as_deref());
+                (version, values, collections, collection)
             },
-            move |view, (collection, history, chained), ctx| {
-                view.history = history;
-                view.chained = chained;
+            move |view, (version, values, collections, collection), ctx| {
+                if view.wanted_collection != wanted {
+                    return;
+                }
+                view.disk_version = Some(version);
+                (view.history, view.chained, view.local_secrets) = values;
+                view.collections = collections;
                 match collection {
                     Ok(collection) => {
                         view.load_error = None;
+                        view.wanted_collection = Some(collection.slug.clone());
                         view.apply_collection(collection, select, ctx);
                     }
                     Err(error) => view.load_error = Some(format!("{error:#}")),
                 }
                 ctx.notify();
+            },
+        );
+    }
+
+    fn schedule_disk_check(&mut self, ctx: &mut ViewContext<Self>) {
+        self.disk_poll = Some(ctx.spawn(Timer::after(DISK_POLL_INTERVAL), |view, _, ctx| {
+            if view.attached.is_some() {
+                view.check_disk(ctx);
+            } else {
+                view.schedule_disk_check(ctx);
+            }
+        }));
+    }
+
+    /// Reloads if the files are not the ones last read.
+    fn check_disk(&mut self, ctx: &mut ViewContext<Self>) {
+        let project = self.project_path.clone();
+        self.disk_poll = Some(ctx.spawn(
+            async move { storage::fingerprint(&project) },
+            |view, version, ctx| {
+                if view.disk_version != Some(version) {
+                    view.reload(None, ctx);
+                }
+                view.schedule_disk_check(ctx);
+            },
+        ));
+    }
+
+    fn select_collection(&mut self, slug: String, ctx: &mut ViewContext<Self>) {
+        self.close_menus(ctx);
+        if self
+            .collection
+            .as_ref()
+            .is_some_and(|collection| collection.slug == slug)
+        {
+            return;
+        }
+        // Another collection may have a file with the same name, and the edits would go to it.
+        if self.edits.iter().any(|edits| !edits.is_draft())
+            || self.selected.is_some() && self.is_dirty(ctx)
+        {
+            self.show_toast(
+                "Salve ou descarte as mudanças das requisições antes de trocar de coleção.",
+                ctx,
+            );
+            return;
+        }
+        self.abort_send();
+        self.keep_edits(ctx);
+        for draft in &mut self.edits {
+            draft.folder.clear();
+        }
+        self.pristine = self.current_request(ctx);
+        self.detach(String::new(), ctx);
+        self.exchanges.clear();
+        self.collapsed.clear();
+        self.environments = None;
+        self.collection = None;
+        self.wanted_collection = Some(slug);
+        self.reload(None, ctx);
+        ctx.notify();
+    }
+
+    /// Drops the agents' copy of a secret the user replaced or deleted.
+    fn forget_local_secret(
+        &mut self,
+        environment_id: &str,
+        name: &str,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.local_secrets.get(environment_id, name).is_none() {
+            return;
+        }
+        self.local_secrets.remove(environment_id, name);
+        let project = self.project_path.clone();
+        let (environment_id, name) = (environment_id.to_owned(), name.to_owned());
+        ctx.spawn(
+            async move {
+                storage::update_local_secrets(&project, |secrets| {
+                    secrets.remove(&environment_id, &name);
+                })
+            },
+            |_, result, _| {
+                if let Err(error) = result {
+                    log::warn!("Falha ao remover segredo local da API: {error:#}");
+                }
             },
         );
     }
@@ -668,9 +990,7 @@ impl ApiClientView {
     ) {
         if collection.environment(&self.active_environment).is_none() {
             self.active_environment = collection
-                .environment("local")
-                .or_else(|| collection.environments.iter().find(|env| !env.is_base()))
-                .or_else(|| collection.environments.first())
+                .default_environment()
                 .map(|env| env.id.clone())
                 .unwrap_or_else(|| BASE_ENVIRONMENT_ID.to_owned());
         }
@@ -681,18 +1001,39 @@ impl ApiClientView {
             .next()
             .map(|stored| stored.reference.clone());
         let was_loaded = self.collection.is_some();
+        let dirty = self.is_dirty(ctx);
         let target = select.or_else(|| self.selected.clone());
         let stored = target
             .as_ref()
             .and_then(|reference| collection.request(reference).cloned());
         self.collection = Some(collection);
+        self.detach_missing_edits();
         match stored {
             Some(stored) if self.selected.as_ref() == Some(&stored.reference) => {
-                // Same request still open: keep the editors (and any unsaved edits).
-                self.saved = Some(stored.request);
+                // Unsaved edits keep the version they started from, so saving them notices that
+                // the file has another one.
+                if !dirty && self.saved.as_ref() != Some(&stored.request) {
+                    self.open_stored(stored.reference, stored.request, ctx);
+                }
             }
-            Some(stored) => self.open_stored(stored.reference, stored.request, ctx),
+            Some(stored) => {
+                self.keep_edits(ctx);
+                self.open_stored(stored.reference, stored.request, ctx);
+            }
             None if was_loaded && self.selected.is_none() => {}
+            None if was_loaded && dirty => {
+                let folder = self
+                    .selected
+                    .as_ref()
+                    .map(|reference| reference.folder.clone())
+                    .unwrap_or_default();
+                self.detach(folder, ctx);
+                self.pristine = ApiRequest::default();
+                self.show_toast(
+                    "O arquivo da requisição não existe mais: suas mudanças viraram um rascunho.",
+                    ctx,
+                );
+            }
             None => match first {
                 Some(reference) => {
                     if let Some(stored) = self
@@ -700,6 +1041,7 @@ impl ApiClientView {
                         .as_ref()
                         .and_then(|collection| collection.request(&reference).cloned())
                     {
+                        self.keep_edits(ctx);
                         self.open_stored(stored.reference, stored.request, ctx);
                     }
                 }
@@ -714,25 +1056,45 @@ impl ApiClientView {
         request: ApiRequest,
         ctx: &mut ViewContext<Self>,
     ) {
+        let edits = self.take_edits(&reference.key());
         self.selected = Some(reference);
-        self.saved = Some(request.clone());
+        let (saved, request) = match edits {
+            Some(Edits {
+                saved: Some(saved),
+                request,
+                ..
+            }) => (saved, request),
+            Some(Edits { saved: None, .. }) | None => (request.clone(), request),
+        };
+        self.saved = Some(saved);
         self.load_request(request, ctx);
     }
 
     fn start_draft(&mut self, folder: String, ctx: &mut ViewContext<Self>) {
-        self.exchanges.remove(DRAFT_KEY);
+        self.keep_edits(ctx);
+        self.open_blank(folder, ctx);
+    }
+
+    fn open_blank(&mut self, folder: String, ctx: &mut ViewContext<Self>) {
+        self.detach(folder, ctx);
+        self.pristine = ApiRequest::new("Nova requisição");
+        self.load_request(self.pristine.clone(), ctx);
+        ctx.focus(&self.url_editor);
+    }
+
+    fn open_draft(&mut self, key: &str, ctx: &mut ViewContext<Self>) {
+        let Some(edits) = self.take_edits(key) else {
+            return;
+        };
+        self.keep_edits(ctx);
         self.selected = None;
         self.saved = None;
-        let folder_name = self
-            .collection
-            .as_ref()
-            .and_then(|collection| collection.folders.iter().find(|f| f.path == folder))
-            .map(|folder| folder.name.clone())
-            .unwrap_or_default();
-        set_line(&self.folder_editor, &folder_name, ctx);
-        self.draft_folder = folder;
-        self.load_request(ApiRequest::new("Nova requisição"), ctx);
-        ctx.focus(&self.url_editor);
+        self.draft_key = edits.key;
+        self.draft_folder = edits.folder;
+        set_line(&self.folder_editor, &edits.folder_name, ctx);
+        self.pristine = ApiRequest::default();
+        self.load_request(edits.request, ctx);
+        ctx.notify();
     }
 
     fn select_request(&mut self, reference: RequestRef, ctx: &mut ViewContext<Self>) {
@@ -743,6 +1105,10 @@ impl ApiClientView {
         else {
             return;
         };
+        if self.selected.as_ref() == Some(&reference) {
+            return;
+        }
+        self.keep_edits(ctx);
         self.open_stored(stored.reference, stored.request, ctx);
         ctx.notify();
     }
@@ -758,7 +1124,7 @@ impl ApiClientView {
         if self.collection.is_none() {
             return;
         }
-        self.open_menu = None;
+        self.close_menus(ctx);
         let request = self.current_request(ctx);
         let scope = self.scope(ctx);
         let key = self.exchange_key();
@@ -774,6 +1140,7 @@ impl ApiClientView {
                         at: now(),
                         environment,
                         assertions: Vec::new(),
+                        is_json: false,
                     },
                 );
                 self.refresh_response_view(ctx);
@@ -783,35 +1150,53 @@ impl ApiClientView {
         };
         self.abort_send();
         let generation = self.generation;
-        let reference = self.selected.clone();
         let task_prepared = prepared.clone();
-        self.sending = Some(
-            ctx.spawn(http::execute(task_prepared), move |view, result, ctx| {
+        let tests = request.tests.clone();
+        let sent = Sent {
+            key,
+            reference: self.selected.clone(),
+            request,
+            prepared,
+            environment_id: self.active_environment.clone(),
+            environment,
+        };
+        self.sending = Some(ctx.spawn(
+            async move {
+                let result = http::execute(task_prepared).await;
+                let json = result.as_ref().ok().and_then(ApiResponse::json);
+                let assertions = match &result {
+                    Ok(response) => assertions::evaluate(&tests, response),
+                    Err(_) => Vec::new(),
+                };
+                (result, json, assertions)
+            },
+            move |view, (result, json, assertions), ctx| {
                 if view.generation != generation {
                     return;
                 }
                 view.sending = None;
-                view.finish_exchange(key, reference, request, prepared, environment, result, ctx);
-            }),
-        );
+                view.finish_exchange(sent, result, json, assertions, ctx);
+            },
+        ));
         ctx.notify();
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn finish_exchange(
         &mut self,
-        key: String,
-        reference: Option<RequestRef>,
-        request: ApiRequest,
-        prepared: PreparedRequest,
-        environment: String,
+        sent: Sent,
         result: Result<ApiResponse, String>,
+        json: Option<Value>,
+        assertions: Vec<AssertionResult>,
         ctx: &mut ViewContext<Self>,
     ) {
-        let assertions = match &result {
-            Ok(response) => assertions::evaluate(&request.tests, response),
-            Err(_) => Vec::new(),
-        };
+        let Sent {
+            key,
+            reference,
+            request,
+            prepared,
+            environment_id,
+            environment,
+        } = sent;
         let entry = HistoryEntry {
             method: request.method,
             url: request.url.clone(),
@@ -823,27 +1208,25 @@ impl ApiClientView {
             request: reference.as_ref().map(RequestRef::key),
             source: HistorySource::User,
         };
-        if let (Ok(response), Some(reference), Some(collection)) =
-            (&result, &reference, &self.collection)
-            && let Some(json) = response.json()
+        if let (Some(json), Some(reference), Some(collection)) =
+            (&json, &reference, &self.collection)
         {
             let layers: Vec<&Environment> = [
                 collection.base_environment(),
-                collection.environment(&self.active_environment),
+                collection.environment(&environment_id),
             ]
             .into_iter()
             .flatten()
             .collect();
-            let captured = capture_chained(&layers, &reference.key(), &json);
+            let captured = capture_chained(&layers, &reference.key(), json);
             if !captured.is_empty() {
                 let names: Vec<String> = captured.iter().map(|(name, _)| name.clone()).collect();
-                for (name, value) in captured {
-                    self.chained.set(&self.active_environment, &name, value);
+                for (name, value) in &captured {
+                    self.chained.set(&environment_id, name, value.clone());
                 }
                 let project = self.project_path.clone();
-                let values = self.chained.clone();
                 ctx.spawn(
-                    async move { storage::save_chained_values(&project, &values) },
+                    async move { storage::save_captured(&project, &environment_id, captured) },
                     |_, result, _| {
                         if let Err(error) = result {
                             log::warn!("Falha ao salvar variáveis encadeadas: {error:#}");
@@ -861,6 +1244,7 @@ impl ApiClientView {
                 at: now(),
                 environment,
                 assertions,
+                is_json: json.is_some(),
             },
         );
         let project = self.project_path.clone();
@@ -913,6 +1297,12 @@ impl ApiClientView {
                         }
                         text.truncate(end);
                         text.push_str("\n… (resposta cortada na visualização)");
+                        if response.truncated {
+                            text.push_str(&format!(
+                                "\n… (o download parou em {})",
+                                format::size(http::BODY_LIMIT)
+                            ));
+                        }
                     }
                     match (self.raw_body, format::pretty_json(&text)) {
                         (false, Some(pretty)) => (pretty, "resposta.json"),
@@ -988,7 +1378,9 @@ impl ApiClientView {
         let info = CollectionInfo::from(collection);
         let request = self.current_request(ctx);
         let project = self.project_path.clone();
+        let key = self.exchange_key();
         let existing = self.selected.clone();
+        let known = self.saved.clone();
         let folder_name = self
             .folder_editor
             .as_ref(ctx)
@@ -1005,7 +1397,16 @@ impl ApiClientView {
         ctx.spawn(
             async move {
                 let reference = match existing {
-                    Some(reference) => reference,
+                    Some(reference) => {
+                        let changed = storage::update_request(
+                            &project,
+                            &info,
+                            &reference,
+                            known.as_ref(),
+                            &request,
+                        )?;
+                        return Ok::<_, anyhow::Error>((reference, changed));
+                    }
                     None => {
                         let folder = if folder_name.is_empty() {
                             draft_folder
@@ -1023,17 +1424,38 @@ impl ApiClientView {
                     }
                 };
                 storage::save_request(&project, &info, &reference, &request)?;
-                Ok::<_, anyhow::Error>(reference)
+                Ok::<_, anyhow::Error>((reference, None))
             },
             move |view, result, ctx| match result {
-                Ok(reference) => {
-                    if view.selected.is_none()
-                        && let Some(exchange) = view.exchanges.remove(DRAFT_KEY)
+                Ok((_, Some(changed))) => {
+                    if view.exchange_key() == key {
+                        view.saved = Some(changed);
+                    } else if let Some(edits) = view.edits.iter_mut().find(|edits| edits.key == key)
                     {
+                        edits.saved = Some(changed);
+                    }
+                    view.show_toast(
+                        "O arquivo mudou enquanto você editava. Salve de novo para trocar pela \
+                         sua versão.",
+                        ctx,
+                    );
+                }
+                Ok((reference, None)) => {
+                    if let Some(exchange) = view.exchanges.remove(&key) {
                         view.exchanges.insert(reference.key(), exchange);
                     }
-                    view.selected = Some(reference.clone());
-                    view.saved = Some(saved_request);
+                    // The user may have opened another request meanwhile.
+                    if view.exchange_key() == key {
+                        view.selected = Some(reference.clone());
+                        view.saved = Some(saved_request);
+                    } else if let Some(mut edits) = view.take_edits(&key)
+                        && edits.request != saved_request
+                    {
+                        edits.key = reference.key();
+                        edits.reference = Some(reference.clone());
+                        edits.saved = Some(saved_request);
+                        view.edits.push(edits);
+                    }
                     view.show_toast(
                         format!(
                             "Salvo em {}/{}",
@@ -1066,19 +1488,25 @@ impl ApiClientView {
     fn delete_selected(&mut self, ctx: &mut ViewContext<Self>) {
         self.pending_delete = false;
         let (Some(reference), Some(info)) = (self.selected.clone(), self.collection_info()) else {
-            self.start_draft(self.draft_folder.clone(), ctx);
+            let key = self.exchange_key();
+            self.exchanges.remove(&key);
+            self.open_blank(self.draft_folder.clone(), ctx);
             return;
         };
         let project = self.project_path.clone();
         let name = self.current_request(ctx).name;
+        let deleted = reference.clone();
         ctx.spawn(
             async move { storage::delete_request(&project, &info, &reference) },
             move |view, result, ctx| match result {
                 Ok(()) => {
-                    if let Some(selected) = view.selected.take() {
-                        view.exchanges.remove(&selected.key());
+                    view.exchanges.remove(&deleted.key());
+                    view.take_edits(&deleted.key());
+                    // The user may have opened another request meanwhile.
+                    if view.selected.as_ref() == Some(&deleted) {
+                        view.pristine = view.current_request(ctx);
+                        view.detach(deleted.folder, ctx);
                     }
-                    view.saved = None;
                     view.show_toast(format!("«{name}» excluída"), ctx);
                     view.reload(None, ctx);
                 }
@@ -1109,18 +1537,21 @@ impl ApiClientView {
         ));
         request.method = entry.method;
         request.url = entry.url;
+        self.pristine = request.clone();
         self.load_request(request, ctx);
         ctx.notify();
     }
 
     pub(super) fn show_toast(&mut self, message: impl Into<String>, ctx: &mut ViewContext<Self>) {
-        self.toast = Some(message.into());
+        let message = message.into();
+        let duration = TOAST_DURATION.max(TOAST_DURATION_PER_CHAR * message.chars().count() as u32);
+        self.toast = Some(message);
         if let Some(task) = self.toast_task.take() {
             task.abort();
         }
         self.toast_task = Some(ctx.spawn(
-            async {
-                Timer::after(TOAST_DURATION).await;
+            async move {
+                Timer::after(duration).await;
             },
             |view, _, ctx| {
                 view.toast = None;
@@ -1177,8 +1608,16 @@ impl ApiClientView {
         };
         let text = response.text();
         let text = format::pretty_json(&text).unwrap_or(text);
+        let toast = if response.truncated {
+            format!(
+                "Copiado só o começo da resposta: ela passa de {}",
+                format::size(http::BODY_LIMIT)
+            )
+        } else {
+            "Resposta copiada".to_owned()
+        };
         ctx.clipboard().write(ClipboardContent::plain_text(text));
-        self.show_toast("Resposta copiada", ctx);
+        self.show_toast(toast, ctx);
     }
 
     fn copy_curl(&mut self, ctx: &mut ViewContext<Self>) {
@@ -1196,7 +1635,7 @@ impl ApiClientView {
         }
     }
 
-    fn import_postman(&mut self, ctx: &mut ViewContext<Self>) {
+    fn import_collection(&mut self, ctx: &mut ViewContext<Self>) {
         let window_id = ctx.window_id();
         let view_id = ctx.view_id();
         ctx.open_file_picker(
@@ -1207,7 +1646,7 @@ impl ApiClientView {
                     ctx.dispatch_typed_action_for_view(
                         window_id,
                         view_id,
-                        &ApiClientAction::ImportPostmanFile(path),
+                        &ApiClientAction::ImportCollectionFile(path),
                     );
                 }
             },
@@ -1215,26 +1654,60 @@ impl ApiClientView {
         );
     }
 
-    fn import_postman_file(&mut self, path: String, ctx: &mut ViewContext<Self>) {
-        let Some(collection) = self.collection.clone() else {
+    fn import_collection_file(&mut self, path: String, ctx: &mut ViewContext<Self>) {
+        if self.collection.is_none() {
             return;
-        };
+        }
         let project = self.project_path.clone();
+        let name = self.project_name.clone();
+        let slug = self.wanted_collection.clone();
         ctx.spawn(
             async move {
                 let text = std::fs::read_to_string(&path)?;
-                let imported = postman::import(&text)?;
-                let count = imported.requests.len();
-                let merged = postman::merge(&collection, imported);
-                storage::save_collection(&project, &merged)?;
-                Ok::<_, anyhow::Error>(count)
+                let document = import::read(&text)?;
+                let is_new = storage::list_collections(&project)?.is_empty();
+                let known = storage::load_collection_or_first(&project, &name, slug.as_deref())?;
+                let addition = document.add_to(&known, is_new);
+                Ok::<_, anyhow::Error>((known, addition))
             },
             |view, result, ctx| match result {
-                Ok(count) => {
-                    view.show_toast(format!("{count} requisições importadas do Postman"), ctx);
-                    view.reload(None, ctx);
-                }
+                Ok((known, addition)) => view.save_import(known, addition, ctx),
                 Err(error) => view.show_toast(format!("Importação falhou: {error:#}"), ctx),
+            },
+        );
+    }
+
+    /// Stores the secrets first, so the files never refer to a value that was lost.
+    fn save_import(&mut self, known: Collection, addition: Addition, ctx: &mut ViewContext<Self>) {
+        let Addition {
+            collection: merged,
+            secrets,
+            summary,
+        } = addition;
+        for ImportedSecret {
+            environment,
+            name,
+            value,
+        } in secrets
+        {
+            let key = secret_key(&self.project_key(), &environment, &name);
+            if let Err(error) = ctx.secure_storage().write_value(&key, &value) {
+                self.show_toast(
+                    format!("Importação falhou: não foi possível guardar {name} ({error})"),
+                    ctx,
+                );
+                return;
+            }
+        }
+        let project = self.project_path.clone();
+        ctx.spawn(
+            async move { storage::save_additions(&project, &known, &merged) },
+            move |view, result, ctx| {
+                match result {
+                    Ok(()) => view.show_toast(summary, ctx),
+                    Err(error) => view.show_toast(format!("Importação falhou: {error:#}"), ctx),
+                }
+                view.reload(None, ctx);
             },
         );
     }
@@ -1268,39 +1741,51 @@ impl ApiClientView {
         ctx.notify();
     }
 
-    fn persist_environment(&mut self, environment: Environment, ctx: &mut ViewContext<Self>) {
+    /// Saves `environment` and, once the file no longer names `replaced_secret`, forgets its value.
+    fn persist_environment(
+        &mut self,
+        environment: Environment,
+        replaced_secret: Option<String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
         let Some(collection) = &mut self.collection else {
             return;
         };
-        match collection
-            .environments
-            .iter_mut()
-            .find(|existing| existing.id == environment.id)
-        {
-            Some(existing) => *existing = environment.clone(),
-            None => {
-                collection.environments.push(environment.clone());
-                storage::sort_environments(&mut collection.environments);
-            }
-        }
+        let known = collection.environment(&environment.id).cloned();
+        set_environment(collection, environment.clone());
         let info = CollectionInfo::from(&*collection);
         let project = self.project_path.clone();
         ctx.spawn(
-            async move { storage::save_environment(&project, &info, &environment) },
-            |view, result, ctx| {
-                if let Err(error) = result {
-                    view.show_toast(
-                        format!("Não foi possível salvar as variáveis: {error:#}"),
-                        ctx,
-                    );
+            async move {
+                storage::update_environment(&project, &info, known.as_ref(), &environment)
+            },
+            move |view, result, ctx| match result {
+                Ok(merged) => {
+                    if let Some(name) = replaced_secret {
+                        let key = secret_key(&view.project_key(), &merged.id, &name);
+                        if let Err(error) = ctx.secure_storage().remove_value(&key) {
+                            log::warn!("Falha ao remover segredo da API: {error}");
+                        }
+                        view.forget_local_secret(&merged.id, &name, ctx);
+                    }
+                    if let Some(collection) = &mut view.collection
+                        && collection.environment(&merged.id).is_some()
+                    {
+                        set_environment(collection, merged);
+                    }
+                    ctx.notify();
                 }
+                Err(error) => view.show_toast(
+                    format!("Não foi possível salvar as variáveis: {error:#}"),
+                    ctx,
+                ),
             },
         );
         ctx.notify();
     }
 
     fn open_environments(&mut self, ctx: &mut ViewContext<Self>) {
-        self.open_menu = None;
+        self.close_menus(ctx);
         let environment = self.active_environment.clone();
         self.edit_environment(environment, ctx);
     }
@@ -1337,7 +1822,7 @@ impl ApiClientView {
         environment.color = Some(
             ENVIRONMENT_COLORS[collection.environments.len() % ENVIRONMENT_COLORS.len()].to_owned(),
         );
-        self.persist_environment(environment, ctx);
+        self.persist_environment(environment, None, ctx);
         self.edit_environment(id, ctx);
         ctx.focus(&self.environment_name_editor);
     }
@@ -1370,7 +1855,7 @@ impl ApiClientView {
             return;
         }
         environment.name = name;
-        self.persist_environment(environment, ctx);
+        self.persist_environment(environment, None, ctx);
         self.show_toast("Conjunto renomeado", ctx);
     }
 
@@ -1501,7 +1986,34 @@ impl ApiClientView {
         else {
             return;
         };
-        let value = self.variable_value_editor.as_ref(ctx).buffer_text(ctx);
+        let mut value = self.variable_value_editor.as_ref(ctx).buffer_text(ctx);
+        let replaced_secret = original.clone().filter(|original| {
+            *original != name
+                && environment
+                    .variable(original)
+                    .is_some_and(|variable| variable.secret)
+        });
+        if let Some(replaced) = &replaced_secret
+            && kind == VariableKind::Secret
+            && value.is_empty()
+        {
+            let key = secret_key(&self.project_key(), &environment_id, replaced);
+            match ctx.secure_storage().read_value(&key) {
+                Ok(stored) => value = stored,
+                Err(secure_storage::Error::NotFound) => {
+                    if let Some(local) = self.local_secrets.get(&environment_id, replaced) {
+                        value = local.clone();
+                    }
+                }
+                Err(error) => {
+                    self.show_toast(
+                        format!("Não foi possível ler o segredo guardado: {error}"),
+                        ctx,
+                    );
+                    return;
+                }
+            }
+        }
         let variable = match kind {
             VariableKind::Manual => Variable {
                 name: name.clone(),
@@ -1518,6 +2030,7 @@ impl ApiClientView {
                         );
                         return;
                     }
+                    self.forget_local_secret(&environment_id, &name, ctx);
                 }
                 Variable {
                     name: name.clone(),
@@ -1558,7 +2071,7 @@ impl ApiClientView {
             Some(existing) => *existing = variable,
             None => environment.variables.push(variable),
         }
-        self.persist_environment(environment, ctx);
+        self.persist_environment(environment, replaced_secret, ctx);
         if let Some(editor) = &mut self.environments {
             editor.form = None;
         }
@@ -1592,11 +2105,12 @@ impl ApiClientView {
             if let Err(error) = ctx.secure_storage().remove_value(&key) {
                 log::warn!("Falha ao remover segredo da API: {error}");
             }
+            self.forget_local_secret(&environment_id, &original, ctx);
         }
         environment
             .variables
             .retain(|variable| variable.name != original);
-        self.persist_environment(environment, ctx);
+        self.persist_environment(environment, None, ctx);
         if let Some(editor) = &mut self.environments {
             editor.form = None;
         }
@@ -1612,11 +2126,26 @@ impl ApiClientView {
             }
             ApiClientAction::Save => self.save(ctx),
             ApiClientAction::Reload => self.reload(None, ctx),
-            ApiClientAction::FocusSearch => ctx.focus(&self.search),
+            ApiClientAction::SelectCollection(slug) => self.select_collection(slug.clone(), ctx),
+            ApiClientAction::FocusSearch => {
+                self.shows_tree = true;
+                ctx.focus(&self.search);
+                ctx.notify();
+            }
+            ApiClientAction::ToggleTree => {
+                self.shows_tree = !self.shows_tree;
+                ctx.notify();
+            }
             ApiClientAction::SelectRequest(reference) => {
+                self.shows_tree = false;
                 self.select_request(reference.clone(), ctx)
             }
+            ApiClientAction::OpenDraft(key) => {
+                self.shows_tree = false;
+                self.open_draft(key, ctx)
+            }
             ApiClientAction::NewRequest(folder) => {
+                self.shows_tree = false;
                 self.start_draft(folder.clone(), ctx);
                 ctx.notify();
             }
@@ -1626,14 +2155,18 @@ impl ApiClientView {
                 }
                 ctx.notify();
             }
-            ApiClientAction::OpenHistory(index) => self.open_history(*index, ctx),
+            ApiClientAction::OpenHistory(index) => {
+                self.shows_tree = false;
+                self.open_history(*index, ctx)
+            }
             ApiClientAction::ToggleMenu(menu) => {
-                self.open_menu = if self.open_menu == Some(*menu) {
-                    None
-                } else {
-                    Some(*menu)
-                };
-                if self.open_menu == Some(MenuKind::Chat) {
+                if self.open_menu == Some(*menu) {
+                    self.close_menus(ctx);
+                    return;
+                }
+                self.open_menu = Some(*menu);
+                self.focus_menu(ctx);
+                if *menu == MenuKind::Chat {
                     let count = agent::agent_targets(ctx.window_id(), ctx).len();
                     if self.chat_target >= count {
                         self.chat_target = 0;
@@ -1641,10 +2174,20 @@ impl ApiClientView {
                 }
                 ctx.notify();
             }
-            ApiClientAction::CloseMenus => {
+            ApiClientAction::OpenRowMenu { row, offset } => {
                 self.open_menu = None;
+                self.row_menu = Some((row.clone(), *offset));
+                self.focus_menu(ctx);
                 ctx.notify();
             }
+            ApiClientAction::OpenThen { key, open, then } => {
+                self.handle_action(open, ctx);
+                // The request may be gone from the disk; `then` can delete whatever is open.
+                if self.exchange_key() == *key {
+                    self.handle_action(then, ctx);
+                }
+            }
+            ApiClientAction::CloseMenus => self.close_menus(ctx),
             ApiClientAction::SetMethod(method) => {
                 self.draft.method = *method;
                 if method.sends_body() && self.draft.body.kind == BodyKind::None {
@@ -1712,10 +2255,15 @@ impl ApiClientView {
                 self.pending_delete = false;
                 ctx.notify();
             }
-            ApiClientAction::ImportPostman => self.import_postman(ctx),
-            ApiClientAction::ImportPostmanFile(path) => self.import_postman_file(path.clone(), ctx),
+            ApiClientAction::ImportCollection => self.import_collection(ctx),
+            ApiClientAction::ImportCollectionFile(path) => {
+                self.import_collection_file(path.clone(), ctx)
+            }
             ApiClientAction::ExportPostman => self.export_postman(ctx),
-            ApiClientAction::OpenEnvironments => self.open_environments(ctx),
+            ApiClientAction::OpenEnvironments => {
+                self.shows_tree = false;
+                self.open_environments(ctx)
+            }
             ApiClientAction::CloseEnvironments => {
                 self.environments = None;
                 ctx.notify();
@@ -1744,6 +2292,52 @@ impl ApiClientView {
                 }
                 ctx.notify();
             }
+        }
+    }
+}
+
+/// `request` as the editors give it back, so the spacing of a hand-written file is not an edit.
+fn as_edited(request: &ApiRequest) -> ApiRequest {
+    let name = request.name.trim();
+    ApiRequest {
+        name: if name.is_empty() { "Sem nome" } else { name }.to_owned(),
+        url: request.url.trim().to_owned(),
+        params: parse_key_values(&format_key_values(&request.params, "="), '='),
+        headers: parse_key_values(&format_key_values(&request.headers, ": "), ':'),
+        auth: match &request.auth {
+            RequestAuth::None => RequestAuth::None,
+            RequestAuth::Bearer { token } => RequestAuth::Bearer {
+                token: token.trim().to_owned(),
+            },
+            RequestAuth::Basic { username, password } => RequestAuth::Basic {
+                username: username.trim().to_owned(),
+                password: password.clone(),
+            },
+        },
+        body: RequestBody {
+            kind: request.body.kind,
+            content: match request.body.kind {
+                BodyKind::None => String::new(),
+                BodyKind::Json | BodyKind::Text | BodyKind::Form => {
+                    request.body.content.trim_end().to_owned()
+                }
+            },
+        },
+        tests: request.tests.trim_end().to_owned(),
+        ..request.clone()
+    }
+}
+
+fn set_environment(collection: &mut Collection, environment: Environment) {
+    match collection
+        .environments
+        .iter_mut()
+        .find(|existing| existing.id == environment.id)
+    {
+        Some(existing) => *existing = environment,
+        None => {
+            collection.environments.push(environment);
+            storage::sort_environments(&mut collection.environments);
         }
     }
 }
@@ -1780,6 +2374,9 @@ impl Drop for ApiClientView {
         if let Some(task) = self.toast_task.take() {
             task.abort();
         }
+        if let Some(task) = self.disk_poll.take() {
+            task.abort();
+        }
     }
 }
 
@@ -1790,19 +2387,35 @@ impl View for ApiClientView {
 
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
         set_rendering_view(self.view_id);
-        let main: Box<dyn Element> = if self.environments.is_some() {
-            self.render_environments(app)
-        } else {
-            Flex::column()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_child(Expanded::new(0.85, self.render_request(app)).finish())
-                .with_child(Expanded::new(1., self.render_response(app)).finish())
-                .finish()
-        };
-        Flex::row()
+        let wide = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_child(self.render_sidebar(app))
-            .with_child(Expanded::new(1., main).finish())
+            .with_child(Expanded::new(1., self.render_main(app)).finish())
+            .finish();
+        let below = if self.shows_tree {
+            self.render_tree(app)
+        } else {
+            self.render_main(app)
+        };
+        let narrow = Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(self.render_narrow_bar(app))
+            .with_child(Expanded::new(1., below).finish())
+            .finish();
+        Clipped::new(view_style::by_width(NARROW_PANE, narrow, wide)).finish()
+    }
+}
+
+impl ApiClientView {
+    fn render_main(&self, app: &AppContext) -> Box<dyn Element> {
+        if self.environments.is_some() {
+            return self.render_environments(app);
+        }
+        Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_child(Expanded::new(0.85, self.render_request(app)).finish())
+            .with_child(Expanded::new(1., self.render_response(app)).finish())
             .finish()
     }
 }

@@ -7,21 +7,24 @@ use warpui::elements::{
 use warpui::platform::Cursor;
 use warpui::{AppContext, SingletonEntity};
 
+use super::super::context_menu::menu_for;
 use super::super::panel_widgets::{
     self as widgets, AMBER_DOT, AMBER_TEXT, ButtonVariant, GREEN_DOT, GREEN_TEXT, RED_BACKGROUND,
     RED_BORDER, RED_TEXT, Tone,
 };
 use super::super::ws_style::{fg_overlay, radius, sized_icon};
-use super::{ContainersAction, ContainersPanel, detail};
+use super::{ContainersAction, ContainersPanel, detail, menu};
 use crate::appearance::Appearance;
 use crate::containers::docker::{ContainerAction, DockerStatus};
 use crate::containers::{
     ContainerGroup, ContainerRow, ContainerState, ProjectRef, Scope, group_rows, primary_port,
     status_label, summary_line,
 };
+use crate::ui_components::click_menu::with_click_menu;
 
 const HEADER_HEIGHT: f32 = 40.;
 const MINIMUM_WIDTH: f32 = 300.;
+const CARD_MENU_WIDTH: f32 = 240.;
 
 pub(super) fn render(
     panel: &ContainersPanel,
@@ -808,7 +811,7 @@ fn card(
     };
     let select_id = id.clone();
     let detail_id = id.clone();
-    Hoverable::new(panel.mouse("card", &id), move |_| {
+    let card = Hoverable::new(panel.mouse("card", &id), move |_| {
         let mut card = Container::new(column.finish())
             .with_padding_left(10.)
             .with_padding_right(10.)
@@ -829,7 +832,34 @@ fn card(
     .on_double_click(move |ctx, _, _| {
         ctx.dispatch_typed_action(ContainersAction::OpenDetail(detail_id.clone()))
     })
-    .finish()
+    .finish();
+    let open_menu = panel
+        .menu
+        .as_ref()
+        .filter(|(menu_id, _)| *menu_id == id)
+        .map(|(_, offset)| {
+            let items = menu::items(row, selected, pending.is_some());
+            let menu = menu_for(
+                items,
+                None,
+                CARD_MENU_WIDTH,
+                ContainersAction::CloseMenu,
+                |action, _| action,
+                appearance,
+            );
+            (*offset, menu)
+        });
+    with_click_menu(
+        card,
+        format!("container-card:{id}"),
+        move |ctx, offset| {
+            ctx.dispatch_typed_action(ContainersAction::OpenMenu {
+                id: id.clone(),
+                offset,
+            })
+        },
+        open_menu,
+    )
 }
 
 pub(super) fn remove_confirmation(

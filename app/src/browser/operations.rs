@@ -75,6 +75,24 @@ impl BrowserCoordinator {
         self.start_metadata_operation(MetadataOperation::Create(prepared), ctx)
     }
 
+    /// Opens the blank tab an extension's panel for `anchor` is shown in.
+    pub(crate) fn open_panel_tab(
+        &mut self,
+        owner: SessionOwner,
+        anchor: BrowserTabId,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<PendingTabCreation, String> {
+        self.ensure_project_live(owner.project_id, ctx)?;
+        self.ensure_metadata_available()?;
+        let prepared = self
+            .model()
+            .map_err(str::to_owned)?
+            .prepare_open_tab(owner, "about:blank")
+            .map_err(|error| error.to_string())?;
+        self.native.panels.insert(prepared.tab_id(), anchor);
+        self.start_metadata_operation(MetadataOperation::Create(prepared), ctx)
+    }
+
     pub fn select_project_tab(
         &mut self,
         tab: BrowserTabId,
@@ -100,6 +118,15 @@ impl BrowserCoordinator {
         ctx: &mut ModelContext<Self>,
     ) -> Result<PendingTabOperation, String> {
         self.change_project_tab(tab, TabMutation::Close, ctx)
+    }
+
+    pub(crate) fn pin_project_tab(
+        &mut self,
+        tab: BrowserTabId,
+        pinned: bool,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<PendingTabOperation, String> {
+        self.change_project_tab(tab, TabMutation::Pin(pinned), ctx)
     }
 
     /// Pauses agent writes on a tab. Input still has to wait for already-issued commands to drain.
@@ -157,7 +184,7 @@ impl BrowserCoordinator {
         self.project_is_live(tab, ctx)?;
         self.ensure_metadata_available()?;
         match &mutation {
-            TabMutation::Select => {}
+            TabMutation::Select | TabMutation::Pin(_) => {}
             TabMutation::Navigate(..) | TabMutation::Close => {
                 self.state
                     .as_mut()
@@ -196,7 +223,11 @@ impl BrowserCoordinator {
             .writer
             .as_ref()
             .ok_or("Browser persistence writer is unavailable")?;
-        let saved = crate::persistence::save_project_browser(writer, operation.snapshot().clone());
+        let snapshot = operation
+            .snapshot()
+            .clone()
+            .without_panels(&self.native.panels);
+        let saved = crate::persistence::save_project_browser(writer, snapshot);
         let tab = operation.tab_id();
         let app = ctx.weak_app();
         let coordinator = ctx.handle();
@@ -248,6 +279,13 @@ impl BrowserCoordinator {
             MetadataOperation::Document(plan) => Some(plan.binding().clone()),
             MetadataOperation::Create(..) | MetadataOperation::Mutate(..) => None,
         };
+        let closing = match &operation {
+            MetadataOperation::Mutate(plan) => match plan.mutation() {
+                TabMutation::Close => Some(plan.tab_id()),
+                TabMutation::Select | TabMutation::Navigate(..) | TabMutation::Pin(_) => None,
+            },
+            MetadataOperation::Create(..) | MetadataOperation::Document(..) => None,
+        };
         let result = saved.and_then(|()| {
             self.ensure_project_live(operation.project(), ctx)?;
             let (tab, navigation) = match operation {
@@ -262,7 +300,7 @@ impl BrowserCoordinator {
                 MetadataOperation::Mutate(plan) => {
                     let navigation = match plan.mutation() {
                         TabMutation::Navigate(url) => Some(url.clone()),
-                        TabMutation::Select | TabMutation::Close => None,
+                        TabMutation::Select | TabMutation::Close | TabMutation::Pin(_) => None,
                     };
                     (
                         self.state
@@ -308,6 +346,11 @@ impl BrowserCoordinator {
             Ok(tab)
         });
         self.collect_retired_pages();
+        if let Some(tab) = closing
+            && result.is_err()
+        {
+            self.resume_native_observation(tab, ctx);
+        }
         if let Ok(tab) = &result
             && self
                 .model()
@@ -329,6 +372,15 @@ impl BrowserCoordinator {
 
     pub(super) fn collect_retired_pages(&mut self) {
         self.prune_navigation_observers();
+        if let Ok(model) = &self.state {
+            let creating = self.pending_tab;
+            self.native
+                .panels
+                .retain(|tab, _| creating == Some(*tab) || model.tab_context(*tab).is_ok());
+            self.native
+                .muted
+                .retain(|tab| model.tab_context(*tab).is_ok());
+        }
         if let (Ok(model), Some(runtime)) = (&self.state, &mut self.native.runtime) {
             let errors = runtime.collect_retired(model);
             self.native.cleanup_error = (!errors.is_empty()).then(|| errors.join("; "));

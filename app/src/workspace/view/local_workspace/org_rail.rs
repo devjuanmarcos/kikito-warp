@@ -4,7 +4,7 @@ use super::ws_style::{
     TooltipSide, draggable_state, mouse_state, neutral, reorder_draggable, tooltip, with_tooltip,
 };
 use crate::appearance::Appearance;
-use crate::local_workspace::model::{DragItem, WorkspaceModel};
+use crate::local_workspace::model::{DragItem, OrganizationId, WorkspaceModel};
 use crate::workspace::action::WorkspaceAction;
 use bytes::Bytes;
 use pathfinder_color::ColorU;
@@ -133,9 +133,7 @@ pub(super) fn render(
             false,
             organization.image_data.clone(),
             WorkspaceAction::SelectLocalWorkspaceOrganization(organization.id),
-            Some(WorkspaceAction::OpenLocalWorkspaceOrganizationMenu(
-                organization.id,
-            )),
+            Some(organization.id),
             Some(DragItem::Organization(organization.id)),
             appearance,
         );
@@ -298,7 +296,7 @@ fn rail_item(
     brand_home: bool,
     image_data: Option<Vec<u8>>,
     action: WorkspaceAction,
-    context_action: Option<WorkspaceAction>,
+    context_menu_organization: Option<OrganizationId>,
     drag_item: Option<DragItem>,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
@@ -457,9 +455,13 @@ fn rail_item(
     let mut handler = Hoverable::new(hover_state, |_| tile_stack.finish())
         .with_cursor(Cursor::PointingHand)
         .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()));
-    if let Some(context_action) = context_action {
-        handler = handler
-            .on_right_click(move |ctx, _, _| ctx.dispatch_typed_action(context_action.clone()));
+    if let Some(organization_id) = context_menu_organization {
+        handler = handler.on_right_click(move |ctx, _, position| {
+            ctx.dispatch_typed_action(WorkspaceAction::OpenLocalWorkspaceOrganizationMenu {
+                organization_id,
+                position,
+            })
+        });
     }
     let mut handler = handler.finish();
     let mut dragging = false;

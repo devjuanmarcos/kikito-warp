@@ -65,6 +65,56 @@ fn incompatible_protocol_record_is_ignored() {
     assert!(list_instances_from_dir(dir.path(), "local").is_empty());
 }
 
+fn newer_app_record() -> (InstanceRecord, serde_json::Value) {
+    let record = InstanceRecord::for_current_process(
+        Some(ControlEndpoint::localhost(4000)),
+        "local",
+        "dev.warp.WarpLocal",
+        Some("test".to_owned()),
+        crate::protocol::ActionKind::implemented_metadata(),
+    );
+    let mut json = serde_json::to_value(&record).expect("record as JSON");
+    let actions = json["actions"].as_array_mut().expect("actions");
+    let mut unknown = actions[0].clone();
+    unknown["kind"] = "surface.from_the_future".into();
+    unknown["name"] = "surface.from_the_future".into();
+    actions.push(unknown);
+    (record, json)
+}
+
+#[test]
+fn newer_app_with_unknown_actions_stays_reachable() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (record, json) = newer_app_record();
+    let path = record_path(dir.path(), &record.instance_id);
+    fs::write(&path, json.to_string()).expect("write record");
+
+    assert_eq!(list_instances_from_dir(dir.path(), "local"), vec![record]);
+    assert!(path.exists());
+}
+
+#[test]
+fn unreadable_record_of_a_live_process_is_kept() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (record, mut json) = newer_app_record();
+    json["endpoint"] = "another format".into();
+    let path = record_path(dir.path(), &record.instance_id);
+    fs::write(&path, json.to_string()).expect("write record");
+
+    assert!(list_instances_from_dir(dir.path(), "local").is_empty());
+    assert!(path.exists());
+}
+
+#[test]
+fn deleted_record_is_written_again_only_when_missing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (record, _) = newer_app_record();
+
+    assert!(RegisteredInstance::restore_in_dir(&record, dir.path()).expect("restored"));
+    assert!(!RegisteredInstance::restore_in_dir(&record, dir.path()).expect("still there"));
+    assert_eq!(list_instances_from_dir(dir.path(), "local"), vec![record]);
+}
+
 #[test]
 fn malformed_record_and_matching_broker_socket_are_pruned() {
     let dir = tempfile::tempdir().expect("temp dir");

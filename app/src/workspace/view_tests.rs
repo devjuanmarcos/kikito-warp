@@ -5903,3 +5903,11 @@ fn test_tab_group_rename_blur_does_not_commit_unfinished_name() {
         });
     });
 }
+
+#[test]
+fn gitignore_pattern_matches_only_the_chosen_file() {
+    assert_eq!(gitignore_pattern("src/a.rs"), "/src/a.rs");
+    assert_eq!(gitignore_pattern("#notas"), "/#notas");
+    assert_eq!(gitignore_pattern("[id]/pág*.tsx"), "/\\[id]/pág\\*.tsx");
+    assert_eq!(gitignore_pattern("a b  "), "/a b\\ \\ ");
+}

@@ -46,7 +46,7 @@ use warpui::elements::{
     Border, ChildAnchor, ChildView, ClippedScrollStateHandle, ConstrainedBox, Container,
     CornerRadius, CrossAxisAlignment, DropShadow, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
     MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
-    Rect, Shrinkable, Stack, Text,
+    Rect, SavePosition, Shrinkable, Stack, Text,
 };
 use warpui::keymap::FixedBinding;
 use warpui::keymap::macros::*;
@@ -194,7 +194,8 @@ pub enum LocalCodeEditorAction {
     NavigateToTarget(FileLocation),
     GotoDefinition,
     FindReferences,
-    OpenContextMenu,
+    /// Opens the context menu at this offset from the editor's top-left corner.
+    OpenContextMenu(Vector2F),
     /// Lazily fetch find-references and show the card (triggered on cmd-click when at definition).
     /// This is the fallback when go-to-definition has no different location to navigate to.
     FetchAndShowFindReferences {
@@ -212,7 +213,8 @@ struct ConflictResolutionBannerMouseStates {
 #[derive(Default)]
 struct ContextMenuState {
     mouse_state: MouseStateHandle,
-    is_open: bool,
+    /// Where the open menu sits, from the editor's top-left corner.
+    open_at: Option<Vector2F>,
 }
 
 /// A hover content segment - either plain text/markdown or a code block.
@@ -2107,7 +2109,7 @@ impl LocalCodeEditorView {
     /// Handles context menu events (like menu closing)
     fn handle_menu_event(&mut self, event: &Event, ctx: &mut ViewContext<Self>) {
         if let Event::Close { .. } = event {
-            self.context_menu_state.is_open = false;
+            self.context_menu_state.open_at = None;
         }
         ctx.notify();
     }
@@ -2304,12 +2306,22 @@ impl View for LocalCodeEditorView {
                 ChildView::new(&self.editor).finish()
             };
 
+        let position_id = format!("local_code_editor:{}", self.editor.id());
         let base_with_handler =
             Hoverable::new(self.context_menu_state.mouse_state.clone(), |_| base)
-                .on_right_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(LocalCodeEditorAction::OpenContextMenu);
+                .on_right_click({
+                    let position_id = position_id.clone();
+                    move |ctx, _, position| {
+                        let Some(bounds) = ctx.element_position_by_id(&position_id) else {
+                            return;
+                        };
+                        ctx.dispatch_typed_action(LocalCodeEditorAction::OpenContextMenu(
+                            position - bounds.origin(),
+                        ));
+                    }
                 })
                 .finish();
+        let base_with_handler = SavePosition::new(base_with_handler, &position_id).finish();
 
         let mut stack = Stack::new()
             .with_constrain_absolute_children()
@@ -2332,10 +2344,15 @@ impl View for LocalCodeEditorView {
         }
 
         // Render context menu if open
-        if self.context_menu_state.is_open {
-            stack.add_positioned_child(
+        if let Some(offset) = self.context_menu_state.open_at {
+            stack.add_positioned_overlay_child(
                 ChildView::new(&self.context_menu).finish(),
-                editor.selection_position_anchor(app),
+                OffsetPositioning::offset_from_parent(
+                    offset,
+                    ParentOffsetBounds::WindowByPosition,
+                    ParentAnchor::TopLeft,
+                    ChildAnchor::TopLeft,
+                ),
             )
         }
         // Render find references card if loaded (render before hover tooltip so hover appears on top)
@@ -2442,18 +2459,18 @@ impl TypedActionView for LocalCodeEditorView {
                 });
             }
             LocalCodeEditorAction::GotoDefinition => {
-                self.context_menu_state.is_open = false;
+                self.context_menu_state.open_at = None;
                 // Cursor was already set to right-click position, use it
                 self.goto_definition_at_cursor(ctx);
             }
             LocalCodeEditorAction::FindReferences => {
-                self.context_menu_state.is_open = false;
+                self.context_menu_state.open_at = None;
                 self.find_references_at_cursor(ctx);
             }
-            LocalCodeEditorAction::OpenContextMenu => {
+            LocalCodeEditorAction::OpenContextMenu(offset) => {
                 // Only show context menu if LSP is available
                 if self.is_lsp_server_available(ctx) {
-                    self.context_menu_state.is_open = true;
+                    self.context_menu_state.open_at = Some(*offset);
                     let menu_items = self.context_menu_items();
                     self.context_menu.update(ctx, move |menu, ctx| {
                         menu.set_items(menu_items, ctx);

@@ -3,7 +3,7 @@
 //! canvas (artboards 03–04).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use pathfinder_color::ColorU;
@@ -13,6 +13,7 @@ use project_browser::{
 };
 use warp_core::ui::Icon;
 use warp_core::ui::theme::{Fill, WarpTheme};
+use warpui::clipboard::ClipboardContent;
 use warpui::elements::{
     Align, Border, CacheOption, ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius,
     CrossAxisAlignment, Element, Expanded, Flex, Hoverable, Image, MainAxisAlignment, MainAxisSize,
@@ -30,8 +31,8 @@ use warpui::{
 
 use super::extensions::BrowserExtension;
 use super::responsive::{Emulation, ResponsiveState};
-use super::split::{Side, SplitPairs, StripItem};
-use super::view_menu::TabGroup;
+use super::split::{CloseScope, Side, SplitPairs, StripItem, tabs_to_close};
+use super::view_menu::{TabGroup, TabMenuState, TabSplit};
 use super::{BrowserCoordinator, BrowserNavigationAction, PendingTabOperation};
 use crate::appearance::Appearance;
 use crate::browser_settings::BrowserSettings;
@@ -78,6 +79,17 @@ pub(crate) enum BrowserAction {
     NewTab,
     SelectTab(BrowserTabId),
     CloseTab(BrowserTabId),
+    OpenTabMenu(BrowserTabId),
+    ReloadTab(BrowserTabId),
+    DuplicateTab(BrowserTabId),
+    PinTab(BrowserTabId, bool),
+    MuteTab(BrowserTabId, bool),
+    CopyAddress(BrowserTabId),
+    OpenTabExternal(BrowserTabId),
+    /// Closes several tabs around the given one.
+    CloseTabs(BrowserTabId, CloseScope),
+    /// Reopens the last tab closed in the group shown.
+    RestoreTab,
     SelectGroup(SessionOwner),
     Navigate(BrowserNavigationAction),
     TakeControl(BrowserTabId),
@@ -124,6 +136,9 @@ pub(crate) enum BrowserAction {
 /// Share of the page area kept by the page when an extension panel opens beside it.
 const PANEL_PAGE_RATIO: f32 = 0.68;
 
+/// Closed tabs each pane remembers for reopening.
+const CLOSED_TABS: usize = 50;
+
 struct ExtensionPanel {
     extension: BrowserExtension,
     /// The tab the panel acts on.
@@ -144,6 +159,8 @@ pub(crate) struct BrowserView {
     error: Option<String>,
     page_error: Option<(BrowserTabId, String)>,
     menu_open: bool,
+    /// The tab whose context menu is open.
+    tab_menu: Option<BrowserTabId>,
     extensions: Vec<BrowserExtension>,
     /// Tabs showing the panel of an extension.
     panels: HashMap<BrowserTabId, ExtensionPanel>,
@@ -159,6 +176,13 @@ pub(crate) struct BrowserView {
     content_focused: bool,
     /// The coordinator accepts one metadata write at a time; the latest user intent waits here.
     queued: Option<BrowserAction>,
+    /// Addresses to open once the coordinator is free. Kept apart from `queued`, so neither a click
+    /// nor another agent discards one.
+    queued_addresses: VecDeque<(SessionOwner, String)>,
+    /// Tabs still to close; each close is its own metadata write.
+    closing: VecDeque<BrowserTabId>,
+    /// Group and address of the tabs the user closed, latest last.
+    closed: Vec<(SessionOwner, String)>,
     window_id: WindowId,
     /// Responsive settings per tab; tabs without an entry use the defaults, switched off.
     responsive: HashMap<BrowserTabId, ResponsiveState>,
@@ -232,6 +256,7 @@ impl BrowserView {
             error: None,
             page_error: None,
             menu_open: false,
+            tab_menu: None,
             extensions: super::extensions::installed(&super::native::browser_data_dir()),
             panels: HashMap::new(),
             page_area_id: format!("project-browser-page-area-{}", ctx.view_id()),
@@ -239,6 +264,9 @@ impl BrowserView {
             on_screen: true,
             content_focused: false,
             queued: None,
+            queued_addresses: VecDeque::new(),
+            closing: VecDeque::new(),
+            closed: Vec::new(),
             window_id: ctx.window_id(),
             responsive: HashMap::new(),
             responsive_menu_open: false,
@@ -278,6 +306,8 @@ impl BrowserView {
             self.on_coordinator_changed(ctx);
         } else {
             self.queued = None;
+            self.queued_addresses.clear();
+            self.closing.clear();
             if !self.other_presenter_attached(ctx) {
                 self.hide_pages(ctx);
             }
@@ -358,6 +388,15 @@ impl BrowserView {
             .find(|session| session.owner == self.owner)
     }
 
+    /// Link and name of each Claude artifact open in a tab.
+    pub(crate) fn artifact_pages(&self, app: &AppContext) -> Vec<(String, String)> {
+        self.sessions(app)
+            .into_iter()
+            .flat_map(|session| session.tabs)
+            .filter_map(|tab| kikito_designs::artifact_page(tab.url.as_str(), &tab.title))
+            .collect()
+    }
+
     fn selected_tab(&self, app: &AppContext) -> Option<StoredTab> {
         let session = self.current_session(app)?;
         let selected = session
@@ -423,6 +462,12 @@ impl BrowserView {
             && let Some(action) = self.queued.take()
         {
             self.handle_browser_action(&action, ctx);
+        }
+        self.close_queued_tabs(ctx);
+        if !self.coordinator.as_ref(ctx).is_saving_metadata()
+            && let Some((owner, url)) = self.queued_addresses.pop_front()
+        {
+            self.open_tab(owner, &url, ctx);
         }
         self.ensure_selected_page(false, ctx);
         self.open_pending_panels(ctx);
@@ -503,12 +548,33 @@ impl BrowserView {
                 });
                 self.await_tab_operation(pending, ctx);
             }
-            None => self.open_tab(url.as_str(), ctx),
+            None => self.open_tab(self.owner, url.as_str(), ctx),
         }
     }
 
     /// Opens a new tab for omnibox-style input: a URL, or text sent to the search engine. The tab
     /// goes to `terminal_session`'s tab group (the user's own group when `None`), which is shown.
+    /// Brings the tab of a DevTools target to the front of this browser.
+    pub(crate) fn select_target(&mut self, target_id: &str, ctx: &mut ViewContext<Self>) -> bool {
+        let found = self.sessions(ctx).into_iter().find_map(|session| {
+            let tab = session.tabs.iter().find(|tab| {
+                self.coordinator
+                    .as_ref(ctx)
+                    .native_page(tab.id, ctx)
+                    .is_some_and(|(binding, _)| binding.target_id() == target_id)
+            })?;
+            Some((session.owner, tab.id))
+        });
+        let Some((owner, tab)) = found else {
+            return false;
+        };
+        if owner != self.owner {
+            self.handle_browser_action(&BrowserAction::SelectGroup(owner), ctx);
+        }
+        self.handle_browser_action(&BrowserAction::SelectTab(tab), ctx);
+        true
+    }
+
     pub(crate) fn open_address(
         &mut self,
         text: &str,
@@ -526,7 +592,13 @@ impl BrowserView {
         }
         let engine = *BrowserSettings::as_ref(ctx).search_engine;
         match project_browser::omnibox::address(text, engine.omnibox_id()) {
-            Some(url) => self.open_tab(url.as_str(), ctx),
+            Some(url)
+                if self.coordinator.as_ref(ctx).is_saving_metadata()
+                    || !self.queued_addresses.is_empty() =>
+            {
+                self.queued_addresses.push_back((owner, url.to_string()));
+            }
+            Some(url) => self.open_tab(owner, url.as_str(), ctx),
             None => {
                 self.error = Some(format!("Endereço inválido: {text}"));
                 ctx.notify();
@@ -535,8 +607,7 @@ impl BrowserView {
     }
 
     /// A tab the user opens becomes the selected one; the model only selects the first tab.
-    fn open_tab(&mut self, url: &str, ctx: &mut ViewContext<Self>) {
-        let owner = self.owner;
+    fn open_tab(&mut self, owner: SessionOwner, url: &str, ctx: &mut ViewContext<Self>) {
         let pending = self.coordinator.update(ctx, |coordinator, ctx| {
             coordinator.open_project_tab(owner, url, ctx)
         });
@@ -604,7 +675,7 @@ impl BrowserView {
             .map_or(anchor, |panel| panel.anchor);
         let owner = self.owner;
         let pending = self.coordinator.update(ctx, |coordinator, ctx| {
-            coordinator.open_project_tab(owner, "about:blank", ctx)
+            coordinator.open_panel_tab(owner, anchor, ctx)
         });
         match pending {
             Ok(operation) => {
@@ -729,41 +800,140 @@ impl BrowserView {
     }
 
     fn close_tab(&mut self, tab: BrowserTabId, ctx: &mut ViewContext<Self>) {
+        let reopen = self
+            .find_tab(tab, ctx)
+            .filter(|(_, stored)| self.has_address(stored))
+            .map(|(owner, stored)| (owner, stored.url.to_string()));
         let pending = self.coordinator.update(ctx, |coordinator, ctx| {
             coordinator.close_project_tab(tab, ctx)
         });
+        self.await_metadata(
+            pending,
+            move |me| {
+                if let Some(reopen) = reopen {
+                    if me.closed.len() == CLOSED_TABS {
+                        me.closed.remove(0);
+                    }
+                    me.closed.push(reopen);
+                }
+            },
+            ctx,
+        );
+    }
+
+    /// Reports a failed metadata write; `saved` runs once it is stored.
+    fn await_metadata(
+        &mut self,
+        pending: Result<PendingTabOperation, String>,
+        saved: impl FnOnce(&mut Self) + 'static,
+        ctx: &mut ViewContext<Self>,
+    ) {
         match pending {
             Ok(operation) => {
-                ctx.spawn(async move { operation.wait().await }, |me, result, ctx| {
-                    if let Err(error) = result {
-                        me.error = Some(error);
-                    }
-                    ctx.notify();
-                });
+                ctx.spawn(
+                    async move { operation.wait().await },
+                    move |me, result, ctx| {
+                        match result {
+                            Ok(_) => saved(me),
+                            Err(error) => me.error = Some(error),
+                        }
+                        ctx.notify();
+                    },
+                );
             }
             Err(error) => self.error = Some(error),
         }
         ctx.notify();
     }
 
-    fn navigate(&mut self, action: BrowserNavigationAction, ctx: &mut ViewContext<Self>) {
-        let Some(tab) = self.selected_tab(ctx) else {
+    fn find_tab(&self, tab: BrowserTabId, app: &AppContext) -> Option<(SessionOwner, StoredTab)> {
+        self.sessions(app).into_iter().find_map(|session| {
+            let owner = session.owner;
+            let stored = session.tabs.into_iter().find(|stored| stored.id == tab)?;
+            Some((owner, stored))
+        })
+    }
+
+    fn has_address(&self, tab: &StoredTab) -> bool {
+        tab.url.as_str() != "about:blank" && !self.panels.contains_key(&tab.id)
+    }
+
+    fn tabs_to_close(
+        &self,
+        session: &StoredSession,
+        clicked: BrowserTabId,
+        scope: CloseScope,
+    ) -> Vec<BrowserTabId> {
+        let ids: Vec<_> = session.tabs.iter().map(|tab| tab.id).collect();
+        tabs_to_close(&ids, &self.splits, clicked, scope, |id| {
+            session.tabs.iter().any(|tab| tab.id == id && tab.pinned)
+        })
+    }
+
+    fn close_tabs(
+        &mut self,
+        clicked: BrowserTabId,
+        scope: CloseScope,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(session) = self.current_session(ctx) else {
             return;
         };
-        if self
-            .coordinator
-            .as_ref(ctx)
-            .native_page(tab.id, ctx)
-            .is_none()
+        let mut tabs = self.tabs_to_close(&session, clicked, scope);
+        let selected = self.selected_tab(ctx).map(|tab| tab.id);
+        self.error = None;
+        if let Some(selected) = selected.filter(|selected| tabs.contains(selected)) {
+            // Closing the selected tab selects a neighbor and loads its page, so it goes last.
+            tabs.retain(|tab| *tab != selected);
+            tabs.push(selected);
+            if !tabs.contains(&clicked) {
+                self.handle_browser_action(&BrowserAction::SelectTab(clicked), ctx);
+            }
+        }
+        self.closing = tabs.into();
+        self.close_queued_tabs(ctx);
+    }
+
+    fn close_queued_tabs(&mut self, ctx: &mut ViewContext<Self>) {
+        while !self.coordinator.as_ref(ctx).is_saving_metadata()
+            && let Some(tab) = self.closing.pop_front()
         {
+            if self.find_tab(tab, ctx).is_some() {
+                self.handle_browser_action(&BrowserAction::CloseTab(tab), ctx);
+            }
+        }
+    }
+
+    fn can_restore(&self) -> bool {
+        self.closed.iter().any(|(owner, _)| *owner == self.owner)
+    }
+
+    fn restore_tab(&mut self, ctx: &mut ViewContext<Self>) {
+        let last = self
+            .closed
+            .iter()
+            .rposition(|(owner, _)| *owner == self.owner);
+        if let Some(index) = last {
+            let (owner, url) = self.closed.remove(index);
+            self.open_tab(owner, &url, ctx);
+        }
+    }
+
+    fn navigate(
+        &mut self,
+        tab: BrowserTabId,
+        action: BrowserNavigationAction,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.coordinator.as_ref(ctx).native_page(tab, ctx).is_none() {
             if action == BrowserNavigationAction::Reload {
-                self.ensure_native_page(tab.id, true, ctx);
+                self.ensure_native_page(tab, true, ctx);
             }
             ctx.notify();
             return;
         }
         let result = self.coordinator.update(ctx, |coordinator, ctx| {
-            coordinator.control_project_navigation_as_user(tab.id, action, ctx)
+            coordinator.control_project_navigation_as_user(tab, action, ctx)
         });
         self.error = result.err();
         ctx.notify();
@@ -824,9 +994,18 @@ impl BrowserView {
             BrowserAction::NewTab
             | BrowserAction::SelectTab(_)
             | BrowserAction::CloseTab(_)
+            | BrowserAction::ReloadTab(_)
+            | BrowserAction::DuplicateTab(_)
+            | BrowserAction::PinTab(..)
+            | BrowserAction::RestoreTab
             | BrowserAction::Navigate(_)
             | BrowserAction::SubmitAddress => true,
             BrowserAction::SelectGroup(_)
+            | BrowserAction::OpenTabMenu(_)
+            | BrowserAction::MuteTab(..)
+            | BrowserAction::CopyAddress(_)
+            | BrowserAction::OpenTabExternal(_)
+            | BrowserAction::CloseTabs(..)
             | BrowserAction::TakeControl(_)
             | BrowserAction::ReturnControl(_)
             | BrowserAction::OpenDevTools
@@ -865,7 +1044,7 @@ impl BrowserView {
             self.error = None;
         }
         match action {
-            BrowserAction::NewTab => self.open_tab("about:blank", ctx),
+            BrowserAction::NewTab => self.open_tab(self.owner, "about:blank", ctx),
             BrowserAction::SelectTab(tab) => self.select_tab(*tab, ctx),
             BrowserAction::CloseTab(tab) => {
                 let anchor = self
@@ -888,7 +1067,49 @@ impl BrowserView {
                 self.sync_omnibox(ctx);
                 self.on_coordinator_changed(ctx);
             }
-            BrowserAction::Navigate(action) => self.navigate(*action, ctx),
+            BrowserAction::OpenTabMenu(tab) => {
+                self.tab_menu = Some(*tab);
+                ctx.notify();
+            }
+            BrowserAction::ReloadTab(tab) => {
+                self.navigate(*tab, BrowserNavigationAction::Reload, ctx)
+            }
+            BrowserAction::DuplicateTab(tab) => {
+                if let Some((owner, stored)) = self.find_tab(*tab, ctx) {
+                    self.open_tab(owner, stored.url.as_str(), ctx);
+                }
+            }
+            BrowserAction::PinTab(tab, pinned) => {
+                let pending = self.coordinator.update(ctx, |coordinator, ctx| {
+                    coordinator.pin_project_tab(*tab, *pinned, ctx)
+                });
+                self.await_metadata(pending, |_| {}, ctx);
+            }
+            BrowserAction::MuteTab(tab, muted) => {
+                let result = self.coordinator.update(ctx, |coordinator, ctx| {
+                    coordinator.set_tab_muted(*tab, *muted, ctx)
+                });
+                self.error = result.err();
+                ctx.notify();
+            }
+            BrowserAction::CopyAddress(tab) => {
+                if let Some((_, stored)) = self.find_tab(*tab, ctx) {
+                    ctx.clipboard()
+                        .write(ClipboardContent::plain_text(stored.url.to_string()));
+                }
+            }
+            BrowserAction::OpenTabExternal(tab) => {
+                if let Some((_, stored)) = self.find_tab(*tab, ctx) {
+                    ctx.open_url(stored.url.as_str());
+                }
+            }
+            BrowserAction::CloseTabs(tab, scope) => self.close_tabs(*tab, *scope, ctx),
+            BrowserAction::RestoreTab => self.restore_tab(ctx),
+            BrowserAction::Navigate(action) => {
+                if let Some(tab) = self.selected_tab(ctx) {
+                    self.navigate(tab.id, *action, ctx);
+                }
+            }
             BrowserAction::SubmitAddress => self.submit_address(ctx),
             BrowserAction::TakeControl(tab) => self.take_control(*tab, ctx),
             BrowserAction::ReturnControl(tab) => self.return_control(*tab, ctx),
@@ -906,6 +1127,7 @@ impl BrowserView {
             }
             BrowserAction::CloseMenu => {
                 self.menu_open = false;
+                self.tab_menu = None;
                 ctx.notify();
             }
             BrowserAction::FocusAddress => {
@@ -954,7 +1176,13 @@ impl BrowserView {
         let current = self.current_session(app);
         let selected = self.selected_tab(app);
         let mut column = Flex::column().with_main_axis_size(MainAxisSize::Min);
-        column.add_child(self.tab_strip(appearance, theme, current.as_ref(), selected.as_ref()));
+        column.add_child(self.tab_strip(
+            appearance,
+            theme,
+            current.as_ref(),
+            selected.as_ref(),
+            app,
+        ));
         column.add_child(self.address_bar(appearance, theme, selected.as_ref(), app));
         if let Some(chrome) = self.responsive_chrome(appearance, theme, app) {
             column.add_child(chrome);
@@ -1026,6 +1254,7 @@ impl BrowserView {
         theme: &WarpTheme,
         session: Option<&StoredSession>,
         selected: Option<&StoredTab>,
+        app: &AppContext,
     ) -> Box<dyn Element> {
         let mut row = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
@@ -1051,19 +1280,41 @@ impl BrowserView {
                     .find(|(_, tab)| tab.id == id)?;
                 let active = selected.is_some_and(|selected| selected.id == id);
                 let dragging = super::view_split::is_tab_dragging(id);
-                Some(super::view_split::draggable_tab(
+                let chip = super::view_split::draggable_tab(
                     id,
                     browser_tab(
                         appearance,
                         theme,
-                        index as u64,
-                        id,
-                        self.tab_title(tab),
-                        active,
-                        dragging,
+                        TabChip {
+                            index: index as u64,
+                            id,
+                            title: self.tab_title(tab),
+                            active,
+                            dragging,
+                            pinned: tab.pinned,
+                            muted: self.coordinator.as_ref(app).is_tab_muted(id),
+                        },
                     ),
                     browser_tab_ghost(appearance, theme, self.tab_title(tab)),
-                ))
+                );
+                if self.tab_menu != Some(id) {
+                    return Some(chip);
+                }
+                let mut anchor = Stack::new().with_child(chip);
+                anchor.add_positioned_overlay_child(
+                    super::view_menu::tab_menu(
+                        appearance,
+                        theme,
+                        self.tab_menu_state(session, tab, selected, app),
+                    ),
+                    OffsetPositioning::offset_from_parent(
+                        vec2f(0., 4.),
+                        ParentOffsetBounds::WindowByPosition,
+                        ParentAnchor::BottomLeft,
+                        ChildAnchor::TopLeft,
+                    ),
+                );
+                Some(anchor.finish())
             };
             let ids: Vec<_> = session.tabs.iter().map(|tab| tab.id).collect();
             for item in super::split::strip_items(&ids, &self.splits) {
@@ -1096,6 +1347,38 @@ impl BrowserView {
             BrowserAction::NewTab,
         ));
         Self::strip(theme, TAB_STRIP_HEIGHT, row.finish())
+    }
+
+    fn tab_menu_state(
+        &self,
+        session: &StoredSession,
+        tab: &StoredTab,
+        selected: Option<&StoredTab>,
+        app: &AppContext,
+    ) -> TabMenuState {
+        let is_panel = self.panels.contains_key(&tab.id);
+        let split = if self.splits.pair_of(tab.id).is_some() {
+            TabSplit::Paired
+        } else if selected.is_some_and(|selected| {
+            selected.id != tab.id && self.splits.pair_of(selected.id).is_none()
+        }) {
+            TabSplit::WithSelected
+        } else {
+            TabSplit::Unavailable
+        };
+        // A panel closes with its page, so keeping only the panel would keep nothing.
+        let closes = |scope| !is_panel && !self.tabs_to_close(session, tab.id, scope).is_empty();
+        TabMenuState {
+            tab: tab.id,
+            has_address: self.has_address(tab),
+            is_panel,
+            pinned: tab.pinned,
+            muted: self.coordinator.as_ref(app).is_tab_muted(tab.id),
+            split,
+            has_others: closes(CloseScope::Others),
+            has_right: closes(CloseScope::ToRight),
+            can_restore: self.can_restore(),
+        }
     }
 
     fn address_bar(
@@ -1253,6 +1536,7 @@ impl BrowserView {
                         can_inspect: selected.is_some_and(|tab| self.input_allowed(tab.id, app)),
                         can_open_external: selected
                             .is_some_and(|tab| tab.url.as_str() != "about:blank"),
+                        can_restore: self.can_restore(),
                         responsive: has_tab.then_some(responsive_on),
                         split: self.split_menu(selected, app),
                         groups: self.tab_groups(app),
@@ -1686,15 +1970,26 @@ fn extension_button(
     button.finish()
 }
 
-fn browser_tab(
-    appearance: &Appearance,
-    theme: &WarpTheme,
+struct TabChip {
     index: u64,
-    tab_id: BrowserTabId,
+    id: BrowserTabId,
     title: String,
     active: bool,
     dragging: bool,
-) -> Box<dyn Element> {
+    pinned: bool,
+    muted: bool,
+}
+
+fn browser_tab(appearance: &Appearance, theme: &WarpTheme, chip: TabChip) -> Box<dyn Element> {
+    let TabChip {
+        index,
+        id: tab_id,
+        title,
+        active,
+        dragging,
+        pinned,
+        muted,
+    } = chip;
     let state = mouse_state("tab", index);
     let hovered = !dragging && state.lock().unwrap().is_mouse_over_element();
     let color = if dragging {
@@ -1704,11 +1999,12 @@ fn browser_tab(
     } else {
         theme.sub_text_color(theme.surface_1())
     };
+    let leading = if pinned { Icon::PinFilled } else { Icon::Globe };
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(6.)
-        .with_child(sized_icon(Icon::Globe, color, 12.))
+        .with_child(sized_icon(leading, color, 12.))
         .with_child(
             Expanded::new(
                 1.,
@@ -1720,8 +2016,12 @@ fn browser_tab(
             )
             .finish(),
         );
-    // Like the project tabs: the close button only shows on the selected or hovered tab.
-    if (active || hovered) && !dragging {
+    if muted {
+        row.add_child(sized_icon(Icon::VolumeX, color, 12.));
+    }
+    // Like the project tabs: the close button only shows on the selected or hovered tab. A pinned
+    // tab has none, so a stray click cannot close it.
+    if (active || hovered) && !dragging && !pinned {
         row.add_child(icon_button(
             theme,
             ("close-tab", index),
@@ -1760,6 +2060,7 @@ fn browser_tab(
         .with_cursor(Cursor::PointingHand)
         .with_defer_events_to_children()
         .on_click(move |ctx, _, _| dispatch(ctx, BrowserAction::SelectTab(tab_id)))
+        .on_right_click(move |ctx, _, _| dispatch(ctx, BrowserAction::OpenTabMenu(tab_id)))
         .finish()
 }
 

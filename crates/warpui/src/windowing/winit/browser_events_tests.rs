@@ -58,3 +58,23 @@ fn requested_navigation_does_not_treat_old_title_or_loading_as_a_new_document() 
     mailbox.note_document_event(DocumentEvent::Title);
     assert_eq!(mailbox.state.document_revision, 2);
 }
+
+#[test]
+fn a_dead_process_is_reported_with_the_last_known_document() {
+    let (wake, _receiver) = mpsc::channel(1);
+    let mut mailbox = Mailbox {
+        state: BrowserNavigationState {
+            url: "https://saved.example/".into(),
+            ..Default::default()
+        },
+        latest: Err("lost".into()),
+        wake,
+        awaiting_source: false,
+    };
+    mailbox.publish_failure(COREWEBVIEW2_PROCESS_FAILED_KIND(6));
+    assert!(mailbox.latest.is_err());
+    mailbox.publish_failure(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED);
+    let state = mailbox.latest.unwrap();
+    assert_eq!(state.failure, Some(BrowserProcessFailure::Renderer));
+    assert_eq!(state.url, "https://saved.example/");
+}

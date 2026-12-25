@@ -22,8 +22,9 @@ const QUEUE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// Starts the shell.
 pub type StartShell = Box<dyn FnOnce(&mut AppContext)>;
 
-/// Whether the terminal that owns a queued startup still exists.
-pub type IsStartupAlive = Box<dyn Fn(&AppContext) -> bool>;
+/// Window currently hosting the terminal that owns a queued startup, which changes when its tab is
+/// dragged to another window. `None` once the terminal no longer exists.
+pub type FindStartupWindow = Box<dyn Fn(&AppContext) -> Option<WindowId>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StartupDecision {
@@ -52,10 +53,9 @@ fn startup_decision(
 }
 
 struct QueuedStartup {
-    window_id: WindowId,
     terminal_view_id: EntityId,
     queued_at: Instant,
-    is_alive: IsStartupAlive,
+    find_window: FindStartupWindow,
     start: StartShell,
 }
 
@@ -74,20 +74,18 @@ impl ShellStartupQueue {
         self.start_hidden.insert(terminal_view_id);
     }
 
-    /// Queues a shell startup until `terminal_view_id` is painted in `window_id`.
+    /// Queues a shell startup until `terminal_view_id` is painted in its window.
     pub fn enqueue(
         &mut self,
-        window_id: WindowId,
         terminal_view_id: EntityId,
-        is_alive: IsStartupAlive,
+        find_window: FindStartupWindow,
         start: StartShell,
         ctx: &mut ModelContext<Self>,
     ) {
         self.queued.push_back(QueuedStartup {
-            window_id,
             terminal_view_id,
             queued_at: Instant::now(),
-            is_alive,
+            find_window,
             start,
         });
         self.schedule_pump(Duration::ZERO, ctx);
@@ -120,14 +118,14 @@ impl ShellStartupQueue {
         let mut remaining = VecDeque::with_capacity(self.queued.len());
         for startup in std::mem::take(&mut self.queued) {
             // Drops the startup's resources when its pane was closed before it was ever shown.
-            if !(startup.is_alive)(ctx) {
+            let Some(window_id) = (startup.find_window)(ctx) else {
                 self.start_hidden.remove(&startup.terminal_view_id);
                 continue;
-            }
+            };
             let decision = startup_decision(
                 self.start_hidden.contains(&startup.terminal_view_id),
-                ctx.has_built_scene_for_window(startup.window_id),
-                ctx.was_view_painted_in_last_frame(startup.window_id, startup.terminal_view_id),
+                ctx.has_built_scene_for_window(window_id),
+                ctx.was_view_painted_in_last_frame(window_id, startup.terminal_view_id),
                 now.duration_since(startup.queued_at),
             );
             match decision {

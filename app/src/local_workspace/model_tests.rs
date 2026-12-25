@@ -5,7 +5,7 @@ use super::model::{
 use crate::persistence::LocalWorkspaceData;
 use crate::persistence::model::{
     LocalWorkspaceOrganization, LocalWorkspaceProject, LocalWorkspaceProjectTab,
-    LocalWorkspaceState,
+    LocalWorkspaceState, LocalWorkspaceTabIdentity,
 };
 
 #[test]
@@ -21,6 +21,24 @@ fn organization_context_menu_selection_wraps_over_its_two_actions() {
 
     model.move_context_menu_selection(1);
     assert_eq!(model.context_menu_index(), 0);
+}
+
+#[test]
+fn context_menu_click_position_lasts_only_while_that_menu_is_open() {
+    let mut model = WorkspaceModel::new();
+    let target = super::model::ContextMenuTarget::Organization(1);
+    let position = pathfinder_geometry::vector::vec2f(120., 48.);
+
+    model.open_context_menu(target, Some(position));
+    assert_eq!(model.context_menu(), Some(target));
+    assert_eq!(model.context_menu_position(), Some(position));
+
+    model.open_context_menu(target, None);
+    assert_eq!(model.context_menu_position(), None);
+
+    model.open_context_menu(target, Some(position));
+    model.set_context_menu(None);
+    assert_eq!(model.context_menu_position(), None);
 }
 
 #[test]
@@ -630,4 +648,102 @@ fn moving_a_project_tab_reorders_its_project_tabs() {
         model.move_project_tab(42, 0),
         Err(ModelError::TabNotAssigned)
     );
+}
+
+#[test]
+fn restored_tab_identities_are_found_by_workspace_tab_id() {
+    let data = LocalWorkspaceData {
+        tab_identities: vec![LocalWorkspaceTabIdentity {
+            id: 7,
+            workspace_tab_id: "saved".to_owned(),
+            session_tab_id: None,
+        }],
+        ..Default::default()
+    };
+    let mut model = WorkspaceModel::from_persisted(&data).unwrap();
+
+    assert_eq!(model.tab_identity_id("saved"), Some(7));
+    assert_eq!(model.ensure_tab_identity("saved"), Ok(7));
+    assert_eq!(model.ensure_tab_identity("new"), Ok(8));
+    assert_eq!(model.tab_identity_id("new"), Some(8));
+    assert_eq!(model.tab_identity_id("unknown"), None);
+}
+
+#[test]
+fn reopened_tab_returns_to_its_project_and_position() {
+    let mut model = WorkspaceModel::new();
+    let organization = model.add_organization("Equipe").unwrap();
+    let project = model.add_project(organization, "A", r"C:\a").unwrap();
+    let ids: Vec<_> = ["first", "second", "third"]
+        .into_iter()
+        .map(|identity| {
+            let tab_id = model.ensure_tab_identity(identity).unwrap();
+            model.assign_tab(project, tab_id).unwrap();
+            tab_id
+        })
+        .collect();
+    let (owner, position) = model.tab_membership("second").unwrap();
+    model.remove_tab_from_project(project, ids[1]).unwrap();
+    assert_eq!(model.tab_membership("second"), None);
+
+    assert_eq!(
+        model.reassign_reopened_tab("second", owner, position),
+        Some((project, ids[1]))
+    );
+    assert_eq!(model.project(project).unwrap().tabs, ids);
+}
+
+#[test]
+fn reopened_tab_of_a_removed_project_goes_to_the_selected_one() {
+    let mut model = WorkspaceModel::new();
+    let organization = model.add_organization("Equipe").unwrap();
+    let removed = model.add_project(organization, "A", r"C:\a").unwrap();
+    let kept = model.add_project(organization, "B", r"C:\b").unwrap();
+    model.remove_project(removed).unwrap();
+    model.select_project(kept).unwrap();
+
+    let assigned = model.reassign_reopened_tab("tab", removed, 3);
+    assert_eq!(assigned.map(|(project, _)| project), Some(kept));
+
+    model.select_home();
+    assert_eq!(model.reassign_reopened_tab("other", removed, 0), None);
+}
+
+#[test]
+fn forgetting_tabs_only_touches_the_given_ones() {
+    let mut model = WorkspaceModel::new();
+    let organization = model.add_organization("Equipe").unwrap();
+    let project = model.add_project(organization, "A", r"C:\a").unwrap();
+    let gone = model.ensure_tab_identity("gone").unwrap();
+    let kept = model.ensure_tab_identity("kept").unwrap();
+    model.assign_tab(project, gone).unwrap();
+    model.assign_tab(project, kept).unwrap();
+
+    model.forget_tabs(["gone", "unknown"]);
+
+    assert_eq!(model.tab_owner(gone), None);
+    assert_eq!(model.project(project).unwrap().tabs, vec![kept]);
+    assert_eq!(model.project(project).unwrap().active_tab, Some(kept));
+}
+
+#[test]
+fn saved_tabs_survive_until_every_window_is_restored() {
+    let with_tab = || {
+        let mut model = WorkspaceModel::new();
+        let organization = model.add_organization("Equipe").unwrap();
+        let project = model.add_project(organization, "A", r"C:\a").unwrap();
+        model.assign_tab(project, 1).unwrap();
+        (model, project)
+    };
+
+    let (mut restored, project) = with_tab();
+    restored.begin_session(true);
+    restored.begin_session(false);
+    assert_eq!(restored.project(project).unwrap().tabs, vec![1]);
+
+    let (mut fresh, project) = with_tab();
+    fresh.begin_session(false);
+    assert!(fresh.project(project).unwrap().tabs.is_empty());
+    assert_eq!(fresh.project(project).unwrap().active_tab, None);
+    assert_eq!(fresh.tab_owner(1), None);
 }

@@ -103,3 +103,36 @@ fn serve_answers_each_line() {
     assert_eq!(lines[0]["result"], json!({}));
     assert_eq!(lines[1]["error"]["code"], PARSE_ERROR);
 }
+
+#[test]
+fn invalid_utf8_is_a_parse_error_and_the_server_keeps_serving() {
+    let input = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"caf\xe9\"}\n\xff\xfe\n\
+        {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}";
+    let mut output = Vec::new();
+    serve(&input[..], &mut output).unwrap();
+    let lines: Vec<serde_json::Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0]["error"]["code"], PARSE_ERROR);
+    assert_eq!(lines[1]["error"]["code"], PARSE_ERROR);
+    assert_eq!(lines[2]["id"], 2);
+}
+
+#[test]
+fn non_object_messages_and_empty_batches_are_invalid_requests() {
+    for message in [json!(7), json!("ping"), json!(null), json!([])] {
+        let reply = handle_message(&message).unwrap();
+        assert_eq!(reply["error"]["code"], INVALID_REQUEST, "{message}");
+        assert!(reply["id"].is_null());
+    }
+    let batch = handle_message(&json!([
+        1,
+        { "jsonrpc": "2.0", "id": 3, "method": "ping" },
+    ]))
+    .unwrap();
+    assert_eq!(batch[0]["error"]["code"], INVALID_REQUEST);
+    assert_eq!(batch[1]["id"], 3);
+}

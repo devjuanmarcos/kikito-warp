@@ -10,6 +10,8 @@ pub enum TabMutation {
     Select,
     Navigate(Url),
     Close,
+    /// Pinned tabs come before the others.
+    Pin(bool),
 }
 
 impl TabMutation {
@@ -64,6 +66,12 @@ impl BrowserModel {
                 staged.update_document(tab, url.as_str(), String::new())?
             }
             TabMutation::Close => staged.close_tab_as_user(tab)?,
+            TabMutation::Pin(pinned) => {
+                staged.set_pinned(tab, *pinned)?;
+                if let Some(session) = staged.sessions.get_mut(&session) {
+                    session.tabs.sort_by_key(|tab| !tab.pinned);
+                }
+            }
         }
         Ok(PreparedTabMutation {
             before,
@@ -84,7 +92,7 @@ impl BrowserModel {
         self.authorize_tab_mutation(prepared.tab, &prepared.mutation)?;
         match prepared.mutation {
             TabMutation::Close => self.close_tab_as_user(prepared.tab)?,
-            TabMutation::Select | TabMutation::Navigate(..) => {}
+            TabMutation::Select | TabMutation::Navigate(..) | TabMutation::Pin(_) => {}
         }
         self.sessions.insert(prepared.after.id, prepared.after);
         Ok(prepared.tab)
@@ -96,7 +104,7 @@ impl BrowserModel {
         mutation: &TabMutation,
     ) -> Result<(), BrowserError> {
         match mutation {
-            TabMutation::Select => Ok(()),
+            TabMutation::Select | TabMutation::Pin(_) => Ok(()),
             TabMutation::Navigate(url) => {
                 parse_url(url.as_str())?;
                 self.require_human_control(tab)?;

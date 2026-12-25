@@ -7,18 +7,17 @@ mod tests;
 use std::path::{Path, PathBuf};
 
 use ::local_control::protocol::{
-    BrowserOpenParams, Direction as ControlDirection, DirectionParams, EnvironmentRunParams,
-    FileOpenParams, PageQueryParams, QueryParams, ResizeParams, TabActivateParams,
-    TabActivationMode, TabCreateParams, TabTarget, TabType, TargetSelector, TextParams,
+    BrowserOpenParams, BrowserSelectParams, Direction as ControlDirection, DirectionParams,
+    EnvironmentRunParams, FileOpenParams, PageQueryParams, PanelOpenParams, QueryParams,
+    ResizeParams, TabActivateParams, TabActivationMode, TabCreateParams, TabTarget, TabType,
+    TargetSelector, TextParams,
 };
 use ::local_control::{ActionKind, ControlError, ErrorCode, InstanceId};
 use serde_json::json;
 #[cfg(feature = "local_fs")]
 use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warp_util::path::LineAndColumnArg;
-#[cfg(feature = "local_fs")]
-use warpui::SingletonEntity;
-use warpui::{AppContext, ModelContext, TypedActionView};
+use warpui::{AppContext, ModelContext, SingletonEntity, TypedActionView};
 
 #[cfg(feature = "local_fs")]
 use crate::code::editor_management::CodeSource;
@@ -32,6 +31,7 @@ use crate::local_control::resolver::{
     input_target_pane_id, reject_target_families, tab_index_from_target, target_pane_group,
     target_pane_id, target_session_pane_id, target_window_id_for_target, target_workspace,
 };
+use crate::local_workspace::model::WorkspaceModel;
 use crate::palette::PaletteMode;
 use crate::pane_group::{ActivationReason, Direction, PaneGroupAction};
 use crate::server::telemetry::PaletteSource;
@@ -42,6 +42,8 @@ use crate::util::file::external_editor::EditorSettings;
 use crate::util::openable_file_type::{EditorLayout, resolve_file_target_to_open_in_warp};
 #[cfg(feature = "local_fs")]
 use crate::workspace::PaneViewLocator;
+#[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+use crate::workspace::Workspace;
 use crate::workspace::{CommandSearchOptions, InitContent, WorkspaceAction};
 
 const MAX_PANE_RESIZE_STEPS: u32 = 1_000;
@@ -101,6 +103,9 @@ pub(crate) fn handle(
             ctx,
         ),
         ActionKind::SurfaceEnvironmentRun => environment_run(params, target, ctx),
+        ActionKind::SurfaceBrowserSelect => browser_select(instance_id, params, ctx),
+        ActionKind::SurfacePanelOpen => panel_open(instance_id, params, target, ctx),
+        ActionKind::ProjectList => Ok(project_list(ctx)),
         ActionKind::SurfaceBrowserOpen => {
             let BrowserOpenParams {
                 query,
@@ -118,6 +123,18 @@ pub(crate) fn handle(
                 })
                 .transpose()?
                 .filter(|session| !session.is_nil());
+            ensure_surface_available(action, SurfaceDestination::Browser, ctx)?;
+            let workspace = target_workspace(action, target, ctx)?;
+            workspace
+                .read(ctx, |workspace, ctx| {
+                    workspace.local_browser_project(terminal_session, ctx)
+                })
+                .ok_or_else(|| {
+                    ControlError::new(
+                        ErrorCode::TargetStateConflict,
+                        "Nenhum projeto para abrir o navegador: selecione um projeto no Kikito ou informe terminal_session de um terminal que pertença a um projeto.",
+                    )
+                })?;
             surface_workspace_action(
                 instance_id,
                 action,
@@ -328,6 +345,72 @@ fn environment_run(
             workspace.control_local_environment(&params, ctx)
         })
         .map_err(|message| ControlError::new(ErrorCode::InvalidParams, message))
+}
+
+fn browser_select(
+    instance_id: &Option<InstanceId>,
+    params: &serde_json::Value,
+    ctx: &mut ModelContext<LocalControlBridge>,
+) -> Result<serde_json::Value, ControlError> {
+    let action = ActionKind::SurfaceBrowserSelect;
+    let BrowserSelectParams { target_id } = decode_params(params)?;
+    ensure_surface_available(action, SurfaceDestination::Browser, ctx)?;
+    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    let found = ctx
+        .window_ids()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .flat_map(|window| ctx.views_of_type::<Workspace>(window).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .any(|workspace| {
+            workspace.update(ctx, |workspace, ctx| {
+                workspace.select_local_browser_target(&target_id, ctx)
+            })
+        });
+    #[cfg(not(all(windows, feature = "local_fs", feature = "project-browser")))]
+    let found = false;
+    if found {
+        return Ok(ack(instance_id, action));
+    }
+    Err(ControlError::new(
+        ErrorCode::TargetStateConflict,
+        format!("Nenhuma aba do navegador aberto tem o target_id {target_id}."),
+    ))
+}
+
+fn panel_open(
+    instance_id: &Option<InstanceId>,
+    params: &serde_json::Value,
+    target: &TargetSelector,
+    ctx: &mut ModelContext<LocalControlBridge>,
+) -> Result<serde_json::Value, ControlError> {
+    let action = ActionKind::SurfacePanelOpen;
+    let PanelOpenParams { panel } = decode_params(params)?;
+    let workspace = target_workspace(action, target, ctx)?;
+    workspace
+        .update(ctx, |workspace, ctx| {
+            workspace.open_local_project_panel(panel, ctx)
+        })
+        .map_err(|message| ControlError::new(ErrorCode::TargetStateConflict, message))?;
+    Ok(ack(instance_id, action))
+}
+
+fn project_list(ctx: &AppContext) -> serde_json::Value {
+    let model = WorkspaceModel::as_ref(ctx);
+    let selected = model.selected_project();
+    let projects = model
+        .projects()
+        .map(|project| {
+            json!({
+                "id": project.id,
+                "name": project.name,
+                "path": project.path,
+                "selected": selected == Some(project.id),
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({ "projects": projects })
 }
 
 fn surface_theme_picker_open(
@@ -809,6 +892,8 @@ fn file_open(
     let workspace = target_workspace(ActionKind::FileOpen, target, ctx)?;
     #[cfg(feature = "local_fs")]
     let path = resolve_file_open_path(&params.path, target, ctx)?;
+    #[cfg(feature = "local_fs")]
+    ensure_file(&path)?;
     activate_target(&workspace, ActionKind::FileOpen, target, ctx)?;
     #[cfg(feature = "local_fs")]
     {
@@ -871,6 +956,22 @@ fn resolve_file_open_path(
             "file.open cannot resolve a relative path without a working directory for the target session",
         )),
     }
+}
+
+/// The editor opens an empty tab for a path that is not a file, which would look like success.
+#[cfg(feature = "local_fs")]
+fn ensure_file(path: &Path) -> Result<(), ControlError> {
+    let problem = if path.is_file() {
+        return Ok(());
+    } else if path.is_dir() {
+        "é uma pasta, e file.open só abre arquivos"
+    } else {
+        "não existe"
+    };
+    Err(ControlError::new(
+        ErrorCode::InvalidParams,
+        format!("{} {problem}", path.display()),
+    ))
 }
 
 /// Joins a relative path onto `working_directory`, normalizing the result when it exists on

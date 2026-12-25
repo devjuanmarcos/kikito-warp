@@ -1,7 +1,12 @@
 //! The project's "Ambientes" side panel: saved sets of services started together.
 
+mod logs;
+mod logs_render;
+mod menu;
 mod render;
 mod run;
+mod screen;
+mod screen_render;
 mod workbench;
 mod workbench_render;
 
@@ -10,14 +15,18 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chrono::Local;
+use futures::StreamExt as _;
 use instant::Instant;
 use kikito_environments::{
     Environment, Ports, Ready, Service, ServiceKind, compose_stop_arguments, is_trusted,
     load_project, port_free, port_owner, suggest_port, trust, update_project,
 };
-use local_control::protocol::EnvironmentOperation;
+use local_control::protocol::{EnvironmentOperation, EnvironmentRunParams};
+use pathfinder_color::ColorU;
+use pathfinder_geometry::vector::Vector2F;
 use serde_json::{Value, json};
-use warpui::r#async::{SpawnedFutureHandle, Timer};
+use warpui::r#async::{SpawnedFutureHandle, SpawnedLocalStream, Timer};
 use warpui::elements::{
     ClippedScrollStateHandle, Element, MouseStateHandle, ResizableStateHandle,
     resizable_state_handle,
@@ -27,24 +36,30 @@ use warpui::{
     ViewHandle,
 };
 
+use self::logs::{EnvironmentLogs, KEPT_LINES, LogsEvent, ServiceLog, joined_text};
 pub(crate) use self::run::ServiceLaunch;
 use self::run::{
-    ActiveEnvironment, Overall, Phase, Preflight, ServiceRun, ServiceTab, can_start,
-    command_progress, overall, phase_after, preflight, probe,
+    ActiveEnvironment, CommandProgress, Overall, Phase, Preflight, Restarts, ServiceRun, Step,
+    can_start, command_progress, commands_in, containers_of, last_run, new_lines, next_step,
+    overall, phase_from_containers, preflight, probe,
 };
+use self::screen::{Screen, Showing};
 use self::workbench::{EnvironmentWorkbench, WorkbenchEvent};
 use crate::appearance::Appearance;
-use crate::containers::Scope;
-use crate::containers::docker;
+use crate::containers::docker::{self, ContainerAction};
+use crate::containers::{ContainerSummary, Scope};
 use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
 use crate::local_workspace::model::{ProjectId, WorkspaceModel, normalize_path_key};
-use crate::terminal::view::TerminalView;
 use crate::workspace::action::WorkspaceAction;
 
 /// How often the open panel rereads the files, which agents and Git change too.
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 /// How often started services are checked.
 const TICK: Duration = Duration::from_secs(1);
+/// How often the containers that services start by name are checked.
+const CONTAINERS_INTERVAL: Duration = Duration::from_secs(3);
+/// Lines of history a container's log brings when the logs screen opens.
+const CONTAINER_TAIL: usize = 300;
 const PORT_RELEASE: Duration = Duration::from_secs(6);
 /// Goes inside double quotes on a shell command line: no quotes, `$`, backticks or line breaks.
 const ASK_CLAUDE_PROMPT: &str = "Monte um ambiente de desenvolvimento para este projeto: leia o \
@@ -55,15 +70,20 @@ a ferramenta ambientes_save do MCP kikito. Não inicie nada; eu confiro antes.";
 pub(crate) enum EnvironmentsAction {
     Close,
     SetScope(Scope),
-    Select(EnvironmentKey),
+    /// Shows the services and the terminals of an environment.
+    Open(EnvironmentKey),
+    /// Goes back from an environment to the list.
+    Back,
     Start(EnvironmentKey),
     TrustAndStart(EnvironmentKey),
     CancelTrust,
     Stop(EnvironmentKey),
+    StopService(EnvironmentKey, String),
     Retry(EnvironmentKey, String),
     InstallAndRetry(EnvironmentKey, String),
     OpenDocker(EnvironmentKey),
     ShowTerminal(EnvironmentKey, String),
+    ShowLogs(EnvironmentKey),
     OpenAddress(String),
     EditPort(EnvironmentKey, String),
     CancelPort,
@@ -77,6 +97,18 @@ pub(crate) enum EnvironmentsAction {
     Edit(EnvironmentKey),
     ResumeWorkbench,
     DiscardWorkbench,
+    /// Opens a row's menu at this offset from the row's top-left corner.
+    OpenMenu {
+        target: MenuTarget,
+        offset: Vector2F,
+    },
+    CloseMenu,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum MenuTarget {
+    Environment(EnvironmentKey),
+    Service(EnvironmentKey, String),
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -101,6 +133,19 @@ struct ProjectEnvironments {
     error: Option<String>,
 }
 
+/// Commands on screen, waiting for the user to agree with them.
+struct Confirming {
+    key: EnvironmentKey,
+    environment: Environment,
+}
+
+/// Port chosen for now, kept out of the project's file.
+struct PortOverride {
+    project: ProjectId,
+    service: Service,
+    port: u16,
+}
+
 /// The service whose port is being changed.
 struct PortEdit {
     key: EnvironmentKey,
@@ -121,6 +166,14 @@ enum PortCheck {
     },
 }
 
+/// A container whose log is being read for the logs screen.
+struct FollowedContainer {
+    id: String,
+    task: Option<SpawnedFutureHandle>,
+    /// Reading stops when it is dropped.
+    _stream: SpawnedLocalStream,
+}
+
 pub(crate) struct EnvironmentsPanel {
     workspace_model: ModelHandle<WorkspaceModel>,
     visible: bool,
@@ -128,26 +181,38 @@ pub(crate) struct EnvironmentsPanel {
     projects: Vec<ProjectEnvironments>,
     project: Option<ProjectId>,
     scope: Scope,
-    selected: Option<EnvironmentKey>,
-    /// Environment waiting for the user to agree with its commands.
-    confirming: Option<EnvironmentKey>,
+    confirming: Option<Confirming>,
     port_edit: Option<PortEdit>,
+    /// Row whose menu is open, and the menu's offset from it.
+    menu: Option<(MenuTarget, Vector2F)>,
     port_input: ViewHandle<EditorView>,
     port_check_task: Option<SpawnedFutureHandle>,
     active: Vec<ActiveEnvironment>,
     runs: Vec<ServiceRun>,
     next_run_id: u64,
-    /// Ports chosen for now, kept out of the project's file.
-    overrides: HashMap<(ProjectId, String), u16>,
+    overrides: Vec<PortOverride>,
     workbench: Option<ViewHandle<EnvironmentWorkbench>>,
-    workbench_shown: bool,
+    screen: Option<Screen>,
+    logs: Vec<ServiceLog>,
+    logs_view: Option<ViewHandle<EnvironmentLogs>>,
+    followed: Vec<FollowedContainer>,
+    /// Tells answers about an earlier logs screen from the current one.
+    follow_generation: u64,
+    /// Color that sums up the started environments of each project.
+    signals: HashMap<ProjectId, ColorU>,
     notice: Option<String>,
     refresh_task: Option<SpawnedFutureHandle>,
     poll_task: Option<SpawnedFutureHandle>,
     ticking: bool,
+    watching_containers: bool,
+    /// Names of the containers running now, once Docker told.
+    running_containers: Option<HashSet<String>>,
+    /// Containers being stopped, which a service must not start meanwhile.
+    stopping_containers: HashSet<String>,
     last_closed: Option<Instant>,
     width: ResizableStateHandle,
     scroll: ClippedScrollStateHandle,
+    services_scroll: ClippedScrollStateHandle,
     mouse_states: RefCell<HashMap<(&'static str, String), MouseStateHandle>>,
 }
 
@@ -165,24 +230,33 @@ impl EnvironmentsPanel {
             projects: Vec::new(),
             project,
             scope: Scope::Project,
-            selected: None,
             confirming: None,
             port_edit: None,
+            menu: None,
             port_input: Self::port_input(ctx),
             port_check_task: None,
             active: Vec::new(),
             runs: Vec::new(),
             next_run_id: 1,
-            overrides: HashMap::new(),
+            overrides: Vec::new(),
             workbench: None,
-            workbench_shown: false,
+            screen: None,
+            signals: HashMap::new(),
+            logs: Vec::new(),
+            logs_view: None,
+            followed: Vec::new(),
+            follow_generation: 0,
             notice: None,
             refresh_task: None,
             poll_task: None,
             ticking: false,
+            watching_containers: false,
+            running_containers: None,
+            stopping_containers: HashSet::new(),
             last_closed: None,
             width: resizable_state_handle(436.),
             scroll: ClippedScrollStateHandle::default(),
+            services_scroll: ClippedScrollStateHandle::default(),
             mouse_states: RefCell::new(HashMap::new()),
         }
     }
@@ -217,10 +291,16 @@ impl EnvironmentsPanel {
             return;
         }
         self.visible = visible;
+        self.menu = None;
         if visible {
             self.notice = None;
             self.refresh(ctx);
         } else {
+            match self.screen {
+                Some(Screen::Environment { .. }) => self.set_screen(None, ctx),
+                Some(Screen::Workbench { .. }) => ctx.emit(EnvironmentsEvent::ScreenClosed),
+                None => {}
+            }
             for task in [self.poll_task.take(), self.refresh_task.take()]
                 .into_iter()
                 .flatten()
@@ -248,11 +328,9 @@ impl EnvironmentsPanel {
         let project = self.workspace_model.as_ref(ctx).selected_project();
         if self.project != project {
             self.project = project;
-            self.selected = None;
             self.confirming = None;
             self.port_edit = None;
-            self.workbench_shown = false;
-            ctx.emit(());
+            self.set_screen(None, ctx);
             if self.visible {
                 self.refresh(ctx);
             }
@@ -295,6 +373,7 @@ impl EnvironmentsPanel {
                     me.projects = projects;
                     ctx.notify();
                 }
+                me.ensure_watching_containers(ctx);
                 if me.visible {
                     me.poll_task = Some(ctx.spawn(Timer::after(POLL_INTERVAL), |me, _, ctx| {
                         me.poll_task = None;
@@ -353,16 +432,32 @@ impl EnvironmentsPanel {
             .or_else(|| self.listed(key).map(|(_, listed)| &listed.environment))
     }
 
-    fn overrides_for(&self, project: ProjectId) -> Ports {
+    fn service(&self, key: &EnvironmentKey, name: &str) -> Option<Service> {
+        self.environment(key)?.service(name).cloned()
+    }
+
+    fn override_of(&self, project: ProjectId, service: &Service) -> Option<u16> {
         self.overrides
             .iter()
-            .filter(|((id, _), _)| *id == project)
-            .map(|((_, service), port)| (service.clone(), *port))
-            .collect()
+            .find(|known| known.project == project && known.service.runs_like(service))
+            .map(|known| known.port)
     }
 
     fn ports(&self, project: ProjectId, environment: &Environment) -> Ports {
-        environment.ports(&self.overrides_for(project))
+        let overrides = environment
+            .services
+            .iter()
+            .filter_map(|service| Some((service.name.clone(), self.override_of(project, service)?)))
+            .collect();
+        environment.ports(&overrides)
+    }
+
+    /// The commands of `key` the user is looking at before agreeing to run them.
+    fn confirming(&self, key: &EnvironmentKey) -> Option<&Environment> {
+        self.confirming
+            .as_ref()
+            .filter(|confirming| confirming.key == *key)
+            .map(|confirming| &confirming.environment)
     }
 
     fn run_of(&self, project: ProjectId, service: &Service) -> Option<&ServiceRun> {
@@ -375,6 +470,13 @@ impl EnvironmentsPanel {
         self.active(key)?;
         self.run_of(key.project, service)
             .map(|run| run.phase.clone())
+    }
+
+    /// How many times the service fell after being ready, since the environment started.
+    fn falls(&self, key: &EnvironmentKey, service: &Service) -> u32 {
+        self.active(key)
+            .and_then(|_| self.run_of(key.project, service))
+            .map_or(0, |run| run.restarts.falls)
     }
 
     fn overall(&self, key: &EnvironmentKey) -> Overall {
@@ -404,11 +506,21 @@ impl EnvironmentsPanel {
             environment: listed.environment.clone(),
         };
         let trusted = listed.trusted;
-        self.selected = Some(key.clone());
         if !trusted {
-            self.confirming = Some(key.clone());
+            // An agent that starts it again must not swap the commands under the user's eyes.
+            if self.confirming(key).is_none() {
+                self.confirming = Some(Confirming {
+                    key: key.clone(),
+                    environment: active.environment,
+                });
+            }
             if self.project != Some(key.project) {
                 self.scope = Scope::All;
+            }
+            // The commands are shown in the environment's own screen or in the list.
+            if matches!(&self.screen, Some(Screen::Environment { key: shown, .. }) if shown != key)
+            {
+                self.set_screen(None, ctx);
             }
             ctx.notify();
             return Ok(());
@@ -423,12 +535,23 @@ impl EnvironmentsPanel {
                 .runs
                 .iter()
                 .position(|run| run.project == key.project && run.service.runs_like(service))
-                && self.runs[index].phase.needs_attention()
+                && (self.runs[index].phase.needs_attention()
+                    || self.runs[index].phase == Phase::Stopped)
             {
                 self.close_run(index, ctx);
             }
         }
+        // What an earlier start wrote only confuses this one.
+        self.logs.retain(|log| {
+            !active.uses(log.project, &log.service)
+                || self
+                    .runs
+                    .iter()
+                    .any(|run| run.project == log.project && run.service.runs_like(&log.service))
+        });
+        let folder = active.folder.clone();
         self.active.push(active);
+        self.close_unused(key.project, &folder, ctx);
         self.advance(ctx);
         self.ensure_ticking(ctx);
         ctx.notify();
@@ -445,11 +568,16 @@ impl EnvironmentsPanel {
                 if run.is_some_and(|run| run.phase != Phase::Waiting) {
                     continue;
                 }
-                let ready = can_start(service, |name| {
-                    let other = active.environment.service(name)?;
-                    self.run_of(active.project, other)
-                        .map(|run| run.phase.clone())
-                });
+                let is_stopping = service
+                    .containers()
+                    .into_iter()
+                    .any(|name| self.stopping_containers.contains(name));
+                let ready = !is_stopping
+                    && can_start(service, |name| {
+                        let other = active.environment.service(name)?;
+                        self.run_of(active.project, other)
+                            .map(|run| run.phase.clone())
+                    });
                 launches.push((
                     active.project,
                     active.folder.clone(),
@@ -476,9 +604,14 @@ impl EnvironmentsPanel {
                         phase: Phase::Waiting,
                         ports: ports.clone(),
                         started: Instant::now(),
+                        timed_out: false,
                         probing: false,
                         install_first: None,
-                        tab: None,
+                        terminal: None,
+                        ready_since: None,
+                        restarts: Restarts::default(),
+                        previous_block: None,
+                        read_until: None,
                     });
                     self.runs.len() - 1
                 }
@@ -509,14 +642,28 @@ impl EnvironmentsPanel {
                 move |me, result, ctx| me.after_preflight(id, working_folder, result, ctx),
             );
         }
+        self.refresh_signals(ctx);
         ctx.notify();
     }
 
     /// Ports of the other running services, with who uses each.
     fn owned_ports(&self, except: u64) -> Vec<(u16, String)> {
+        let containers = self
+            .runs
+            .iter()
+            .find(|run| run.id == except)
+            .map(|run| run.service.containers())
+            .unwrap_or_default();
         self.runs
             .iter()
-            .filter(|run| run.id != except && run.tab.is_some())
+            .filter(|run| run.id != except && run.terminal.is_some() && run.phase != Phase::Stopped)
+            // Two services may stand for the same container.
+            .filter(|run| {
+                !run.service
+                    .containers()
+                    .iter()
+                    .any(|name| containers.contains(name))
+            })
             .filter_map(|run| {
                 let port = *run.ports.get(&run.service.name)?;
                 Some((port, self.describe_run(run)))
@@ -525,14 +672,10 @@ impl EnvironmentsPanel {
     }
 
     fn describe_run(&self, run: &ServiceRun) -> String {
-        let environment = self.active.iter().find(|active| {
-            active.project == run.project
-                && active
-                    .environment
-                    .services
-                    .iter()
-                    .any(|service| service.runs_like(&run.service))
-        });
+        let environment = self
+            .active
+            .iter()
+            .find(|active| active.uses(run.project, &run.service));
         match environment {
             Some(active) => format!("{} ({})", run.service.name, active.environment.name),
             None => run.service.name.clone(),
@@ -546,7 +689,12 @@ impl EnvironmentsPanel {
         result: Preflight,
         ctx: &mut ViewContext<Self>,
     ) {
-        let Some(index) = self.runs.iter().position(|run| run.id == id) else {
+        // Closing its terminal meanwhile gives the service up.
+        let Some(index) = self
+            .runs
+            .iter()
+            .position(|run| run.id == id && run.phase == Phase::Checking)
+        else {
             return;
         };
         match result {
@@ -554,20 +702,10 @@ impl EnvironmentsPanel {
                 self.runs[index].phase = phase;
                 self.advance(ctx);
             }
+            Preflight::Go if self.runs[index].terminal.is_some() => {
+                self.run_again(index, &folder, ctx);
+            }
             Preflight::Go => {
-                let environment = self
-                    .active
-                    .iter()
-                    .find(|active| {
-                        active.project == self.runs[index].project
-                            && active
-                                .environment
-                                .services
-                                .iter()
-                                .any(|service| service.runs_like(&self.runs[index].service))
-                    })
-                    .map(|active| active.environment.name.clone())
-                    .unwrap_or_default();
                 let run = &mut self.runs[index];
                 run.phase = Phase::Starting;
                 run.started = Instant::now();
@@ -580,9 +718,6 @@ impl EnvironmentsPanel {
                 ctx.dispatch_typed_action_deferred(WorkspaceAction::OpenLocalEnvironmentService(
                     ServiceLaunch {
                         run_id: id,
-                        project: run.project,
-                        environment,
-                        service: run.service.name.clone(),
                         folder,
                         commands,
                         variables: run.service.environment_variables(&run.ports),
@@ -590,60 +725,42 @@ impl EnvironmentsPanel {
                 ));
             }
         }
+        self.refresh_signals(ctx);
         ctx.notify();
+    }
+
+    /// Runs a service that fell in the terminal it already has, which keeps what it wrote.
+    fn run_again(&mut self, index: usize, folder: &Path, ctx: &mut ViewContext<Self>) {
+        let run = &mut self.runs[index];
+        let Some(terminal) = run.terminal_view(ctx) else {
+            run.phase = Phase::Failed {
+                message: "O terminal foi fechado.".to_owned(),
+                install: None,
+            };
+            return;
+        };
+        // The user started typing in it while the port was being checked.
+        if !terminal.as_ref(ctx).is_free(ctx) {
+            run.phase = Phase::Restarting {
+                attempt: run.restarts.used,
+                at: Instant::now(),
+            };
+            return;
+        }
+        let command = run.typed_command();
+        run.previous_block = last_run(terminal.as_ref(ctx), &command);
+        run.phase = Phase::Starting;
+        run.started = Instant::now();
+        log_of(&mut self.logs, run.project, &run.service)
+            .note(Local::now(), "rodando de novo sozinho");
+        let current = terminal.as_ref(ctx).pwd_if_local(ctx);
+        let commands = commands_in(folder, current.as_deref(), command);
+        terminal.update(ctx, |terminal, ctx| terminal.run_commands(commands, ctx));
     }
 
     /// Whether the run that asked for a terminal was not stopped meanwhile.
     pub(crate) fn wants(&self, run_id: u64) -> bool {
         self.runs.iter().any(|run| run.id == run_id)
-    }
-
-    /// The input of this panel or its editor that has the keyboard.
-    pub(crate) fn focused_input(&self, app: &AppContext) -> Option<ViewHandle<EditorView>> {
-        if self.port_input.is_focused(app) {
-            return Some(self.port_input.clone());
-        }
-        self.workbench.as_ref()?.as_ref(app).focused_field(app)
-    }
-
-    /// Tells the panel which terminal runs a service.
-    pub(crate) fn attach_terminal(
-        &mut self,
-        run_id: u64,
-        workspace_tab_id: String,
-        terminal: &ViewHandle<TerminalView>,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        let Some(run) = self.runs.iter_mut().find(|run| run.id == run_id) else {
-            return;
-        };
-        run.tab = Some(ServiceTab {
-            workspace_tab_id,
-            terminal: terminal.downgrade(),
-        });
-        ctx.notify();
-    }
-
-    pub(crate) fn on_tab_closed(&mut self, workspace_tab_id: &str, ctx: &mut ViewContext<Self>) {
-        let Some(run) = self.runs.iter_mut().find(|run| {
-            run.tab
-                .as_ref()
-                .is_some_and(|tab| tab.workspace_tab_id == workspace_tab_id)
-        }) else {
-            return;
-        };
-        run.tab = None;
-        match run.service.kind {
-            // The container goes on without the terminal that started it.
-            ServiceKind::Container if run.phase == Phase::Ready => {}
-            ServiceKind::Container | ServiceKind::Command | ServiceKind::Preparation => {
-                run.phase = Phase::Failed {
-                    message: "O terminal foi fechado.".to_owned(),
-                    install: None,
-                };
-            }
-        }
-        ctx.notify();
     }
 
     fn ensure_ticking(&mut self, ctx: &mut ViewContext<Self>) {
@@ -658,60 +775,171 @@ impl EnvironmentsPanel {
         });
     }
 
+    /// Follows the containers that services start by name, while someone can see or use the answer.
+    fn ensure_watching_containers(&mut self, ctx: &mut ViewContext<Self>) {
+        let up: Vec<u64> = self
+            .runs
+            .iter()
+            .filter(|run| {
+                matches!(run.phase, Phase::Ready | Phase::ContainerStopped { .. })
+                    && !run.service.containers().is_empty()
+            })
+            .map(|run| run.id)
+            .collect();
+        let is_listed = || {
+            self.projects
+                .iter()
+                .filter(|project| self.scope == Scope::All || self.project == Some(project.id))
+                .flat_map(|project| &project.environments)
+                .flat_map(|listed| &listed.environment.services)
+                .any(|service| !service.containers().is_empty())
+        };
+        if self.watching_containers || (up.is_empty() && !(self.visible && is_listed())) {
+            return;
+        }
+        self.watching_containers = true;
+        ctx.spawn(docker::list(), move |me, containers, ctx| {
+            if let Ok(containers) = containers {
+                let running = containers
+                    .into_iter()
+                    .filter(|container| container.state.is_active())
+                    .map(|container| container.name)
+                    .collect();
+                me.on_containers(running, &up, ctx);
+            }
+            ctx.spawn(Timer::after(CONTAINERS_INTERVAL), |me, _, ctx| {
+                me.watching_containers = false;
+                me.ensure_watching_containers(ctx);
+            });
+        });
+    }
+
+    /// `up` are the runs that were up when Docker was asked: a later one may be newer than the
+    /// answer.
+    fn on_containers(&mut self, running: HashSet<String>, up: &[u64], ctx: &mut ViewContext<Self>) {
+        let mut changed = self.running_containers.as_ref() != Some(&running);
+        for run in self.runs.iter_mut().filter(|run| up.contains(&run.id)) {
+            if let Some(phase) = phase_from_containers(&run.service, &run.phase, &running) {
+                run.phase = phase;
+                changed = true;
+            }
+        }
+        self.running_containers = Some(running);
+        if changed {
+            self.advance(ctx);
+        }
+    }
+
+    /// Whether everything `service` starts by name is running now, or `None` when it starts no
+    /// container by name or Docker has not answered.
+    fn is_already_running(&self, service: &Service) -> Option<bool> {
+        let running = self.running_containers.as_ref()?;
+        let names = service.containers();
+        (!names.is_empty()).then(|| names.into_iter().all(|name| running.contains(name)))
+    }
+
     fn tick(&mut self, ctx: &mut ViewContext<Self>) {
+        self.ensure_watching_containers(ctx);
+        let mut has_new_lines = false;
+        for index in 0..self.runs.len() {
+            has_new_lines |= self.read_terminal(index, ctx);
+        }
         let mut changed = false;
         for index in 0..self.runs.len() {
             let run = &self.runs[index];
-            let failed_while_running = matches!(run.phase, Phase::Failed { .. });
-            if !matches!(run.phase, Phase::Starting | Phase::Ready) && !failed_while_running {
+            if !matches!(
+                run.phase,
+                Phase::Starting | Phase::Ready | Phase::Restarting { .. } | Phase::Failed { .. }
+            ) {
                 continue;
             }
             // Containers don't depend on the terminal once they are up.
-            if run.phase == Phase::Ready && run.service.kind != ServiceKind::Command {
+            if run.phase == Phase::Ready && run.service.runs_as() != ServiceKind::Command {
                 continue;
             }
-            let Some(terminal) = run.tab.as_ref().and_then(|tab| tab.terminal.upgrade(ctx)) else {
+            let Some(terminal) = run.terminal_view(ctx) else {
                 continue;
             };
-            let progress = command_progress(terminal.as_ref(ctx), &run.typed_command());
-            if failed_while_running && matches!(progress, run::CommandProgress::Finished { .. }) {
+            let command = run.typed_command();
+            let progress =
+                command_progress(terminal.as_ref(ctx), &command, run.previous_block.as_ref());
+            if let Phase::Restarting { at, .. } = run.phase {
+                let is_running = progress == CommandProgress::Running;
+                let run = &mut self.runs[index];
+                if is_running {
+                    // The user was faster.
+                    run.phase = Phase::Starting;
+                    run.started = Instant::now();
+                    changed = true;
+                } else if Instant::now() >= at && terminal.as_ref(ctx).is_free(ctx) {
+                    run.phase = Phase::Waiting;
+                    self.last_closed = Some(Instant::now());
+                    changed = true;
+                }
                 continue;
             }
-            let is_running = progress == run::CommandProgress::Running;
             let folder = self
                 .active
                 .iter()
                 .find(|active| active.project == run.project)
                 .map(|active| run.service.working_folder(&active.folder))
                 .unwrap_or_default();
-            match phase_after(&run.service, progress, &folder) {
-                Some(phase) if phase != run.phase => {
-                    self.runs[index].phase = phase;
+            let waited = run.started.elapsed();
+            let was_interrupted = matches!(progress, CommandProgress::Finished { code: 130, .. });
+            let step = next_step(
+                &run.service,
+                &run.phase,
+                run.timed_out,
+                waited,
+                progress,
+                &folder,
+            );
+            let run = &mut self.runs[index];
+            match step {
+                Step::Keep => {}
+                Step::Become(Phase::Ready) => {
+                    run.get_ready();
                     changed = true;
-                    continue;
                 }
-                Some(_) => continue,
-                None => {}
+                Step::Become(failure @ Phase::Failed { .. })
+                    if matches!(run.phase, Phase::Starting | Phase::Ready) =>
+                {
+                    let terminal = terminal.as_ref(ctx);
+                    let interrupted = was_interrupted
+                        || last_run(terminal, &command)
+                            .is_some_and(|block| terminal.was_interrupted(&block));
+                    run.fall(failure, interrupted);
+                    log_of(&mut self.logs, run.project, &run.service)
+                        .note(Local::now(), &render::phase_label(&run.service, &run.phase));
+                    has_new_lines = true;
+                    changed = true;
+                }
+                Step::Become(phase) => {
+                    run.phase = phase;
+                    run.timed_out = false;
+                    changed = true;
+                }
+                Step::TimeOut => {
+                    run.phase = Phase::Failed {
+                        message: format!(
+                            "Não ficou pronto em {} s ({}).",
+                            run.service.timeout_seconds,
+                            run.service.ready.describe()
+                        ),
+                        install: None,
+                    };
+                    run.timed_out = true;
+                    changed = true;
+                }
+                Step::Probe => {
+                    if !run.probing {
+                        self.probe(index, ctx);
+                    }
+                }
             }
-            if run.phase == Phase::Ready || (failed_while_running && !is_running) {
-                continue;
-            }
-            let timeout = Duration::from_secs(run.service.timeout_seconds);
-            if run.phase == Phase::Starting && run.started.elapsed() > timeout {
-                self.runs[index].phase = Phase::Failed {
-                    message: format!(
-                        "Não ficou pronto em {} s ({}).",
-                        self.runs[index].service.timeout_seconds,
-                        self.runs[index].service.ready.describe()
-                    ),
-                    install: None,
-                };
-                changed = true;
-                continue;
-            }
-            if !run.probing {
-                self.probe(index, ctx);
-            }
+        }
+        if has_new_lines {
+            self.show_new_lines(ctx);
         }
         if changed {
             self.advance(ctx);
@@ -734,10 +962,10 @@ impl EnvironmentsPanel {
                 };
                 run.probing = false;
                 if ready
-                    && run.tab.is_some()
+                    && run.terminal.is_some()
                     && matches!(run.phase, Phase::Starting | Phase::Failed { .. })
                 {
-                    run.phase = Phase::Ready;
+                    run.get_ready();
                     me.advance(ctx);
                     ctx.notify();
                 }
@@ -752,35 +980,11 @@ impl EnvironmentsPanel {
             return;
         };
         let stopped = self.active.remove(position);
-        let still_used = |run: &ServiceRun| {
-            self.active.iter().any(|active| {
-                active.project == run.project
-                    && active
-                        .environment
-                        .services
-                        .iter()
-                        .any(|service| service.runs_like(&run.service))
-            })
-        };
         let kept: Vec<String> = self
             .runs
             .iter()
-            .filter(|run| still_used(run))
-            .filter(|run| {
-                run.project == key.project
-                    && stopped
-                        .environment
-                        .services
-                        .iter()
-                        .any(|service| service.runs_like(&run.service))
-            })
+            .filter(|run| self.is_used(run) && stopped.uses(run.project, &run.service))
             .map(|run| run.service.name.clone())
-            .collect();
-        let unused: Vec<u64> = self
-            .runs
-            .iter()
-            .filter(|run| !still_used(run))
-            .map(|run| run.id)
             .collect();
         self.notice = (!kept.is_empty()).then(|| {
             format!(
@@ -788,18 +992,32 @@ impl EnvironmentsPanel {
                 kept.join(", ")
             )
         });
-        for id in unused {
-            if let Some(index) = self.runs.iter().position(|run| run.id == id) {
-                self.stop_container(index, &stopped.folder, ctx);
-                self.close_run(index, ctx);
-            }
-        }
+        self.close_unused(key.project, &stopped.folder, ctx);
+        self.refresh_signals(ctx);
         ctx.notify();
+    }
+
+    fn is_used(&self, run: &ServiceRun) -> bool {
+        self.active
+            .iter()
+            .any(|active| active.uses(run.project, &run.service))
+    }
+
+    /// Ends what no started environment of the project has anymore.
+    fn close_unused(&mut self, project: ProjectId, folder: &Path, ctx: &mut ViewContext<Self>) {
+        while let Some(index) = self
+            .runs
+            .iter()
+            .position(|run| run.project == project && !self.is_used(run))
+        {
+            self.stop_container(index, folder, ctx);
+            self.close_run(index, ctx);
+        }
     }
 
     fn stop_container(&mut self, index: usize, project: &Path, ctx: &mut ViewContext<Self>) {
         let run = &self.runs[index];
-        if run.service.kind != ServiceKind::Container
+        if run.service.runs_as() != ServiceKind::Container
             || !matches!(
                 run.phase,
                 Phase::Starting | Phase::Ready | Phase::Failed { .. }
@@ -808,12 +1026,54 @@ impl EnvironmentsPanel {
             return;
         }
         let name = run.service.name.clone();
-        let Some(arguments) = compose_stop_arguments(&run.command_line()) else {
+        let containers: Vec<String> = run
+            .service
+            .containers()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if !containers.is_empty() {
+            self.stop_named_containers(name, containers, ctx);
+            return;
+        }
+        // A `stop` running beside the next `up` of the same folder could undo it.
+        let about_to_start: Vec<&Service> = self
+            .active
+            .iter()
+            .filter(|active| active.project == run.project)
+            .flat_map(|active| &active.environment.services)
+            .filter(|service| {
+                service.runs_as() == ServiceKind::Container
+                    && service.containers().is_empty()
+                    && service.working_folder(project) == run.service.working_folder(project)
+                    && !self
+                        .run_of(run.project, service)
+                        .is_some_and(|run| run.phase.is_ready())
+            })
+            .collect();
+        if about_to_start.iter().any(|service| service.name == name) {
+            return;
+        }
+        let Some(arguments) =
+            compose_stop_arguments(&run.command_line()).filter(|_| about_to_start.is_empty())
+        else {
             self.notice = Some(format!(
                 "{name} continua rodando: pare no painel Containers."
             ));
             return;
         };
+        self.run_compose_stop(index, arguments, project, ctx);
+    }
+
+    fn run_compose_stop(
+        &self,
+        index: usize,
+        arguments: Vec<String>,
+        project: &Path,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let run = &self.runs[index];
+        let name = run.service.name.clone();
         let folder = run.service.working_folder(project);
         let variables = run.service.environment_variables(&run.ports);
         ctx.spawn(
@@ -827,14 +1087,68 @@ impl EnvironmentsPanel {
         );
     }
 
+    fn stop_named_containers(
+        &mut self,
+        service: String,
+        containers: Vec<String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let (kept, stopped): (Vec<String>, Vec<String>) =
+            containers.into_iter().partition(|name| {
+                self.active
+                    .iter()
+                    .flat_map(|active| &active.environment.services)
+                    .any(|service| service.containers().contains(&name.as_str()))
+            });
+        if !kept.is_empty() {
+            self.notice = Some(format!(
+                "Continua rodando, porque outro ambiente usa: {}.",
+                kept.join(", ")
+            ));
+        }
+        if !stopped.is_empty() {
+            self.stop_containers(service, stopped, ctx);
+        }
+    }
+
+    fn stop_containers(
+        &mut self,
+        service: String,
+        stopped: Vec<String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.stopping_containers.extend(stopped.iter().cloned());
+        let names = stopped.clone();
+        ctx.spawn(
+            async move { docker::apply(ContainerAction::Stop, names).await },
+            move |me, result, ctx| {
+                for name in &stopped {
+                    me.stopping_containers.remove(name);
+                }
+                match result {
+                    Ok(()) => {
+                        if let Some(running) = &mut me.running_containers {
+                            running.retain(|name| !stopped.contains(name));
+                        }
+                    }
+                    Err(error) => {
+                        me.notice = Some(format!("{service} não parou: {}", error.message()));
+                    }
+                }
+                me.advance(ctx);
+            },
+        );
+    }
+
     /// Forgets a run and closes its terminal, which ends what runs in it.
     fn close_run(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        if self.read_terminal(index, ctx) {
+            self.show_new_lines(ctx);
+        }
         let run = self.runs.remove(index);
-        if let Some(tab) = run.tab {
+        if let Some(terminal) = run.terminal {
             self.last_closed = Some(Instant::now());
-            ctx.dispatch_typed_action_deferred(WorkspaceAction::CloseLocalEnvironmentService(
-                tab.workspace_tab_id,
-            ));
+            screen::end_terminal(terminal, ctx);
         }
     }
 
@@ -842,14 +1156,14 @@ impl EnvironmentsPanel {
     fn restart(
         &mut self,
         project: ProjectId,
-        service: &str,
+        service: &Service,
         install_first: Option<String>,
         ctx: &mut ViewContext<Self>,
     ) {
         while let Some(index) = self
             .runs
             .iter()
-            .position(|run| run.project == project && run.service.name == service)
+            .position(|run| run.project == project && run.service.runs_like(service))
         {
             self.close_run(index, ctx);
         }
@@ -857,7 +1171,7 @@ impl EnvironmentsPanel {
         if let Some(run) = self
             .runs
             .iter_mut()
-            .find(|run| run.project == project && run.service.name == service)
+            .find(|run| run.project == project && run.service.runs_like(service))
         {
             run.install_first = install_first;
         }
@@ -975,7 +1289,17 @@ impl EnvironmentsPanel {
         let Some(environment) = self.environment(key).cloned() else {
             return;
         };
-        let override_key = (key.project, service.to_owned());
+        let Some(changed) = environment.service(service).cloned() else {
+            return;
+        };
+        let affected: Vec<Service> = std::iter::once(changed.clone())
+            .chain(
+                environment
+                    .port_dependents(service)
+                    .into_iter()
+                    .filter_map(|(name, _)| environment.service(name).cloned()),
+            )
+            .collect();
         if save {
             let Some((_, folder)) = self.project_folder(key.project, ctx) else {
                 return;
@@ -985,7 +1309,7 @@ impl EnvironmentsPanel {
                 ctx.notify();
                 return;
             }
-            self.overrides.remove(&override_key);
+            self.forget_override(key.project, &changed);
             for active in &mut self.active {
                 if active.project == key.project {
                     set_port(&mut active.environment, &environment, service, port);
@@ -993,40 +1317,249 @@ impl EnvironmentsPanel {
             }
             self.reload(key.project, ctx);
         } else {
-            self.overrides.insert(override_key, port);
+            self.forget_override(key.project, &changed);
+            self.overrides.push(PortOverride {
+                project: key.project,
+                service: changed,
+                port,
+            });
         }
-        let affected: Vec<String> = std::iter::once(service.to_owned())
-            .chain(
-                environment
-                    .port_dependents(service)
-                    .into_iter()
-                    .map(|(name, _)| name.to_owned()),
-            )
-            .collect();
         if self.active(key).is_some() {
-            for name in affected {
-                self.restart(key.project, &name, None, ctx);
+            for service in affected {
+                self.restart(key.project, &service, None, ctx);
             }
         }
         ctx.notify();
     }
 
-    // ---- Workbench ----------------------------------------------------------------------------
-
-    /// The "Novo" and "Editar" screen, which takes the place of the project's content.
-    pub(crate) fn shown_workbench(&self) -> Option<&ViewHandle<EnvironmentWorkbench>> {
-        self.workbench
-            .as_ref()
-            .filter(|_| self.visible && self.workbench_shown)
+    fn forget_override(&mut self, project: ProjectId, service: &Service) {
+        self.overrides
+            .retain(|known| known.project != project || !known.service.runs_like(service));
     }
 
-    pub(crate) fn hide_workbench(&mut self, ctx: &mut ViewContext<Self>) {
-        if self.workbench_shown {
-            self.workbench_shown = false;
-            ctx.emit(());
-            ctx.notify();
+    // ---- Logs ---------------------------------------------------------------------------------
+
+    /// Keeps what the terminal of a run wrote since the last time. Returns whether there was any.
+    fn read_terminal(&mut self, index: usize, ctx: &AppContext) -> bool {
+        let run = &mut self.runs[index];
+        let Some(terminal) = run.terminal_view(ctx) else {
+            return false;
+        };
+        let command = run.typed_command();
+        let lines = new_lines(
+            terminal.as_ref(ctx),
+            &command,
+            &mut run.read_until,
+            KEPT_LINES,
+        );
+        if lines.is_empty() {
+            return false;
+        }
+        let now = Local::now();
+        let log = log_of(&mut self.logs, run.project, &run.service);
+        for line in &lines {
+            log.write(now, line);
+        }
+        true
+    }
+
+    /// Logs of the services of `key`, in the order they start.
+    fn logs_of(&self, key: &EnvironmentKey) -> (Vec<String>, Vec<&ServiceLog>) {
+        let services: Vec<&Service> = self.environment(key).map_or_else(Vec::new, |environment| {
+            environment
+                .start_order()
+                .unwrap_or_else(|_| environment.services.iter().collect())
+        });
+        let logs = services
+            .iter()
+            .filter_map(|service| {
+                self.logs
+                    .iter()
+                    .find(|log| log.project == key.project && log.service.runs_like(service))
+            })
+            .collect();
+        let names = services
+            .into_iter()
+            .map(|service| service.name.clone())
+            .collect();
+        (names, logs)
+    }
+
+    fn show_new_lines(&self, ctx: &mut ViewContext<Self>) {
+        let Some(view) = &self.logs_view else {
+            return;
+        };
+        let key = view.as_ref(ctx).key.clone();
+        let (services, logs) = self.logs_of(&key);
+        view.update(ctx, |view, ctx| view.set_logs(services, &logs, ctx));
+    }
+
+    fn open_logs(&mut self, key: &EnvironmentKey, ctx: &mut ViewContext<Self>) {
+        self.close_logs();
+        let owner = key.clone();
+        let view = ctx.add_typed_action_view(|ctx| EnvironmentLogs::new(owner, ctx));
+        ctx.subscribe_to_view(&view, |me, _, event, ctx| match event {
+            LogsEvent::SendToChat(content) => {
+                me.set_screen(None, ctx);
+                ctx.dispatch_typed_action_deferred(WorkspaceAction::InsertInInput {
+                    content: content.clone(),
+                    replace_buffer: false,
+                    ensure_agent_mode: false,
+                });
+            }
+        });
+        self.logs_view = Some(view);
+        for index in 0..self.runs.len() {
+            self.read_terminal(index, ctx);
+        }
+        self.show_new_lines(ctx);
+        self.follow_containers(ctx);
+    }
+
+    fn close_logs(&mut self) {
+        if self.logs_view.take().is_none() {
+            return;
+        }
+        self.follow_generation += 1;
+        for followed in self.followed.drain(..) {
+            if let Some(task) = followed.task {
+                task.abort();
+            }
         }
     }
+
+    /// Reads the containers that services left running, which no terminal shows, while the logs
+    /// screen is open.
+    fn follow_containers(&mut self, ctx: &mut ViewContext<Self>) {
+        let generation = self.follow_generation;
+        ctx.spawn(docker::list(), move |me, containers, ctx| {
+            if me.follow_generation != generation {
+                return;
+            }
+            if let Ok(containers) = containers {
+                me.follow_new_containers(&containers, ctx);
+            }
+            ctx.spawn(Timer::after(CONTAINERS_INTERVAL), move |me, _, ctx| {
+                if me.follow_generation == generation {
+                    me.follow_containers(ctx);
+                }
+            });
+        });
+    }
+
+    fn follow_new_containers(
+        &mut self,
+        containers: &[ContainerSummary],
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(active) = self
+            .logs_view
+            .as_ref()
+            .and_then(|view| self.active(&view.as_ref(ctx).key))
+        else {
+            return;
+        };
+        let mut found = Vec::new();
+        for run in &self.runs {
+            let is_past_start = match &run.phase {
+                Phase::Starting
+                | Phase::Ready
+                | Phase::ContainerStopped { .. }
+                | Phase::Failed { .. } => true,
+                Phase::Waiting
+                | Phase::Checking
+                | Phase::Restarting { .. }
+                | Phase::External
+                | Phase::Busy { .. }
+                | Phase::DockerClosed
+                | Phase::Stopped => false,
+            };
+            if !is_past_start
+                || run.service.runs_as() != ServiceKind::Container
+                || !active.uses(run.project, &run.service)
+            {
+                continue;
+            }
+            let shows_its_own_log = run.terminal_view(ctx).is_some_and(|terminal| {
+                command_progress(terminal.as_ref(ctx), &run.typed_command(), None)
+                    == CommandProgress::Running
+            });
+            if shows_its_own_log {
+                continue;
+            }
+            let folder = run.service.working_folder(&active.folder);
+            for (container, label) in
+                containers_of(&run.service, &folder, &run.command_line(), containers)
+            {
+                let known = self.followed.iter().find(|known| known.id == container.id);
+                let is_new = match known {
+                    // Its log ended, so it stopped or fell; it only goes on when it is up again.
+                    Some(known) => known.task.is_none() && container.state.is_active(),
+                    None => true,
+                };
+                if is_new {
+                    found.push((
+                        run.project,
+                        run.service.clone(),
+                        container.id.clone(),
+                        label,
+                    ));
+                }
+            }
+        }
+        for (project, service, id, label) in found {
+            self.follow_container(project, service, id, label, ctx);
+        }
+    }
+
+    fn follow_container(
+        &mut self,
+        project: ProjectId,
+        service: Service,
+        id: String,
+        label: Option<String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.followed.retain(|known| known.id != id);
+        // Docker sends its history again.
+        log_of(&mut self.logs, project, &service).forget_container(&id);
+        let generation = self.follow_generation;
+        let (sender, receiver) = async_channel::unbounded();
+        let ended = id.clone();
+        let task = ctx.spawn(
+            docker::follow_logs(id.clone(), CONTAINER_TAIL, sender),
+            move |me, _, _| {
+                if me.follow_generation == generation
+                    && let Some(known) = me.followed.iter_mut().find(|known| known.id == ended)
+                {
+                    known.task = None;
+                }
+            },
+        );
+        let writer = id.clone();
+        let stream = ctx.spawn_stream_local(
+            receiver.ready_chunks(256),
+            move |me, lines: Vec<String>, ctx| {
+                if me.follow_generation != generation {
+                    return;
+                }
+                let now = Local::now();
+                let log = log_of(&mut me.logs, project, &service);
+                for line in &lines {
+                    log.write_from_container(&writer, label.as_deref(), line, now);
+                }
+                me.show_new_lines(ctx);
+            },
+            |_, _| {},
+        );
+        self.followed.push(FollowedContainer {
+            id,
+            task: Some(task),
+            _stream: stream,
+        });
+    }
+
+    // ---- Workbench ----------------------------------------------------------------------------
 
     fn open_workbench(
         &mut self,
@@ -1041,17 +1574,9 @@ impl EnvironmentsPanel {
             EnvironmentWorkbench::new(project, name, folder, environment, ctx)
         });
         ctx.subscribe_to_view(&workbench, |me, _, event, ctx| match event {
-            WorkbenchEvent::Closed => {
-                me.workbench = None;
-                me.workbench_shown = false;
-                ctx.emit(());
-                ctx.notify();
-            }
+            WorkbenchEvent::Closed => me.leave_workbench(None, ctx),
             WorkbenchEvent::Saved(key) => {
-                me.workbench = None;
-                me.workbench_shown = false;
-                ctx.emit(());
-                me.selected = Some(key.clone());
+                me.leave_workbench(Some(key), ctx);
                 me.notice = me
                     .active(key)
                     .is_some()
@@ -1061,8 +1586,7 @@ impl EnvironmentsPanel {
             }
             WorkbenchEvent::AskClaude => {
                 me.workbench = None;
-                me.workbench_shown = false;
-                ctx.emit(());
+                me.set_screen(None, ctx);
                 ctx.dispatch_typed_action_deferred(WorkspaceAction::SendToLocalProjectAgent {
                     text: ASK_CLAUDE_PROMPT.to_owned(),
                     launch: true,
@@ -1070,10 +1594,13 @@ impl EnvironmentsPanel {
                 ctx.notify();
             }
         });
+        let from = match self.screen.take() {
+            Some(Screen::Environment { key, .. }) => Some(key),
+            Some(Screen::Workbench { from }) => from,
+            None => None,
+        };
         self.workbench = Some(workbench);
-        self.workbench_shown = true;
-        ctx.emit(());
-        ctx.notify();
+        self.set_screen(Some(Screen::Workbench { from }), ctx);
     }
 
     // ---- Control by agents --------------------------------------------------------------------
@@ -1095,15 +1622,16 @@ impl EnvironmentsPanel {
 
     pub(crate) fn control(
         &mut self,
-        operation: EnvironmentOperation,
-        folder: &str,
-        name: Option<&str>,
+        params: &EnvironmentRunParams,
         ctx: &mut ViewContext<Self>,
     ) -> Result<Value, String> {
+        let folder = &params.project;
+        let name = params.name.as_deref();
         let project = self
             .project_at(folder, ctx)
             .ok_or_else(|| format!("nenhum projeto do Kikito contém a pasta {folder}"))?;
         self.reload(project, ctx);
+        ctx.notify();
         let key = |name: Option<&str>| {
             name.map(|name| EnvironmentKey {
                 project,
@@ -1111,10 +1639,30 @@ impl EnvironmentsPanel {
             })
             .ok_or_else(|| "informe o nome do ambiente".to_owned())
         };
-        match operation {
+        match params.operation {
             EnvironmentOperation::Status => {}
             EnvironmentOperation::Start => self.start(&key(name)?, ctx)?,
             EnvironmentOperation::Stop => self.stop(&key(name)?, ctx),
+            EnvironmentOperation::Logs => {
+                let key = key(name)?;
+                if params.service.is_none() {
+                    return self.joined_logs(&key, params.tail);
+                }
+                let service = self.service_to_control(&key, params.service.as_deref())?;
+                return Ok(self.logs(&key, &service, params.tail, ctx));
+            }
+            EnvironmentOperation::Restart => {
+                let key = key(name)?;
+                let service = self.service_to_control(&key, params.service.as_deref())?;
+                // Only the commands of a started environment went through the user's check.
+                if self.active(&key).is_none() {
+                    return Err(format!(
+                        "o ambiente {} está parado. Inicie-o antes de reiniciar um serviço dele.",
+                        key.name
+                    ));
+                }
+                self.restart(project, &service, None, ctx);
+            }
         }
         let environments: Vec<Value> = self
             .projects
@@ -1125,6 +1673,108 @@ impl EnvironmentsPanel {
             .map(|listed| self.describe(project, listed))
             .collect();
         Ok(json!({ "environments": environments }))
+    }
+
+    fn service_to_control(
+        &self,
+        key: &EnvironmentKey,
+        name: Option<&str>,
+    ) -> Result<Service, String> {
+        let environment = self
+            .environment(key)
+            .ok_or_else(|| format!("ambiente {} não encontrado no projeto", key.name))?;
+        name.and_then(|name| environment.service(name))
+            .cloned()
+            .ok_or_else(|| {
+                let known: Vec<&str> = environment
+                    .services
+                    .iter()
+                    .map(|service| service.name.as_str())
+                    .collect();
+                format!("informe um serviço de {}: {}", key.name, known.join(", "))
+            })
+    }
+
+    /// What the terminal of one service shows. Only terminals the panel itself opened are read.
+    fn logs(
+        &self,
+        key: &EnvironmentKey,
+        service: &Service,
+        tail: Option<u32>,
+        ctx: &AppContext,
+    ) -> Value {
+        let lines = lines_wanted(tail);
+        let run = self
+            .active(key)
+            .and_then(|_| self.run_of(key.project, service));
+        let state = run.map_or_else(
+            || "parado".to_owned(),
+            |run| render::phase_label(service, &run.phase),
+        );
+        let output = run
+            .and_then(|run| Some((run, run.terminal_view(ctx)?)))
+            .map(|(run, terminal)| {
+                run::command_output(terminal.as_ref(ctx), &run.typed_command(), lines)
+            });
+        let note = match (&output, run.map(|run| &run.phase)) {
+            (Some(_), _) => None,
+            (None, Some(Phase::External)) => {
+                Some("Este serviço já rodava fora do Kikito; a saída está onde ele foi aberto.")
+            }
+            (None, Some(Phase::Stopped)) => Some("O usuário parou este serviço."),
+            (None, None) => Some("O ambiente não foi iniciado."),
+            (
+                None,
+                Some(
+                    Phase::Waiting
+                    | Phase::Checking
+                    | Phase::Starting
+                    | Phase::Ready
+                    | Phase::Restarting { .. }
+                    | Phase::Busy { .. }
+                    | Phase::DockerClosed
+                    | Phase::ContainerStopped { .. }
+                    | Phase::Failed { .. },
+                ),
+            ) => Some("O serviço ainda não tem terminal aberto."),
+        };
+        json!({
+            "service": service.name,
+            "state": state,
+            "note": note,
+            "output": output.unwrap_or_default(),
+        })
+    }
+
+    /// What every service of the environment wrote, by time.
+    fn joined_logs(&self, key: &EnvironmentKey, tail: Option<u32>) -> Result<Value, String> {
+        let environment = self
+            .environment(key)
+            .ok_or_else(|| format!("ambiente {} não encontrado no projeto", key.name))?;
+        let (_, logs) = self.logs_of(key);
+        let missing: Vec<&str> = environment
+            .services
+            .iter()
+            .filter(|service| service.runs_as() == ServiceKind::Container)
+            .filter(|service| {
+                !logs
+                    .iter()
+                    .any(|log| log.service.runs_like(service) && log.has_container_lines())
+            })
+            .map(|service| service.name.as_str())
+            .collect();
+        let note = (!missing.is_empty()).then(|| {
+            format!(
+                "O log dos containers não entra aqui: {}. Leia com docker_logs.",
+                missing.join(", ")
+            )
+        });
+        Ok(json!({
+            "service": key.name,
+            "state": overall_state(self.overall(key)),
+            "note": note,
+            "output": joined_text(&logs, lines_wanted(tail)),
+        }))
     }
 
     pub(crate) fn is_confirming(&self) -> bool {
@@ -1139,13 +1789,10 @@ impl EnvironmentsPanel {
         let environment = self.environment(&key).unwrap_or(&listed.environment);
         let ports = self.ports(project, environment);
         let state = match self.overall(&key) {
-            Overall::Stopped if self.confirming.as_ref() == Some(&key) => {
+            Overall::Stopped if self.confirming(&key).is_some() => {
                 "esperando o usuário conferir os comandos no painel Ambientes"
             }
-            Overall::Stopped => "parado",
-            Overall::Starting { .. } => "iniciando",
-            Overall::Running { .. } => "rodando",
-            Overall::Attention => "precisa de atenção",
+            overall => overall_state(overall),
         };
         let services: Vec<Value> = environment
             .services
@@ -1155,9 +1802,15 @@ impl EnvironmentsPanel {
                     "name": service.name,
                     "port": ports.get(&service.name),
                     "url": service.address(&ports),
+                    "falls": self.falls(&key, service),
                     "state": self
                         .phase_of(&key, service)
-                        .map_or_else(|| "parado".to_owned(), |phase| render::phase_label(service, &phase)),
+                        .map(|phase| render::phase_label(service, &phase))
+                        .or_else(|| {
+                            let running = self.is_already_running(service);
+                            render::containers_label(service, running)
+                        })
+                        .unwrap_or_else(|| "parado".to_owned()),
                 })
             })
             .collect();
@@ -1178,70 +1831,70 @@ impl EnvironmentsPanel {
                 self.scope = *scope;
                 self.scroll = ClippedScrollStateHandle::default();
             }
-            EnvironmentsAction::Select(key) => {
-                self.selected = if self.selected.as_ref() == Some(key) {
-                    None
-                } else {
-                    Some(key.clone())
-                };
-                self.port_edit = None;
-                self.confirming = None;
-            }
+            EnvironmentsAction::Open(key) => self.open_environment(key, ctx),
+            EnvironmentsAction::Back => self.set_screen(None, ctx),
             EnvironmentsAction::Start(key) => {
                 if let Err(problem) = self.start(key, ctx) {
                     self.notice = Some(problem);
                 }
             }
             EnvironmentsAction::TrustAndStart(key) => {
-                // What the user read on screen is what gets trusted; `start` reads the file again.
-                let result = self
-                    .listed(key)
-                    .map(|(project, listed)| trust(&project.folder, &listed.environment));
-                match result {
-                    Some(Ok(())) => {
-                        if let Err(problem) = self.start(key, ctx) {
-                            self.notice = Some(problem);
-                        }
+                // Only what the user read on screen gets trusted; `start` reads the file again.
+                if let Some((_, folder)) = self.project_folder(key.project, ctx)
+                    && let Some(shown) = self.confirming.take_if(|shown| shown.key == *key)
+                {
+                    if let Err(error) = trust(&folder, &shown.environment) {
+                        self.notice = Some(format!("Não salvou: {error:#}"));
+                        self.confirming = Some(shown);
+                    } else if let Err(problem) = self.start(key, ctx) {
+                        self.notice = Some(problem);
+                    } else if self.confirming.take().is_some() {
+                        self.notice = Some(
+                            "Os comandos mudaram no arquivo depois que você conferiu. Inicie de \
+                             novo para conferir a versão atual."
+                                .to_owned(),
+                        );
                     }
-                    Some(Err(error)) => self.notice = Some(format!("Não salvou: {error:#}")),
-                    None => {}
                 }
             }
+            EnvironmentsAction::OpenMenu { target, offset } => {
+                self.menu = Some((target.clone(), *offset));
+            }
+            EnvironmentsAction::CloseMenu => self.menu = None,
             EnvironmentsAction::CancelTrust => self.confirming = None,
             EnvironmentsAction::Stop(key) => self.stop(key, ctx),
+            EnvironmentsAction::StopService(key, service) => self.stop_service(key, service, ctx),
             EnvironmentsAction::Retry(key, service) => {
-                self.restart(key.project, service, None, ctx)
+                if let Some(service) = self.service(key, service) {
+                    self.restart(key.project, &service, None, ctx);
+                }
             }
             EnvironmentsAction::InstallAndRetry(key, service) => {
+                let Some(service) = self.service(key, service) else {
+                    return;
+                };
                 let install = self
-                    .runs
-                    .iter()
-                    .find(|run| run.project == key.project && run.service.name == *service)
+                    .run_of(key.project, &service)
                     .and_then(|run| match &run.phase {
                         Phase::Failed { install, .. } => install.clone(),
                         Phase::Waiting
                         | Phase::Checking
                         | Phase::Starting
                         | Phase::Ready
+                        | Phase::Restarting { .. }
                         | Phase::External
                         | Phase::Busy { .. }
-                        | Phase::DockerClosed => None,
+                        | Phase::DockerClosed
+                        | Phase::ContainerStopped { .. }
+                        | Phase::Stopped => None,
                     });
-                self.restart(key.project, service, install, ctx);
+                self.restart(key.project, &service, install, ctx);
             }
             EnvironmentsAction::OpenDocker(key) => self.open_docker(key.clone(), ctx),
             EnvironmentsAction::ShowTerminal(key, service) => {
-                let tab = self
-                    .runs
-                    .iter()
-                    .find(|run| run.project == key.project && run.service.name == *service)
-                    .and_then(|run| run.tab.as_ref());
-                if let Some(tab) = tab {
-                    ctx.dispatch_typed_action_deferred(
-                        WorkspaceAction::ShowLocalEnvironmentService(tab.workspace_tab_id.clone()),
-                    );
-                }
+                self.show(key, Showing::Service(service.clone()), ctx);
             }
+            EnvironmentsAction::ShowLogs(key) => self.show(key, Showing::Logs, ctx),
             EnvironmentsAction::OpenAddress(address) => {
                 if cfg!(all(
                     windows,
@@ -1284,13 +1937,10 @@ impl EnvironmentsPanel {
                 }
             }
             EnvironmentsAction::ResumeWorkbench => {
-                self.workbench_shown = true;
-                ctx.emit(());
+                self.set_screen(Some(Screen::Workbench { from: None }), ctx);
             }
             EnvironmentsAction::DiscardWorkbench => {
                 self.workbench = None;
-                self.workbench_shown = false;
-                ctx.emit(());
             }
         }
         ctx.notify();
@@ -1320,11 +1970,11 @@ impl EnvironmentsPanel {
                     return;
                 }
                 me.notice = None;
-                let waiting: Vec<String> = me
+                let waiting: Vec<Service> = me
                     .runs
                     .iter()
                     .filter(|run| run.project == key.project && run.phase == Phase::DockerClosed)
-                    .map(|run| run.service.name.clone())
+                    .map(|run| run.service.clone())
                     .collect();
                 for service in waiting {
                     me.restart(key.project, &service, None, ctx);
@@ -1332,6 +1982,36 @@ impl EnvironmentsPanel {
                 ctx.notify();
             },
         );
+    }
+}
+
+/// The log of a service, started when it has none.
+fn log_of<'a>(
+    logs: &'a mut Vec<ServiceLog>,
+    project: ProjectId,
+    service: &Service,
+) -> &'a mut ServiceLog {
+    let index = logs
+        .iter()
+        .position(|log| log.project == project && log.service.runs_like(service))
+        .unwrap_or_else(|| {
+            logs.push(ServiceLog::new(project, service.clone()));
+            logs.len() - 1
+        });
+    &mut logs[index]
+}
+
+fn lines_wanted(tail: Option<u32>) -> usize {
+    const DEFAULT_LINES: u32 = 100;
+    usize::try_from(tail.unwrap_or(DEFAULT_LINES)).unwrap_or(usize::MAX)
+}
+
+fn overall_state(overall: Overall) -> &'static str {
+    match overall {
+        Overall::Stopped => "parado",
+        Overall::Starting { .. } => "iniciando",
+        Overall::Running { .. } => "rodando",
+        Overall::Attention => "precisa de atenção",
     }
 }
 
@@ -1386,9 +2066,18 @@ fn save_port(folder: &Path, edited: &Environment, service: &str, port: u16) -> a
     })
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum EnvironmentsEvent {
+    /// Something took the place of the project's content.
+    ScreenOpened,
+    /// The project's content is back.
+    ScreenClosed,
+    /// See [`EnvironmentsPanel::signal_of`].
+    SignalsChanged,
+}
+
 impl Entity for EnvironmentsPanel {
-    /// The editor appeared or went away.
-    type Event = ();
+    type Event = EnvironmentsEvent;
 }
 
 impl View for EnvironmentsPanel {
@@ -1397,7 +2086,11 @@ impl View for EnvironmentsPanel {
     }
 
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
-        render::render(self, Appearance::as_ref(app), app)
+        let appearance = Appearance::as_ref(app);
+        match &self.screen {
+            Some(screen) => screen_render::render(self, screen, appearance, app),
+            None => render::render(self, appearance),
+        }
     }
 }
 

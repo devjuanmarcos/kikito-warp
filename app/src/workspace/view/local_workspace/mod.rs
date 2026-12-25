@@ -1,5 +1,8 @@
+mod archive;
 mod containers;
 mod context_menu;
+mod conversation;
+mod copies;
 pub(super) mod create_dialog;
 mod designs;
 mod dialog_ui;
@@ -8,51 +11,65 @@ mod home;
 pub(super) mod image_cropper;
 mod org_rail;
 mod panel_widgets;
+mod project_folders;
 mod project_sidebar;
 pub(super) mod project_switcher;
 mod project_tabs;
 mod source_control;
 pub(super) mod tab_cycle;
+mod usage;
 mod ws_style;
+pub(crate) use archive::ArchivePanel;
 pub(crate) use containers::ContainersPanel;
+pub(crate) use conversation::{ConversationEvent, ConversationView};
+pub(crate) use copies::CopiesPanel;
 pub(crate) use designs::DesignsPanel;
-pub(crate) use environments::{EnvironmentsPanel, ServiceLaunch};
+pub(crate) use environments::{EnvironmentsEvent, EnvironmentsPanel, ServiceLaunch};
 #[cfg(not(windows))]
 pub(crate) use source_control::discard_dialog as git_discard_dialog;
 pub(crate) use source_control::{
     COMMIT_MENU_POSITION_ID, DiffPreview,
-    GRAPH_CURRENT_BRANCH_ONLY_FLAG as GIT_GRAPH_CURRENT_BRANCH_ONLY_FLAG, GitCommitHover,
-    GitConfirmation, GitNameForm, GitPanelSection, GitPanelState, GitRemoteAction, GitSyncAction,
-    REMEMBER_COLLAPSED_GIT_SECTIONS_FLAG, REPOSITORY_MENU_POSITION_ID, RepositoryEntry,
-    SourceControl, SourceControlSettings, SourceControlSettingsChangedEvent,
-    commit_hover as git_commit_hover, commit_hover_positioning as git_commit_hover_positioning,
+    GRAPH_CURRENT_BRANCH_ONLY_FLAG as GIT_GRAPH_CURRENT_BRANCH_ONLY_FLAG, GitCommitFollowUp,
+    GitCommitHover, GitConfirmation, GitNameForm, GitPanelSection, GitPanelState, GitRefTarget,
+    GitRemoteAction, GitSyncAction, REMEMBER_COLLAPSED_GIT_SECTIONS_FLAG,
+    REPOSITORY_MENU_POSITION_ID, RepositoryEntry, SourceControl, SourceControlSettings,
+    SourceControlSettingsChangedEvent, commit_hover as git_commit_hover,
+    commit_hover_positioning as git_commit_hover_positioning,
     commit_items as git_commit_menu_items, file_items as git_file_menu_items,
-    history_items as git_history_menu_items, repository_items as git_repository_menu_items,
-    save_git_panel_preferences,
+    history_items as git_history_menu_items, ref_items as git_ref_menu_items,
+    repository_items as git_repository_menu_items, save_git_panel_preferences,
 };
+pub(crate) use usage::UsagePanel;
 
 /// Window border (both sides), organization rail and project sidebar, in pixels.
 const WINDOW_BORDERS_WIDTH: f32 = 2.;
 const RAIL_TOTAL_WIDTH: f32 = 65.;
 const SIDEBAR_TOTAL_WIDTH: f32 = 249.;
 
-pub(crate) fn maximum_source_control_width(model: &WorkspaceModel, window_width: f32) -> f32 {
+/// Room right of the organization rail and the project sidebar.
+fn content_width(model: &WorkspaceModel, window_width: f32) -> f32 {
     let sidebar = if should_render_project_sidebar(model) {
         SIDEBAR_TOTAL_WIDTH
     } else {
         0.
     };
-    (window_width - WINDOW_BORDERS_WIDTH - RAIL_TOTAL_WIDTH - sidebar - 200.).max(220.)
+    window_width - WINDOW_BORDERS_WIDTH - RAIL_TOTAL_WIDTH - sidebar
+}
+
+pub(crate) fn maximum_source_control_width(model: &WorkspaceModel, window_width: f32) -> f32 {
+    (content_width(model, window_width) - 200.).max(220.)
 }
 
 pub(crate) use home::{HomeAsk, ask_placeholder, ask_results};
+use pathfinder_color::ColorU;
 use pathfinder_geometry::rect::RectF;
 use warpui::ViewHandle;
 use warpui::elements::{
     Align, ClippedScrollStateHandle, ConstrainedBox, Container, CrossAxisAlignment, Element, Empty,
-    Flex, MainAxisSize, ParentElement, Shrinkable, Stack, Text,
+    Flex, MainAxisSize, ParentElement, SavePosition, Shrinkable, Stack, Text,
 };
 
+use super::TAB_CONTENT_POSITION_ID;
 use crate::workspace::action::WorkspaceAction;
 
 pub(super) fn preferred_open_project_tab(
@@ -85,7 +102,7 @@ use warp_core::ui::Icon;
 use crate::appearance::Appearance;
 use crate::editor::EditorView;
 use crate::local_git::RepositoryStatus;
-use crate::local_workspace::model::WorkspaceModel;
+use crate::local_workspace::model::{ProjectId, WorkspaceModel};
 use crate::workspace::header_toolbar_item::HeaderToolbarItemKind;
 
 fn should_render_project_sidebar(model: &WorkspaceModel) -> bool {
@@ -122,6 +139,70 @@ pub(super) fn can_activate_tab_in_selected_project(
         .tab_identity_id(workspace_tab_id)
         .and_then(|tab_id| model.tab_owner(tab_id))
         == Some(project_id)
+}
+
+/// The project that holds `folder`, the innermost one when they are nested.
+pub(super) fn project_of_folder(
+    model: &WorkspaceModel,
+    folder: &std::path::Path,
+) -> Option<crate::local_workspace::model::ProjectId> {
+    project_folders::owner(folder, &project_folders::project_folders(model))
+        .map(|project| project.id)
+}
+
+/// Whether both tabs belong to the same project, or neither belongs to any.
+pub(super) fn tabs_share_project(model: &WorkspaceModel, left: &str, right: &str) -> bool {
+    let owner = |workspace_tab_id| {
+        model
+            .tab_identity_id(workspace_tab_id)
+            .and_then(|tab_id| model.tab_owner(tab_id))
+    };
+    owner(left) == owner(right)
+}
+
+/// Position, among its project's tabs, of the nearest tab open in this window on the side `delta`
+/// points to. Tabs open in other windows are not on screen, so moving past one shows nothing.
+pub(super) fn open_neighbor_tab(
+    model: &WorkspaceModel,
+    tab_id: crate::local_workspace::model::TabId,
+    delta: i32,
+    available_workspace_tabs: &[String],
+) -> Option<usize> {
+    let project = model.project(model.tab_owner(tab_id)?)?;
+    let index = project.tabs.iter().position(|id| *id == tab_id)?;
+    let is_open = |position: &usize| {
+        model
+            .workspace_tab_id(project.tabs[*position])
+            .is_some_and(|identity| available_workspace_tabs.iter().any(|id| id == identity))
+    };
+    if delta < 0 {
+        (0..index).rev().find(is_open)
+    } else {
+        (index + 1..project.tabs.len()).find(is_open)
+    }
+}
+
+/// Order that keeps pinned tabs first and each group's tabs together, given every tab's
+/// `(pinned, group)` in the wanted order. Tabs that split a group land after it.
+pub(super) fn contiguous_tab_order<G: Copy + PartialEq>(tabs: &[(bool, Option<G>)]) -> Vec<usize> {
+    let mut pinned_first: Vec<usize> = (0..tabs.len()).collect();
+    pinned_first.sort_by_key(|index| !tabs[*index].0);
+    let mut order = Vec::with_capacity(tabs.len());
+    for index in &pinned_first {
+        if order.contains(index) {
+            continue;
+        }
+        match tabs[*index].1 {
+            Some(group) => order.extend(
+                pinned_first
+                    .iter()
+                    .copied()
+                    .filter(|member| tabs[*member].1 == Some(group)),
+            ),
+            None => order.push(*index),
+        }
+    }
+    order
 }
 
 /// Tab to activate once the active tab at `closed_index` closes, among the `tab_count` tabs left:
@@ -213,11 +294,16 @@ pub(crate) fn render(
     containers: Option<Box<dyn Element>>,
     designs: Option<Box<dyn Element>>,
     environments: Option<Box<dyn Element>>,
+    usage: Option<Box<dyn Element>>,
+    archive: Option<Box<dyn Element>>,
+    copies: Option<Box<dyn Element>>,
     // Takes the place of the project's content and side panel.
     workbench: Option<Box<dyn Element>>,
+    environment_signal: impl Fn(ProjectId) -> Option<ColorU>,
     tabs_in_sidebar: bool,
     rename_editor: Option<(i32, Box<dyn Element>)>,
     settings_open: bool,
+    window_width: f32,
 ) -> Box<dyn Element> {
     let mut workspace = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
@@ -233,8 +319,15 @@ pub(crate) fn render(
             search_query,
             project_sidebar_scroll,
             git_status,
+            &environment_signal,
         ));
     }
+    let tab_content_visible = settings_open
+        || workbench.is_none()
+            && model.selected_project().is_some_and(|project_id| {
+                model.project(project_id).is_some()
+                    && project_has_open_terminal(model, project_id, available_workspace_tabs)
+            });
     let main_content = if settings_open {
         Flex::column()
             .with_main_axis_size(MainAxisSize::Max)
@@ -254,10 +347,14 @@ pub(crate) fn render(
                 source_control.is_some(),
                 containers.is_some(),
                 designs.is_some(),
-                environments.is_some(),
+                environments.is_some() || workbench.is_some(),
+                environment_signal(project_id),
+                usage.is_some(),
+                archive.is_some(),
                 tabs_in_sidebar,
                 rename_editor,
                 git_status.map_or(0, |status| status.changed_path_count()),
+                content_width(model, window_width),
             )
             .unwrap_or_else(|| Flex::row().finish());
             let has_open_project_tab =
@@ -307,7 +404,12 @@ pub(crate) fn render(
                 (Some(source_control), _) => {
                     Some(source_control::render(source_control, appearance))
                 }
-                (None, containers) => containers.or(designs).or(environments),
+                (None, containers) => containers
+                    .or(designs)
+                    .or(environments)
+                    .or(usage)
+                    .or(archive)
+                    .or(copies),
             }
             .filter(|_| !has_workbench);
             let body = match side_panel {
@@ -343,6 +445,12 @@ pub(crate) fn render(
             home_scroll,
             &home_ask,
         )
+    };
+    // Toasts are anchored to the tab content, which these screens replace.
+    let main_content = if tab_content_visible {
+        main_content
+    } else {
+        SavePosition::new(main_content, TAB_CONTENT_POSITION_ID).finish()
     };
     workspace.add_child(Shrinkable::new(1., main_content).finish());
     workspace.finish()
@@ -460,16 +568,11 @@ mod tests;
 pub(crate) fn tab_menu(
     model: &WorkspaceModel,
     tab_id: i32,
+    available_workspace_tabs: &[String],
     appearance: &Appearance,
 ) -> Box<dyn Element> {
-    let (can_move_left, can_move_right) = model
-        .tab_owner(tab_id)
-        .and_then(|project_id| model.project(project_id))
-        .and_then(|project| {
-            let index = project.tabs.iter().position(|id| *id == tab_id)?;
-            Some((index > 0, index + 1 < project.tabs.len()))
-        })
-        .unwrap_or_default();
+    let can_move =
+        |delta| open_neighbor_tab(model, tab_id, delta, available_workspace_tabs).is_some();
     let mut items = vec![context_menu::MenuItem {
         label: "Renomear aba".into(),
         icon: Icon::Pencil,
@@ -478,7 +581,7 @@ pub(crate) fn tab_menu(
         separator_before: false,
         checked: false,
     }];
-    if can_move_left {
+    if can_move(-1) {
         items.push(context_menu::MenuItem {
             label: "Mover para a esquerda".into(),
             icon: Icon::ArrowLeft,
@@ -488,7 +591,7 @@ pub(crate) fn tab_menu(
             checked: false,
         });
     }
-    if can_move_right {
+    if can_move(1) {
         items.push(context_menu::MenuItem {
             label: "Mover para a direita".into(),
             icon: Icon::ArrowRight,
@@ -636,7 +739,8 @@ pub(crate) fn context_menu_overlay(
     appearance: &Appearance,
 ) -> Option<(Box<dyn Element>, warpui::elements::OffsetPositioning)> {
     use warpui::elements::{
-        ChildAnchor, OffsetPositioning, PositionedElementAnchor, PositionedElementOffsetBounds,
+        ChildAnchor, OffsetPositioning, ParentAnchor, ParentOffsetBounds, PositionedElementAnchor,
+        PositionedElementOffsetBounds,
     };
 
     use crate::local_workspace::model::ContextMenuTarget;
@@ -647,6 +751,17 @@ pub(crate) fn context_menu_overlay(
         model.context_menu_keyboard_active(),
         appearance,
     );
+    if let Some(position) = model.context_menu_position() {
+        return Some((
+            menu,
+            OffsetPositioning::offset_from_parent(
+                position,
+                ParentOffsetBounds::WindowByPosition,
+                ParentAnchor::TopLeft,
+                ChildAnchor::TopLeft,
+            ),
+        ));
+    }
     let positioning = match target {
         ContextMenuTarget::Organization(id) => {
             OffsetPositioning::offset_from_save_position_element(

@@ -98,7 +98,7 @@ fn voice_command_is_registered_only_for_tui_mode() {
             .any(|command| command == &VOICE)
     );
     assert!(VOICE.argument.is_none());
-    assert_eq!(VOICE.description, "Start voice input (Ctrl-S)");
+    assert_eq!(VOICE.description, "Iniciar entrada por voz (Ctrl-S)");
 }
 #[test]
 fn view_logs_command_is_registered_only_for_tui_mode() {
@@ -124,7 +124,7 @@ fn api_keys_command_is_tui_only_and_has_no_arguments() {
     assert!(!command.auto_enter_ai_mode);
     assert_eq!(command.availability, Availability::AI_ENABLED);
     assert!(command.argument.is_none());
-    assert_eq!(command.description, "View and manage API keys");
+    assert_eq!(command.description, "Visualizar e gerenciar chaves de API");
     assert!(
         all_commands(settings::SettingsMode::Gui)
             .iter()
@@ -210,7 +210,10 @@ fn auto_approve_command_is_local_agent_action_without_arguments() {
             .all(|command| command.name != AUTO_APPROVE.name)
     );
 
-    assert_eq!(command.description, "Toggle auto approve");
+    assert_eq!(
+        command.description,
+        "Ativar ou desativar a aprovação automática"
+    );
     assert_eq!(command.supported_surfaces.gui_icon_path(), None);
     assert!(!command.auto_enter_ai_mode);
     assert_eq!(

@@ -428,12 +428,8 @@ fn test_directory_search_support() {
     assert!(!file_item.is_directory);
 
     // Test accessibility labels
-    assert!(
-        directory_item
-            .accessibility_label()
-            .starts_with("Directory:")
-    );
-    assert!(file_item.accessibility_label().starts_with("File:"));
+    assert!(directory_item.accessibility_label().starts_with("Pasta:"));
+    assert!(file_item.accessibility_label().starts_with("Arquivo:"));
 }
 
 #[test]

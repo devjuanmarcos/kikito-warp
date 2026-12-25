@@ -1,11 +1,12 @@
 //! Implementations for user-facing `warpctrl` command groups.
 use local_control::discovery::InstanceRecord;
 use local_control::protocol::{
-    Action, ActionKind, ActionNameParams, BindingNameParams, BooleanValueParams, ColorValueParams,
-    ControlError, DirectionParams, EmptyParams, EnvironmentOperation, EnvironmentRunParams,
-    ErrorCode, FileOpenParams, KeyParams, KeyValueParams, PageQueryParams, QueryParams,
-    RenameParams, RequestEnvelope, ResizeParams, SettingListParams, TabActivateParams,
-    TabActivationMode, TabCloseMode, TabCloseParams, TabCreateParams, TextParams, ThemeNameParams,
+    Action, ActionKind, ActionNameParams, BindingNameParams, BooleanValueParams,
+    BrowserSelectParams, ColorValueParams, ControlError, DirectionParams, EmptyParams,
+    EnvironmentOperation, EnvironmentRunParams, ErrorCode, FileOpenParams, KeyParams,
+    KeyValueParams, PageQueryParams, PanelOpenParams, ProjectPanel, QueryParams, RenameParams,
+    RequestEnvelope, ResizeParams, SettingListParams, TabActivateParams, TabActivationMode,
+    TabCloseMode, TabCloseParams, TabCreateParams, TextParams, ThemeNameParams,
 };
 use local_control::selection::select_instance;
 use serde::Serialize;
@@ -16,11 +17,11 @@ use crate::local_control::output::{write_json, write_json_line};
 use crate::local_control::selectors::{instance_selector, target_selector};
 use crate::local_control::{
     ActionCatalogCommand, AppCommand, AppearanceCommand, CapabilityCommand,
-    CliEnvironmentOperation, FileCommand, InputCommand, InstanceCommand, KeybindingCommand,
-    PaneCommand, SessionCommand, SettingCommand, SurfaceCommand, SurfaceOpenCommand,
-    SurfaceOpenToggleCommand, SurfaceQueryCommand, SurfaceSettingsCommand, SurfaceToggleCommand,
-    TabActivateArgs, TabCloseArgs, TabColorCommand, TabCommand, TargetArgs, ThemeCommand,
-    WindowCommand,
+    CliEnvironmentOperation, CliProjectPanel, FileCommand, InputCommand, InstanceCommand,
+    KeybindingCommand, PaneCommand, ProjectCommand, SessionCommand, SettingCommand,
+    SurfaceBrowserCommand, SurfaceCommand, SurfaceOpenCommand, SurfaceOpenToggleCommand,
+    SurfaceQueryCommand, SurfaceSettingsCommand, SurfaceToggleCommand, TabActivateArgs,
+    TabCloseArgs, TabColorCommand, TabCommand, TargetArgs, ThemeCommand, WindowCommand,
 };
 
 pub(super) fn run_surface_command(
@@ -130,9 +131,39 @@ pub(super) fn run_surface_command(
             ActionKind::SurfaceAgentManagementOpen,
             output_format,
         ),
-        SurfaceCommand::Browser(command) => {
-            run_surface_query_command(command, ActionKind::SurfaceBrowserOpen, output_format)
-        }
+        SurfaceCommand::Browser(command) => match command {
+            SurfaceBrowserCommand::Open(args) => run_action_with_params(
+                args.target,
+                ActionKind::SurfaceBrowserOpen,
+                QueryParams { query: args.query },
+                output_format,
+            ),
+            SurfaceBrowserCommand::Select(args) => run_action_with_params(
+                args.target,
+                ActionKind::SurfaceBrowserSelect,
+                BrowserSelectParams {
+                    target_id: args.target_id,
+                },
+                output_format,
+            ),
+        },
+        SurfaceCommand::Panel(args) => run_action_with_params(
+            args.target,
+            ActionKind::SurfacePanelOpen,
+            PanelOpenParams {
+                panel: match args.panel {
+                    CliProjectPanel::Git => ProjectPanel::Git,
+                    CliProjectPanel::Containers => ProjectPanel::Containers,
+                    CliProjectPanel::Designs => ProjectPanel::Designs,
+                    CliProjectPanel::Ambientes => ProjectPanel::Ambientes,
+                    CliProjectPanel::Api => ProjectPanel::Api,
+                    CliProjectPanel::Uso => ProjectPanel::Uso,
+                    CliProjectPanel::Conversas => ProjectPanel::Conversas,
+                    CliProjectPanel::Copias => ProjectPanel::Copias,
+                },
+            },
+            output_format,
+        ),
         SurfaceCommand::Environment(args) => run_action_with_params(
             args.target,
             ActionKind::SurfaceEnvironmentRun,
@@ -141,9 +172,13 @@ pub(super) fn run_surface_command(
                     CliEnvironmentOperation::Status => EnvironmentOperation::Status,
                     CliEnvironmentOperation::Start => EnvironmentOperation::Start,
                     CliEnvironmentOperation::Stop => EnvironmentOperation::Stop,
+                    CliEnvironmentOperation::Logs => EnvironmentOperation::Logs,
+                    CliEnvironmentOperation::Restart => EnvironmentOperation::Restart,
                 },
                 project: args.project,
                 name: args.name,
+                service: args.service,
+                tail: args.tail,
             },
             output_format,
         ),
@@ -670,6 +705,17 @@ pub(super) fn run_setting_command(
             KeyParams { key: args.key },
             output_format,
         ),
+    }
+}
+
+pub(super) fn run_project_command(
+    command: ProjectCommand,
+    output_format: OutputFormat,
+) -> Result<(), ControlError> {
+    match command {
+        ProjectCommand::List(args) => {
+            run_action_with_params(args, ActionKind::ProjectList, EmptyParams {}, output_format)
+        }
     }
 }
 

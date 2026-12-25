@@ -63,10 +63,10 @@ fn standard_menu_items<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<&'a 
     let mut items: Vec<_> = items.into_iter().collect();
     items.extend([
         "----",
-        "Split pane right",
-        "Split pane left",
-        "Split pane down",
-        "Split pane up",
+        "Dividir painel à direita",
+        "Dividir painel à esquerda",
+        "Dividir painel para baixo",
+        "Dividir painel para cima",
     ]);
     items
 }
@@ -87,7 +87,7 @@ fn test_rich_text_actions() {
             notebook.context_menu().show_context_menu(source, ctx);
             assert_eq!(
                 notebook.context_menu().item_names(ctx),
-                standard_menu_items(["Paste"])
+                standard_menu_items(["Colar"])
             );
         });
 
@@ -107,7 +107,7 @@ fn test_rich_text_actions() {
             notebook.context_menu().show_context_menu(source, ctx);
             assert_eq!(
                 notebook.context_menu().item_names(ctx),
-                standard_menu_items(["Cut", "Copy", "Paste"])
+                standard_menu_items(["Recortar", "Copiar", "Colar"])
             );
         });
 
@@ -123,7 +123,7 @@ fn test_rich_text_actions() {
             notebook.context_menu().show_context_menu(source, ctx);
             assert_eq!(
                 notebook.context_menu().item_names(ctx),
-                standard_menu_items(["Copy"])
+                standard_menu_items(["Copiar"])
             );
         })
     });
@@ -145,7 +145,7 @@ fn test_plain_text_actions() {
             notebook.context_menu().show_context_menu(source, ctx);
             assert_eq!(
                 notebook.context_menu().item_names(ctx),
-                standard_menu_items(["Paste"]),
+                standard_menu_items(["Colar"]),
             );
         });
 
@@ -163,7 +163,7 @@ fn test_plain_text_actions() {
             notebook.context_menu().show_context_menu(source, ctx);
             assert_eq!(
                 notebook.context_menu().item_names(ctx),
-                standard_menu_items(["Cut", "Copy", "Paste"]),
+                standard_menu_items(["Recortar", "Copiar", "Colar"]),
             );
         });
 
@@ -179,7 +179,7 @@ fn test_plain_text_actions() {
             notebook.context_menu().show_context_menu(source, ctx);
             assert_eq!(
                 notebook.context_menu().item_names(ctx),
-                standard_menu_items(["Copy"])
+                standard_menu_items(["Copiar"])
             );
         })
     });
@@ -216,14 +216,14 @@ fn test_split_pane_actions() {
             assert_eq!(
                 notebook.context_menu().item_names(ctx),
                 vec![
-                    "Paste",
+                    "Colar",
                     "----",
-                    "Split pane right",
-                    "Split pane left",
-                    "Split pane down",
-                    "Split pane up",
-                    "Maximize pane",
-                    "Close pane"
+                    "Dividir painel à direita",
+                    "Dividir painel à esquerda",
+                    "Dividir painel para baixo",
+                    "Dividir painel para cima",
+                    "Maximizar painel",
+                    "Fechar painel"
                 ]
             );
         });
@@ -243,12 +243,12 @@ fn test_split_pane_actions() {
             assert_eq!(
                 notebook.context_menu().item_names(ctx),
                 vec![
-                    "Paste",
+                    "Colar",
                     "----",
-                    "Split pane right",
-                    "Split pane left",
-                    "Split pane down",
-                    "Split pane up",
+                    "Dividir painel à direita",
+                    "Dividir painel à esquerda",
+                    "Dividir painel para baixo",
+                    "Dividir painel para cima",
                 ]
             );
         });
@@ -262,8 +262,8 @@ fn test_copy_file_path_action() {
 
         let (_window_id, notebook) = app.add_window(WindowStyle::NotStealFocus, NotebookView::new);
 
-        // When a path is set, "Copy file path" appears as its own section, separated from the
-        // text-action section (here "Paste") and the split-pane section.
+        // When a path is set, "Copiar caminho do arquivo" appears as its own section, separated from the
+        // text-action section (here "Colar") and the split-pane section.
         notebook.update(&mut app, |notebook, ctx| {
             notebook
                 .context_menu()
@@ -276,19 +276,19 @@ fn test_copy_file_path_action() {
             assert_eq!(
                 notebook.context_menu().item_names(ctx),
                 vec![
-                    "Paste",
+                    "Colar",
                     "----",
-                    "Copy file path",
+                    "Copiar caminho do arquivo",
                     "----",
-                    "Split pane right",
-                    "Split pane left",
-                    "Split pane down",
-                    "Split pane up",
+                    "Dividir painel à direita",
+                    "Dividir painel à esquerda",
+                    "Dividir painel para baixo",
+                    "Dividir painel para cima",
                 ]
             );
         });
 
-        // With an empty text-action section (read-only, no selection), "Copy file path" leads the
+        // With an empty text-action section (read-only, no selection), "Copiar caminho do arquivo" leads the
         // menu with no separator before it.
         notebook.update(&mut app, |notebook, ctx| {
             notebook.input_editor().update(ctx, |editor, ctx| {
@@ -305,12 +305,12 @@ fn test_copy_file_path_action() {
             assert_eq!(
                 notebook.context_menu().item_names(ctx),
                 vec![
-                    "Copy file path",
+                    "Copiar caminho do arquivo",
                     "----",
-                    "Split pane right",
-                    "Split pane left",
-                    "Split pane down",
-                    "Split pane up",
+                    "Dividir painel à direita",
+                    "Dividir painel à esquerda",
+                    "Dividir painel para baixo",
+                    "Dividir painel para cima",
                 ]
             );
         });
@@ -327,10 +327,10 @@ fn test_copy_file_path_action() {
             assert_eq!(
                 notebook.context_menu().item_names(ctx),
                 vec![
-                    "Split pane right",
-                    "Split pane left",
-                    "Split pane down",
-                    "Split pane up",
+                    "Dividir painel à direita",
+                    "Dividir painel à esquerda",
+                    "Dividir painel para baixo",
+                    "Dividir painel para cima",
                 ]
             );
         });

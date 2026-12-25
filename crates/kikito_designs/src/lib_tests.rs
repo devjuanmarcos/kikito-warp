@@ -137,3 +137,47 @@ fn timestamps_use_the_local_day_and_plain_dates_stay_put() {
     assert_eq!(parse_date("2026-12-23", &brasilia), day(23));
     assert_eq!(parse_date("ontem", &brasilia), None);
 }
+
+#[test]
+fn a_chosen_name_survives_listings_and_new_links() {
+    let folder = tempfile::tempdir().unwrap();
+    update_project(folder.path(), |project| {
+        project.link(design(URL, "Artefato abc", DesignKind::Page));
+        project.rename(URL, "  Loja\nnova ");
+    })
+    .unwrap();
+    let mut project = load_project(folder.path()).unwrap();
+    assert_eq!(project.designs[0].title, "Loja nova");
+
+    let mut catalog = Catalog::default();
+    let listed = design(URL, "Nome da conta", DesignKind::DesignSystem);
+    catalog.sync(vec![listed.clone()], false, Utc::now());
+    project.refresh_from(&catalog);
+    project.link(listed);
+    assert_eq!(project.designs[0].title, "Loja nova");
+    assert_eq!(project.designs[0].kind, DesignKind::DesignSystem);
+
+    project.rename(URL, " ");
+    project.refresh_from(&catalog);
+    assert_eq!(project.designs[0].title, "Nome da conta");
+}
+
+#[test]
+fn an_open_page_names_only_an_artifact_without_a_name() {
+    let mut project = ProjectDesigns::default();
+    project.link(design(URL, &placeholder_title(URL), DesignKind::Page));
+    let (url, title) = artifact_page(
+        &format!("{URL}?x=1"),
+        "NUVAH + shadcn · Design System | Claude",
+    )
+    .unwrap();
+    project.set_page_title(&url, &title);
+    assert_eq!(project.designs[0].title, "NUVAH + shadcn · Design System");
+    project.set_page_title(&url, "Outro");
+    assert_eq!(project.designs[0].title, "NUVAH + shadcn · Design System");
+
+    for title in ["", "Claude", "claude.ai", "claude.ai/artifact/abc"] {
+        assert_eq!(artifact_page(URL, title), None, "{title}");
+    }
+    assert_eq!(artifact_page("https://claude.ai/login", "Entrar"), None);
+}

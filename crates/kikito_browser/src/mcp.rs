@@ -16,13 +16,18 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
 /// Serves requests until the client closes the input stream.
-pub fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-    for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
+pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        // Read as bytes: a line that is not UTF-8 is one bad message, not the end of the stream.
+        if input.read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        if line.trim_ascii().is_empty() {
             continue;
         }
-        let reply = match serde_json::from_str::<Value>(&line) {
+        let reply = match serde_json::from_slice::<Value>(&line) {
             Ok(message) => handle_message(&message),
             Err(err) => Some(error_response(
                 Value::Null,
@@ -36,14 +41,23 @@ pub fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
             output.flush()?;
         }
     }
-    Ok(())
 }
 
 /// Returns the response to one message, or `None` for notifications.
 pub(crate) fn handle_message(message: &Value) -> Option<Value> {
     if let Some(batch) = message.as_array() {
+        if batch.is_empty() {
+            return Some(error_response(Value::Null, INVALID_REQUEST, "lote vazio"));
+        }
         let replies: Vec<Value> = batch.iter().filter_map(handle_message).collect();
         return (!replies.is_empty()).then_some(Value::Array(replies));
+    }
+    if !message.is_object() {
+        return Some(error_response(
+            Value::Null,
+            INVALID_REQUEST,
+            "a mensagem precisa ser um objeto JSON",
+        ));
     }
     let id = message.get("id").cloned();
     let Some(method) = message.get("method").and_then(Value::as_str) else {

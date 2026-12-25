@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use instant::Instant;
 use pathfinder_color::ColorU;
@@ -57,6 +58,21 @@ pub(super) struct NativeState {
     suspensions: HashMap<RuntimeBinding, Option<ForegroundTask>>,
     /// When the next lifecycle pass is scheduled.
     lifecycle_due: Option<Instant>,
+    /// Extension panel tabs and the tab each belongs to. A panel means nothing to the next run, so
+    /// it is left out of what is saved.
+    panels: HashMap<BrowserTabId, BrowserTabId>,
+    /// Kept by tab because the page itself is released while hidden and forgets it.
+    muted: HashSet<BrowserTabId>,
+    /// When each page last lost its process.
+    page_crashes: HashMap<BrowserTabId, Instant>,
+    browser_crash: Option<Instant>,
+}
+
+/// A process that dies again this soon would keep dying, so only the user brings it back.
+const CRASH_LOOP: Duration = Duration::from_secs(30);
+
+fn may_recover(last_crash: Option<Instant>, now: Instant) -> bool {
+    last_crash.is_none_or(|last| now.saturating_duration_since(last) >= CRASH_LOOP)
 }
 
 /// The browser pane fills its content area with the theme background, so pages match it.
@@ -258,6 +274,11 @@ impl BrowserCoordinator {
             && !cancelled
             && let Some((binding, page)) = self.native_page(ticket.tab_id(), ctx)
         {
+            if self.is_tab_muted(ticket.tab_id())
+                && let Err(error) = page.set_muted(true)
+            {
+                log::warn!("Browser page could not be muted: {error:#}");
+            }
             self.observe_native_navigation(binding, page, ctx);
         }
         // A page completed after its pane went away is never shown, so nothing else hides it.
@@ -305,7 +326,7 @@ impl BrowserCoordinator {
     fn schedule_page_lifecycle(
         &mut self,
         now: Instant,
-        delay: std::time::Duration,
+        delay: Duration,
         ctx: &mut ModelContext<Self>,
     ) {
         let due = now + delay;
@@ -374,9 +395,10 @@ impl BrowserCoordinator {
                 key: snapshots.len(),
                 hidden_for: Some(now.saturating_duration_since(*hidden_since)),
                 suspend_requested: self.native.suspensions.contains_key(binding),
-                project_active: model
-                    .tab_context(tab)
-                    .is_ok_and(|(owner, _)| active.contains(&owner.project_id)),
+                // An agent works on its tabs whichever project the user is looking at.
+                project_active: model.tab_context(tab).is_ok_and(|(owner, _)| {
+                    owner.terminal_session_id.is_some() || active.contains(&owner.project_id)
+                }),
                 busy: model.has_agent_lease(tab)
                     || !model.runtime_is_drained(tab)
                     || self.native.navigation.has_unsaved_document(binding)
@@ -444,6 +466,51 @@ impl BrowserCoordinator {
         self.native.suspensions.insert(binding, Some(task));
     }
 
+    /// Reloads a page whose process ended, which would otherwise stay blank.
+    fn recover_page(&mut self, binding: &RuntimeBinding, ctx: &mut ModelContext<Self>) {
+        let now = Instant::now();
+        let last = self.native.page_crashes.insert(binding.tab_id(), now);
+        if !may_recover(last, now) {
+            log::warn!("Browser page crashed again right after a reload; leaving it stopped");
+            return;
+        }
+        let Some((_, page)) = self.native_page(binding.tab_id(), ctx) else {
+            return;
+        };
+        log::warn!("Browser page process ended; reloading the page");
+        if let Err(error) = page.reload() {
+            log::warn!("Browser page reload after a crash failed: {error:#}");
+        }
+    }
+
+    /// Lets go of every page of a browser that ended, so shown ones are created again.
+    fn recover_browser_process(&mut self, ctx: &mut ModelContext<Self>) {
+        let Some(runtime) = self.native.runtime.take() else {
+            return;
+        };
+        let now = Instant::now();
+        let recover = may_recover(self.native.browser_crash.replace(now), now);
+        log::warn!("Browser process ended; its pages will be created again: {recover}");
+        if let Ok(model) = &mut self.state {
+            for (binding, _) in runtime.live_pages() {
+                model.detach_runtime(binding);
+                if !recover {
+                    self.native.errors.insert(
+                        binding.tab_id(),
+                        "O navegador fechou sozinho mais de uma vez.".to_owned(),
+                    );
+                }
+            }
+        }
+        self.native.revealing.clear();
+        self.native.hidden_since.clear();
+        self.native.suspensions.clear();
+        self.native.cleanup_error = None;
+        self.prune_navigation_observers();
+        drop(runtime);
+        ctx.notify();
+    }
+
     pub fn cancel_native_page(
         &mut self,
         ticket: RuntimeAttachment,
@@ -472,6 +539,30 @@ impl BrowserCoordinator {
         let binding = self.state.as_ref().ok()?.runtime_binding(tab)?.clone();
         let page = self.native.runtime.as_ref()?.page(&binding)?;
         Some((binding, page))
+    }
+
+    pub(crate) fn is_tab_muted(&self, tab: BrowserTabId) -> bool {
+        self.native.muted.contains(&tab)
+    }
+
+    pub(crate) fn set_tab_muted(
+        &mut self,
+        tab: BrowserTabId,
+        muted: bool,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<(), String> {
+        self.project_is_live(tab, ctx)?;
+        if let Some((_, page)) = self.native_page(tab, ctx) {
+            page.set_muted(muted)
+                .map_err(|error| format!("{error:#}"))?;
+        }
+        if muted {
+            self.native.muted.insert(tab);
+        } else {
+            self.native.muted.remove(&tab);
+        }
+        ctx.notify();
+        Ok(())
     }
 
     pub fn is_native_page_pending(&self, tab: BrowserTabId) -> bool {

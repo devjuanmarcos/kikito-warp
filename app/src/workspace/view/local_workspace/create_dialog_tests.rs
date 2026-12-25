@@ -1,6 +1,6 @@
 use super::{
-    expand_home, next_image_generation, project_path_placeholder, submit_blocking_status,
-    validate_project_path_metadata,
+    CreateDialogKind, expand_home, next_image_generation, project_path_placeholder,
+    removal_message, submit_blocking_status, validate_project_path_metadata,
 };
 use std::io::ErrorKind;
 
@@ -71,7 +71,7 @@ fn project_path_metadata_requires_an_accessible_directory() {
 #[test]
 fn project_path_placeholder_slugs_the_name_like_the_kit() {
     assert_eq!(project_path_placeholder(""), "~/projeto");
-    assert_eq!(project_path_placeholder("  Keener API  "), "~/keener-api");
+    assert_eq!(project_path_placeholder("  Loja API  "), "~/loja-api");
     assert_eq!(
         project_path_placeholder("Gestão de Ação!"),
         "~/gestao-de-acao"
@@ -81,10 +81,21 @@ fn project_path_placeholder_slugs_the_name_like_the_kit() {
 #[test]
 fn expand_home_resolves_only_a_leading_tilde() {
     let home = dirs::home_dir().expect("home dir");
-    assert_eq!(expand_home("~/keener-api"), home.join("keener-api"));
+    assert_eq!(expand_home("~/loja-api"), home.join("loja-api"));
     assert_eq!(expand_home("~"), home);
     assert_eq!(
         expand_home("D:/code/~x"),
         std::path::PathBuf::from("D:/code/~x")
+    );
+}
+
+#[test]
+fn removal_message_warns_about_running_processes() {
+    let project = CreateDialogKind::RemoveProject(1);
+    assert!(!removal_message(&project, 0).contains("em execução"));
+    assert!(removal_message(&project, 1).ends_with("1 processo em execução será encerrado."));
+    assert!(
+        removal_message(&CreateDialogKind::RemoveOrganization(1), 3)
+            .ends_with("3 processos em execução serão encerrados.")
     );
 }

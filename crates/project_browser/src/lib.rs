@@ -71,6 +71,27 @@ pub struct BrowserSnapshot {
     pub sessions: Vec<StoredSession>,
 }
 
+impl BrowserSnapshot {
+    /// Leaves out the blank tabs in `panels`, keyed by the panel's tab with the tab it belongs to.
+    pub fn without_panels(mut self, panels: &HashMap<BrowserTabId, BrowserTabId>) -> Self {
+        for session in &mut self.sessions {
+            // A panel the user navigated somewhere is an ordinary page from then on.
+            session
+                .tabs
+                .retain(|tab| !panels.contains_key(&tab.id) || tab.url.as_str() != "about:blank");
+            let kept = |id: &BrowserTabId| session.tabs.iter().any(|tab| tab.id == *id);
+            if let Some(selected) = session.selected_tab.filter(|id| !kept(id)) {
+                session.selected_tab = panels
+                    .get(&selected)
+                    .copied()
+                    .filter(kept)
+                    .or_else(|| session.tabs.first().map(|tab| tab.id));
+            }
+        }
+        self
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PageLease {
     id: Uuid,

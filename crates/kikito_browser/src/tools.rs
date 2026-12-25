@@ -2,21 +2,20 @@
 
 use serde_json::{Value, json};
 
-use crate::{api, browser, designs, docker, environments, kikito, update};
+use crate::{
+    api, api_edit, api_run, arguments, browser, designs, docker, environments, guide, kikito,
+    update,
+};
 
-pub const INSTRUCTIONS: &str = "Servidor do Kikito Terminal. Ferramentas kikito_* controlam o Kikito \
-aberto (janelas, abas, painéis, entrada do terminal, tema, configurações) pelo canal de controle \
-local; comece por kikito_status e kikito_actions. browser_* controlam o navegador embutido do \
-Kikito (abrir, navegar, ler a página, clicar, digitar, executar JavaScript, capturar tela, console, \
-rede e fechar abas); comece por browser_open (as abas do agente ficam no grupo do terminal dele) \
-ou browser_status, depois browser_read. api_* leem as coleções \
-de API do projeto (.kikito/api) e enviam requisições HTTP. designs_* guardam os artefatos e design systems do Claude vinculados ao projeto: \
-antes de criar ou mudar uma tela, veja em designs_list qual é o design system principal; para \
-atualizar a lista, liste os artefatos da conta com a sua própria ferramenta de artefatos e envie-os \
-a designs_sync. ambientes_* montam, iniciam e param os ambientes de desenvolvimento do projeto \
-(banco, API e front na ordem certa, salvos em .kikito/ambientes.yaml): prefira ambientes_start a \
-rodar cada serviço à mão, e acompanhe com ambientes_status. docker_* consultam e operam containers Docker locais. kikito_update_check e kikito_update \
-verificam e instalam novas versões do Kikito.";
+pub const INSTRUCTIONS: &str = "Kikito Terminal: navegador, ambientes, API, Docker e designs do \
+projeto aberto. Em dúvida, chame kikito_guia: sem parâmetros, o índice; com topico, o passo a passo \
+da área. Por onde começar: página web, browser_open e depois browser_read; subir o projeto (banco, \
+API, front), ambientes_list e ambientes_start, em vez de rodar cada serviço à mão; pôr as rotas do \
+projeto na aba API (o Postman ou Insomnia do Kikito), api_save com todas de uma vez, ou api_import, e \
+testar, api_run, sem escrever arquivos em .kikito/api à mão; criar ou mudar \
+uma tela, designs_list, que diz qual design system seguir; containers, docker_ps; abas, painéis e \
+arquivos do Kikito, kikito_actions. O que apaga ou fecha algo pede confirm: true: confirme com o \
+usuário antes. Git, arquivos e comandos comuns ficam no seu próprio shell.";
 
 /// Output beyond this many characters is cut, keeping the end (where logs and errors are).
 pub(crate) const MAX_OUTPUT_CHARS: usize = 60_000;
@@ -45,264 +44,390 @@ struct Tool {
 
 const TOOLS: &[Tool] = &[
     Tool {
+        name: "kikito_guia",
+        description: "Guia de uso deste servidor, por área, com passo a passo, exemplos e o que \
+                      fazer nos erros. Use na primeira vez que for mexer em uma área. Exemplo: \
+                      {\"topico\":\"navegador\"}",
+        input_schema: guide::schema,
+        run: Runner::Text(guide::read),
+    },
+    Tool {
         name: "kikito_status",
-        description: "Lista as instâncias do Kikito Terminal em execução com controle local ativo \
-                      (id, versão, PID, início).",
+        description: "Lista os Kikitos abertos (instance_id, versão, PID). Use quando houver \
+                      mais de um aberto ou para saber se o controle local está ativo. Exemplo: \
+                      {}",
         input_schema: no_arguments,
         run: Runner::Text(kikito::status),
     },
     Tool {
         name: "kikito_actions",
-        description: "Lista as ações de controle local aceitas pelo Kikito, com o alvo e os \
-                      parâmetros de cada uma. Use os nomes com kikito_action.",
-        input_schema: instance_only,
+        description: "Lista as ações de kikito_action com o alvo e o formato dos parâmetros. Use \
+                      antes de kikito_action. Exemplo: {\"filter\":\"tab\"}. Guia: \
+                      kikito_guia({\"topico\":\"kikito\"}).",
+        input_schema: kikito::actions_schema,
         run: Runner::Text(kikito::actions),
     },
     Tool {
         name: "kikito_action",
-        description: "Executa uma ação de controle local no Kikito, por exemplo tab.list, \
-                      pane.list, session.list, app.active, tab.create, tab.activate, \
-                      input.insert ({\"text\": \"...\"}), pane.split, theme.set, setting.get.",
+        description: "Executa uma ação no Kikito aberto: abas, painéis, projetos, tema, \
+                      configurações, abrir um arquivo, deixar um texto na linha do terminal. \
+                      Exemplo: \
+                      {\"action\":\"file.open\",\"params\":{\"path\":\"C:/projeto/a.rs\",\"line\":10}}. Veja \
+                      os nomes em kikito_actions.",
         input_schema: kikito::action_schema,
         run: Runner::Text(kikito::action),
     },
     Tool {
         name: "browser_status",
-        description: "Lista as páginas abertas no navegador embutido do Kikito (target_id, \
-                      título, URL) e qual é a página atual do agente.",
+        description: "Lista as páginas abertas no navegador do Kikito e qual é a sua página \
+                      atual. Use para achar o target_id de uma aba. As abas do usuário também \
+                      aparecem: só aja nelas se ele pediu. Exemplo: {}",
         input_schema: browser::status_schema,
         run: Runner::Text(browser::status),
     },
     Tool {
         name: "browser_open",
-        description: "Abre uma nova aba no navegador do projeto no Kikito (abre o painel se \
-                      preciso) com uma URL ou termo de busca, e a torna a página atual.",
+        description: "Abre uma aba nova no navegador do projeto e a torna a página atual. Comece \
+                      por aqui para ver ou testar uma página. Exemplo: {\"url\":\"localhost:3000\"}. \
+                      Guia: kikito_guia({\"topico\":\"navegador\"}).",
         input_schema: browser::open_schema,
         run: Runner::Text(browser::open),
     },
     Tool {
         name: "browser_navigate",
-        description: "Navega a página atual para uma URL, ou back, forward, reload, e espera \
-                      carregar.",
+        description: "Leva a página atual a outro endereço, ou volta, avança e recarrega. Espera \
+                      carregar. Exemplo: {\"url\":\"reload\"}",
         input_schema: browser::navigate_schema,
         run: Runner::Text(browser::navigate),
     },
     Tool {
         name: "browser_read",
-        description: "Lê a página: URL, título, texto visível e os elementos interativos \
-                      numerados (ref) para usar em browser_click e browser_type.",
+        description: "Lê a página: texto visível e elementos interativos numerados (ref) para \
+                      browser_click, browser_type e browser_upload. Use depois de abrir a página \
+                      e depois de cada ação que a muda. Exemplo: {\"query\":\"salvar\"}",
         input_schema: browser::read_schema,
         run: Runner::Text(browser::read),
     },
     Tool {
         name: "browser_click",
-        description: "Clica em um elemento (ref de browser_read ou seletor CSS) ou em \
-                      coordenadas x/y da viewport, com eventos reais de mouse.",
+        description: "Clica em um elemento com o mouse de verdade. Com action, passa o mouse, dá \
+                      dois cliques ou usa o botão direito. Exemplo: {\"ref\":4}",
         input_schema: browser::click_schema,
         run: Runner::Text(browser::click),
     },
     Tool {
         name: "browser_type",
-        description: "Digita texto em um campo (ref ou seletor; sem eles, no foco atual). \
-                      Opcionalmente limpa antes e pressiona Enter no fim.",
+        description: "Preenche um campo e confere o valor: texto, data (2026-12-24), hora, cor \
+                      ou a opção de uma lista. Exemplo: {\"ref\":2,\"text\":\"Ana\",\"submit\":true}",
         input_schema: browser::type_schema,
         run: Runner::Text(browser::type_text),
     },
     Tool {
+        name: "browser_upload",
+        description: "Escolhe arquivos em um campo de envio da página, sem abrir a janela do \
+                      Windows. Sem ref nem selector, usa o único campo de arquivo da página. \
+                      Exemplo: {\"files\":[\"C:/pasta/foto.png\"]}",
+        input_schema: browser::upload_schema,
+        run: Runner::Text(browser::upload),
+    },
+    Tool {
         name: "browser_press",
-        description: "Pressiona uma tecla na página (Enter, Tab, Escape, setas…).",
+        description: "Aperta uma tecla ou atalho na página e confirma que ela chegou. Exemplo: \
+                      {\"key\":\"Control+k\"} ou {\"key\":\"Escape\"}. Para escrever em um campo, use \
+                      browser_type.",
         input_schema: browser::press_schema,
         run: Runner::Text(browser::press),
     },
     Tool {
         name: "browser_eval",
-        description: "Executa JavaScript na página e devolve o resultado em JSON.",
+        description: "Executa JavaScript na página e devolve o valor em JSON. Use quando as \
+                      outras ferramentas não bastam, como ler o localStorage ou rolar uma lista. \
+                      Exemplo: {\"expression\":\"document.title\"}",
         input_schema: browser::eval_schema,
         run: Runner::Text(browser::eval),
     },
     Tool {
         name: "browser_screenshot",
-        description: "Captura a tela da página atual (PNG), ou a página inteira com full_page. A aba \
-                      precisa estar visível no Kikito.",
+        description: "Imagem da página atual (PNG). Traz a aba para a frente se preciso. Pode \
+                      capturar a página inteira, um elemento ou simular outro tamanho de tela. \
+                      Exemplo de celular: {\"width\":390,\"height\":844,\"mobile\":true}",
         input_schema: browser::screenshot_schema,
         run: Runner::Rich(browser::screenshot),
     },
     Tool {
         name: "browser_console",
-        description: "Mensagens do console, exceções JavaScript e avisos do navegador da página, \
-                      desde o carregamento.",
+        description: "Mensagens do console, exceções JavaScript e avisos da página. Use quando \
+                      algo não funciona na tela. Exemplo: {\"only_errors\":true}",
         input_schema: browser::console_schema,
         run: Runner::Text(browser::console),
     },
     Tool {
         name: "browser_network",
-        description: "Requisições feitas pela página (URL, tipo, status, duração, bytes).",
-        input_schema: browser::page_schema,
+        description: "Requisições da página: método, URL, status, tempo e falhas. Com id, mostra \
+                      cabeçalhos, corpo enviado e resposta de uma delas. Exemplo: \
+                      {\"filter\":\"/api/\",\"only_failed\":true}",
+        input_schema: browser::network_schema,
         run: Runner::Text(browser::network),
     },
     Tool {
         name: "browser_close",
-        description: "Fecha a aba atual do navegador do Kikito (ou a de target_id).",
+        description: "Fecha a sua aba atual do navegador (ou a de target_id). Use ao terminar. \
+                      Exemplo: {}",
         input_schema: browser::page_schema,
         run: Runner::Text(browser::close),
     },
     Tool {
         name: "browser_wait",
-        description: "Espera um texto ou seletor aparecer na página (ou o carregamento \
-                      terminar).",
+        description: "Espera um texto, seletor ou endereço aparecer, ou sumir com gone. Sem \
+                      condição, espera a página carregar. Use no lugar de pausas fixas. Exemplo: \
+                      {\"text\":\"Salvo com sucesso\"}",
         input_schema: browser::wait_schema,
         run: Runner::Text(browser::wait),
     },
     Tool {
         name: "kikito_update_check",
-        description: "Compara a versão instalada do Kikito Terminal com a última release publicada \
-                      no GitHub e mostra as notas. Só leitura.",
+        description: "Compara a versão instalada do Kikito com a última publicada e mostra as \
+                      novidades. Só consulta. Exemplo: {}",
         input_schema: update::check_schema,
         run: Runner::Text(update::check),
     },
     Tool {
         name: "kikito_update",
-        description: "Atualiza o Kikito Terminal: baixa a última release (ou usa o instalador \
-                      local em installer), confere o SHA-256 e roda o instalador, que fecha o \
-                      Kikito, instala e o reabre. Fecha todos os terminais e agentes abertos no \
-                      Kikito, inclusive este servidor; peça confirmação ao usuário antes e passe \
-                      confirm: true.",
+        description: "Atualiza o Kikito: baixa a última versão, confere o SHA-256 e instala. \
+                      Fecha todos os terminais e agentes abertos nele, inclusive você. Peça ao \
+                      usuário antes. Exemplo: {\"confirm\":true}",
         input_schema: update::update_schema,
         run: Runner::Text(update::update),
     },
     Tool {
         name: "api_list",
-        description: "Lista as coleções, pastas, requisições e variáveis de API salvas pelo \
-                      Kikito em <projeto>/.kikito/api.",
-        input_schema: api::project_schema,
+        description: "Mostra as coleções da aba API do projeto: pastas, requisições (key, rota e \
+                      nome), ambientes e variáveis. Comece por aqui; para criar ou alterar, use \
+                      api_save. Valores de segredos não aparecem.",
+        input_schema: api::list_schema,
         run: Runner::Text(api::list),
     },
     Tool {
         name: "api_read",
-        description: "Lê um arquivo da pasta .kikito/api do projeto (requisição, coleção ou \
-                      conjunto de variáveis), pelo caminho relativo devolvido por api_list.",
+        description: "Lê uma requisição salva por inteiro, em YAML: {\"request\": \"GET \
+                      /clientes/{id}\"}. Com path lê outro arquivo de .kikito/api. Só leitura: para \
+                      criar ou alterar, use api_save, sem copiar este formato.",
         input_schema: api::read_schema,
         run: Runner::Text(api::read),
     },
     Tool {
+        name: "api_save",
+        description: "Cria ou altera, em uma só chamada, a coleção, as pastas, muitas requisições, \
+                      ambientes e variáveis da aba API. Repetir a chamada atualiza sem duplicar (a \
+                      rota identifica a requisição). Exemplo: {\"requests\": [{\"folder\": \
+                      \"Clientes\", \"name\": \"Criar cliente\", \"method\": \"POST\", \"url\": \
+                      \"/clientes\", \"body\": {\"nome\": \"Ana\"}}], \"environments\": [{\"name\": \
+                      \"Base\", \"variables\": [{\"name\": \"baseUrl\", \"value\": \"http://localhost:5000\"}]}]}. Senhas e \
+                      tokens literais viram variáveis secretas, fora do git. Leia antes: \
+                      kikito_guia({\"topico\":\"api\"}).",
+        input_schema: api_edit::save_schema,
+        run: Runner::Text(api_edit::save),
+    },
+    Tool {
+        name: "api_import",
+        description: "Importa para a aba API um OpenAPI 3, Swagger 2 (JSON ou YAML), uma coleção \
+                      do Postman v2.1 ou uma exportação do Insomnia (v4 JSON ou v5 YAML), de um \
+                      arquivo ou URL: {\"url\": \
+                      \"http://localhost:5000/swagger/v1/swagger.json\"}. No que já existe, só \
+                      preenche o que está vazio.",
+        input_schema: api_edit::import_schema,
+        run: Runner::Text(api_edit::import),
+    },
+    Tool {
+        name: "api_move",
+        description: "Move ou renomeia uma requisição, uma pasta ou a coleção na aba API: \
+                      {\"request\": \"GET /clientes\", \"to_folder\": \"Cadastros/Clientes\"} ou \
+                      {\"folder\": \"Clientes\", \"new_name\": \"Pessoas\"}.",
+        input_schema: api_edit::move_schema,
+        run: Runner::Text(api_edit::relocate),
+    },
+    Tool {
+        name: "api_delete",
+        description: "Exclui da aba API requisições, pastas, ambientes, variáveis ou a coleção \
+                      inteira. Sem confirm: true só lista o que seria excluído; confirme com o \
+                      usuário antes. Os arquivos ficam em .kikito/api/.local/lixeira.",
+        input_schema: api_edit::delete_schema,
+        run: Runner::Text(api_edit::delete),
+    },
+    Tool {
+        name: "api_run",
+        description: "Executa uma requisição salva na aba API com o ambiente e as variáveis \
+                      resolvidos, avalia as asserções e guarda as variáveis encadeadas (como o token \
+                      do login): {\"request\": \"GET /clientes/{id}\", \"environment\": \"Local\", \
+                      \"variables\": {\"id\": 1}}. Envia de verdade: rotas que gravam ou apagam só \
+                      com o acordo do usuário.",
+        input_schema: api_run::schema,
+        run: Runner::Text(api_run::run),
+    },
+    Tool {
         name: "http_request",
-        description: "Envia uma requisição HTTP e devolve status, cabeçalhos e corpo. Útil para \
-                      executar as requisições das coleções do Kikito depois de resolver as \
-                      variáveis.",
+        description: "Envia uma requisição HTTP avulsa e devolve status, cabeçalhos e corpo. Para uma \
+                      requisição salva na aba API, use api_run.",
         input_schema: api::request_schema,
         run: Runner::Text(api::request),
     },
     Tool {
         name: "designs_list",
-        description: "Artefatos e design systems do Claude vinculados ao projeto, com o design \
-                      system principal, e sugestões da conta com nome parecido.",
+        description: "Artefatos e design systems do Claude ligados ao projeto e qual é o \
+                      principal. Use antes de criar ou mudar uma tela. Exemplo: {} ou \
+                      {\"search\":\"loja\"} para procurar na conta. Guia: \
+                      kikito_guia({\"topico\":\"designs\"}).",
         input_schema: designs::list_schema,
         run: Runner::Text(designs::list),
     },
     Tool {
         name: "designs_sync",
-        description: "Entrega ao Kikito a lista de artefatos da conta do usuário no claude.ai, \
-                      obtida com a sua ferramenta de artefatos. Alimenta o painel Designs; não \
-                      vincula nada sozinha.",
+        description: "Entrega ao Kikito a lista de artefatos da conta do usuário, que você \
+                      obteve com a sua ferramenta de artefatos. Não liga nada ao projeto. \
+                      Exemplo: {\"artifacts\":[{\"url\":\"https://claude.ai/…\",\"title\":\"Sistema \
+                      Loja\",\"type\":\"Design System\"}]}",
         input_schema: designs::sync_schema,
         run: Runner::Text(designs::sync),
     },
     Tool {
         name: "designs_link",
-        description: "Vincula artefatos ao projeto (salvo em .kikito/designs.json) e, com main, \
-                      define o design system principal.",
+        description: "Liga artefatos ao projeto (.kikito/designs.json) e, com main, define o \
+                      design system principal. Exemplo: \
+                      {\"artifacts\":[{\"url\":\"https://claude.ai/…\"}],\"main\":\"https://claude.ai/…\"}",
         input_schema: designs::link_schema,
         run: Runner::Text(designs::link),
     },
     Tool {
         name: "designs_unlink",
-        description: "Tira artefatos do projeto. O artefato continua na conta do usuário.",
+        description: "Tira artefatos do projeto. Eles continuam na conta do usuário. Exemplo: \
+                      {\"urls\":[\"https://claude.ai/…\"]}",
         input_schema: designs::unlink_schema,
         run: Runner::Text(designs::unlink),
     },
     Tool {
         name: "ambientes_list",
-        description: "Ambientes de desenvolvimento salvos no projeto (.kikito/ambientes.yaml): \
-                      serviços, ordem, portas, instruções e se o usuário já confiou nos comandos.",
+        description: "Ambientes salvos no projeto (.kikito/ambientes.yaml): serviços, ordem, \
+                      portas, instruções e se o usuário já confiou nos comandos. Comece por aqui \
+                      para subir o projeto. Exemplo: {}. Guia: \
+                      kikito_guia({\"topico\":\"ambientes\"}).",
         input_schema: environments::project_schema,
         run: Runner::Text(environments::list),
     },
     Tool {
         name: "ambientes_detect",
-        description: "Procura no projeto o que dá para iniciar (Docker Compose, scripts de \
-                      package.json e outros), com portas e dependências sugeridas. Não salva nada.",
+        description: "Procura no projeto o que dá para iniciar (Docker Compose, package.json e \
+                      outros), com portas e dependências sugeridas. Use antes de ambientes_save. \
+                      Não salva nada. Exemplo: {}",
         input_schema: environments::project_schema,
         run: Runner::Text(environments::find),
     },
     Tool {
         name: "ambientes_save",
-        description: "Salva um ambiente no projeto. Não inicia nada: na primeira vez, o usuário \
-                      confere os comandos no Kikito.",
+        description: "Salva um ambiente completo no projeto, no lugar do que tiver o mesmo nome. \
+                      Não inicia nada. Exemplo: \
+                      {\"environment\":{\"nome\":\"Dev\",\"servicos\":[{\"nome\":\"API\",\"comando\":\"npm run \
+                      dev\",\"porta\":4000,\"pronto\":\"/health\"}]}}",
         input_schema: environments::save_schema,
         run: Runner::Text(environments::save),
     },
     Tool {
         name: "ambientes_status",
-        description: "Estado atual dos ambientes no Kikito aberto: cada serviço, porta, endereço \
-                      e erro.",
+        description: "Estado dos ambientes no Kikito aberto: cada serviço, porta, endereço e \
+                      erro. Com wait_secs, espera terminar de iniciar. Exemplo: \
+                      {\"name\":\"Dev\",\"wait_secs\":60}",
         input_schema: environments::status_schema,
         run: Runner::Text(environments::status),
     },
     Tool {
         name: "ambientes_start",
-        description: "Inicia um ambiente no Kikito, cada serviço em uma aba e na ordem certa. \
-                      Volta logo; acompanhe com ambientes_status. Se o usuário ainda não confiou \
-                      nos comandos, abre o painel para ele conferir.",
-        input_schema: environments::run_schema,
+        description: "Inicia um ambiente na ordem certa, cada serviço em um terminal dentro da \
+                      tela do ambiente (painel Ambientes). Se o usuário ainda não confiou nos \
+                      comandos, abre o painel para ele conferir. Exemplo: \
+                      {\"name\":\"Dev\",\"wait_secs\":120}",
+        input_schema: environments::start_schema,
         run: Runner::Text(environments::start),
     },
     Tool {
         name: "ambientes_stop",
         description: "Para um ambiente iniciado no Kikito. O que outro ambiente ainda usa \
-                      continua rodando.",
+                      continua rodando. Exemplo: {\"name\":\"Dev\"}",
         input_schema: environments::run_schema,
         run: Runner::Text(environments::stop),
     },
     Tool {
+        name: "ambientes_logs",
+        description: "Fim da saída de um serviço iniciado pelos ambientes. Use quando ele falha ou \
+                      demora a ficar pronto. Sem service, junta todos por horário, para ver o que \
+                      cada um fez na mesma hora. Exemplo: \
+                      {\"name\":\"Dev\",\"service\":\"API\",\"tail\":80}",
+        input_schema: environments::logs_schema,
+        run: Runner::Text(environments::logs),
+    },
+    Tool {
+        name: "ambientes_restart",
+        description: "Roda de novo um serviço de um ambiente já iniciado, sem mexer nos outros. \
+                      Use depois de corrigir a causa de uma falha. Exemplo: \
+                      {\"name\":\"Dev\",\"service\":\"API\"}",
+        input_schema: environments::restart_schema,
+        run: Runner::Text(environments::restart),
+    },
+    Tool {
+        name: "ambientes_remove",
+        description: "Apaga um ambiente parado de .kikito/ambientes.yaml. Não apaga containers nem \
+                      dados. Confirme com o usuário antes. Exemplo: \
+                      {\"name\":\"Dev\",\"confirm\":true}",
+        input_schema: environments::remove_schema,
+        run: Runner::Text(environments::remove),
+    },
+    Tool {
         name: "docker_ps",
-        description: "Lista containers Docker (nome, imagem, estado, portas).",
+        description: "Lista os containers: nome, imagem, estado, portas e projeto do Compose. \
+                      Use para achar o nome certo. Exemplo: {\"filter\":\"api\"}. Guia: \
+                      kikito_guia({\"topico\":\"docker\"}).",
         input_schema: docker::ps_schema,
         run: Runner::Text(docker::ps),
     },
     Tool {
         name: "docker_logs",
-        description: "Mostra os logs recentes de um container.",
+        description: "Logs recentes de um container, na ordem em que saíram. Use para saber por \
+                      que ele caiu. Exemplo: {\"container\":\"api\",\"tail\":100,\"contains\":\"error\"}",
         input_schema: docker::logs_schema,
         run: Runner::Text(docker::logs),
     },
     Tool {
         name: "docker_control",
-        description: "Inicia, para, reinicia, pausa ou retoma um container.",
+        description: "Inicia, para, reinicia, pausa, retoma ou remove um container. Remover \
+                      exige confirm: true e o container parado. Exemplo: \
+                      {\"container\":\"api\",\"operation\":\"restart\"}",
         input_schema: docker::control_schema,
         run: Runner::Text(docker::control),
     },
     Tool {
         name: "docker_inspect",
-        description: "Devolve o docker inspect de um container, imagem, volume ou rede.",
-        input_schema: docker::container_schema,
+        description: "Configuração de um container, imagem, volume ou rede. Com path, só uma \
+                      parte. A saída completa pode trazer senhas das variáveis. Exemplo: \
+                      {\"container\":\"api\",\"path\":\"NetworkSettings.Ports\"}",
+        input_schema: docker::inspect_schema,
         run: Runner::Text(docker::inspect),
     },
     Tool {
         name: "docker_stats",
-        description: "Uso atual de CPU, memória, rede e disco dos containers em execução.",
-        input_schema: no_arguments,
+        description: "CPU, memória, rede e disco dos containers em execução, ou de um só. \
+                      Exemplo: {\"container\":\"api\"}",
+        input_schema: docker::stats_schema,
         run: Runner::Text(docker::stats),
     },
     Tool {
         name: "docker_exec",
-        description: "Executa um comando dentro de um container em execução (sem TTY) e devolve \
-                      a saída.",
+        description: "Executa um comando dentro de um container em execução, sem terminal \
+                      interativo. O comando é uma lista. Exemplo: \
+                      {\"container\":\"db\",\"command\":[\"psql\",\"-U\",\"postgres\",\"-c\",\"select 1\"]}",
         input_schema: docker::exec_schema,
         run: Runner::Text(docker::exec),
     },
     Tool {
         name: "docker_images",
-        description: "Lista as imagens Docker locais.",
+        description: "Lista as imagens Docker desta máquina, com tamanho e idade. Exemplo: {}",
         input_schema: no_arguments,
         run: Runner::Text(docker::images),
     },
@@ -315,32 +440,79 @@ pub fn definitions() -> Vec<Value> {
             json!({
                 "name": tool.name,
                 "description": tool.description,
-                "inputSchema": (tool.input_schema)(),
+                "inputSchema": schema(tool),
+                "annotations": annotations(tool.name),
             })
         })
         .collect()
 }
 
+/// The tool's schema, closed to parameters it does not declare.
+fn schema(tool: &Tool) -> Value {
+    let mut schema = (tool.input_schema)();
+    schema["additionalProperties"] = json!(false);
+    schema
+}
+
+/// Tools that only look, so clients may run them without asking.
+const READ_ONLY: &[&str] = &[
+    "kikito_guia",
+    "kikito_status",
+    "kikito_actions",
+    "kikito_update_check",
+    "browser_status",
+    "browser_read",
+    "browser_console",
+    "browser_network",
+    "browser_screenshot",
+    "browser_wait",
+    "api_list",
+    "api_read",
+    "designs_list",
+    "ambientes_list",
+    "ambientes_detect",
+    "ambientes_status",
+    "ambientes_logs",
+    "docker_ps",
+    "docker_logs",
+    "docker_inspect",
+    "docker_stats",
+    "docker_images",
+];
+
+/// Tools that can lose something the user has.
+const DESTRUCTIVE: &[&str] = &[
+    "kikito_update",
+    "ambientes_remove",
+    "docker_control",
+    "docker_exec",
+    "browser_eval",
+    "http_request",
+    "api_delete",
+    "api_run",
+];
+
+fn annotations(name: &str) -> Value {
+    if READ_ONLY.contains(&name) {
+        json!({ "readOnlyHint": true })
+    } else {
+        json!({ "readOnlyHint": false, "destructiveHint": DESTRUCTIVE.contains(&name) })
+    }
+}
+
 /// Runs `name`, or returns `None` when no tool has that name.
 pub fn call(name: &str, arguments: &Value) -> Option<RichResult> {
-    TOOLS
-        .iter()
-        .find(|tool| tool.name == name)
-        .map(|tool| match tool.run {
-            Runner::Text(run) => run(arguments).map(|text| vec![Content::Text(text)]),
-            Runner::Rich(run) => run(arguments),
-        })
+    let tool = TOOLS.iter().find(|tool| tool.name == name)?;
+    Some(
+        arguments::check(&schema(tool), arguments).and_then(|arguments| match tool.run {
+            Runner::Text(run) => run(&arguments).map(|text| vec![Content::Text(text)]),
+            Runner::Rich(run) => run(&arguments),
+        }),
+    )
 }
 
 fn no_arguments() -> Value {
     json!({ "type": "object", "properties": {} })
-}
-
-fn instance_only() -> Value {
-    json!({
-        "type": "object",
-        "properties": { "instance_id": kikito::instance_property() },
-    })
 }
 
 pub(crate) fn string_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
@@ -348,6 +520,13 @@ pub(crate) fn string_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str
         .get(name)
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
+}
+
+pub(crate) fn flag(arguments: &Value, name: &str) -> bool {
+    arguments
+        .get(name)
+        .and_then(Value::as_bool)
+        .unwrap_or_default()
 }
 
 pub(crate) fn required_string<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, String> {

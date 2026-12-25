@@ -105,7 +105,7 @@ fn status_letter(file: &ChangedFile, diff_kind: LocalGitDiffKind, conflict: bool
     if letter == '.' { 'M' } else { letter }
 }
 
-fn head_name(status: &RepositoryStatus) -> &str {
+pub(super) fn head_name(status: &RepositoryStatus) -> &str {
     match &status.head {
         HeadState::Branch(name) => name.as_str(),
         HeadState::Detached => "HEAD",
@@ -128,6 +128,7 @@ pub(super) fn render(
     sections.add_child(changes_section(&source_control, appearance));
     if source_control.status.is_some() {
         sections.add_child(super::extras::stash_section(&source_control, appearance));
+        sections.add_child(super::movements::render(&source_control, appearance));
     }
     let scrollable = NewScrollable::vertical(
         SingleAxisConfig::Clipped {
@@ -586,14 +587,31 @@ fn changes_section(
         ));
         if !panel.merge_collapsed {
             for file in &conflicted.files {
+                let conflict = source_control
+                    .conflicts
+                    .iter()
+                    .find(|conflict| conflict.path == file.path);
+                let open = panel.open_conflict.as_deref() == Some(file.path.as_str());
                 section.add_child(file_row(
                     file,
                     &conflicted,
                     true,
+                    conflict.map(|conflict| {
+                        let key = stable_key(&file.path, conflicted.diff_kind);
+                        super::conflicts::toggle(conflict, open, key, appearance)
+                    }),
                     pending,
                     open_diff,
                     appearance,
                 ));
+                if let Some(conflict) = conflict.filter(|_| open) {
+                    section.add_child(super::conflicts::render(
+                        conflict,
+                        pending,
+                        stable_key(&file.path, conflicted.diff_kind),
+                        appearance,
+                    ));
+                }
             }
         }
     }
@@ -616,7 +634,7 @@ fn changes_section(
         if !panel.staged_collapsed {
             for file in &staged.files {
                 section.add_child(file_row(
-                    file, &staged, false, pending, open_diff, appearance,
+                    file, &staged, false, None, pending, open_diff, appearance,
                 ));
             }
         }
@@ -658,7 +676,9 @@ fn changes_section(
                 .collect::<Vec<_>>();
             files.sort_by_cached_key(|(file, _)| file.path.to_lowercase());
             for (file, group) in files {
-                changes.add_child(file_row(file, group, false, pending, open_diff, appearance));
+                changes.add_child(file_row(
+                    file, group, false, None, pending, open_diff, appearance,
+                ));
             }
         }
         section.add_child(
@@ -746,6 +766,7 @@ fn file_row(
     file: &ChangedFile,
     group: &ChangeGroup,
     conflict: bool,
+    conflict_toggle: Option<Box<dyn Element>>,
     operation_pending: bool,
     open_diff: Option<(&str, bool)>,
     appearance: &Appearance,
@@ -857,6 +878,9 @@ fn file_row(
             ));
         }
         row.add_child(actions.finish());
+    }
+    if let Some(toggle) = conflict_toggle {
+        row.add_child(toggle);
     }
     row.add_child(
         ConstrainedBox::new(

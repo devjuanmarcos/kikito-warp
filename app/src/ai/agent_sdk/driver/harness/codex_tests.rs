@@ -86,15 +86,22 @@ fn prepare_codex_auth_writes_with_0600_perms() {
 }
 
 #[test]
+#[serial_test::serial]
 fn resolve_openai_api_key_returns_value_from_resolved_map() {
+    // The process env wins over the map, and a failed assertion would print the developer's key.
+    let prev = std::env::var_os(OPENAI_API_KEY_ENV);
+    // TODO: Audit that the environment access only happens in single-threaded code.
+    unsafe { std::env::remove_var(OPENAI_API_KEY_ENV) };
     let resolved = HashMap::from([(
         OsString::from("OPENAI_API_KEY"),
         OsString::from("sk-from-secret"),
     )]);
-    assert_eq!(
-        resolve_openai_api_key(&resolved).as_deref(),
-        Some("sk-from-secret")
-    );
+    let result = resolve_openai_api_key(&resolved);
+    if let Some(prev) = prev {
+        // TODO: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::set_var(OPENAI_API_KEY_ENV, prev) };
+    }
+    assert_eq!(result.as_deref(), Some("sk-from-secret"));
 }
 
 #[test]

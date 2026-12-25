@@ -634,6 +634,8 @@ impl TerminalView {
             );
         }
 
+        self.conversation
+            .update(ctx, |conversation, ctx| conversation.show_terminal(ctx));
         self.redetermine_terminal_focus(ctx);
         ctx.notify();
     }
@@ -649,7 +651,9 @@ impl TerminalView {
             .is_some_and(|s| s.supports_rich_status() && s.should_auto_toggle_input);
         let ai_settings = AISettings::as_ref(ctx);
 
-        let should_close = if has_plugin && *ai_settings.auto_toggle_rich_input {
+        let should_close = if self.is_showing_conversation(ctx)
+            || (has_plugin && *ai_settings.auto_toggle_rich_input)
+        {
             false
         } else {
             *ai_settings.auto_dismiss_rich_input_after_submit
@@ -673,6 +677,13 @@ impl TerminalView {
             return;
         }
         if text.trim().is_empty() {
+            return;
+        }
+        if self.is_showing_conversation(ctx)
+            && self
+                .conversation
+                .update(ctx, |conversation, ctx| conversation.holds_message(ctx))
+        {
             return;
         }
 
@@ -1123,6 +1134,20 @@ impl TerminalView {
             },
         );
         true
+    }
+
+    /// Images go with the next message; Claude reads any other file from its path.
+    pub(super) fn attach_to_conversation(&mut self, paths: &[String], ctx: &mut ViewContext<Self>) {
+        let images = get_image_filepaths_from_paths(paths);
+        let files = paths
+            .iter()
+            .filter(|path| !images.contains(path))
+            .map(PathBuf::from)
+            .collect();
+        self.input.update(ctx, |input, ctx| {
+            input.handle_pasted_or_dragdropped_image_filepaths(images, ctx);
+        });
+        self.insert_clipboard_image_paths(files, true, ctx);
     }
 
     fn insert_clipboard_image_paths(

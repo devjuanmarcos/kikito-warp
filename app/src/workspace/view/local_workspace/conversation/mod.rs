@@ -1,0 +1,514 @@
+//! The Claude session of a terminal, read as a chat. Claude keeps running in the terminal: this
+//! view follows what it writes to disk and asks the terminal to type.
+
+mod reader;
+mod render;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
+use kikito_conversation::{
+    Dialog, PermissionMode, SessionStatus, claude_folder, dialog, disable_limits, enable_limits,
+    fork, permission_mode,
+};
+use parking_lot::FairMutex;
+use warpui::r#async::{SpawnedFutureHandle, Timer};
+use warpui::clipboard::ClipboardContent;
+use warpui::elements::{ClippedScrollStateHandle, Element, MouseStateHandle};
+use warpui::platform::FilePickerConfiguration;
+use warpui::units::IntoPixels as _;
+use warpui::{AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext};
+
+use self::reader::{Content, Reader};
+use crate::appearance::Appearance;
+use crate::terminal::TerminalModel;
+use crate::workspace::WorkspaceAction;
+
+const POLL_INTERVAL: Duration = Duration::from_millis(700);
+const PAGE: usize = 60;
+/// Distance from the end that still counts as reading the last message.
+const END_MARGIN: f32 = 48.;
+/// Reads without a session before saying that it was not found.
+const SEARCH_ATTEMPTS: usize = 10;
+/// Rows read from the end of the terminal to find the dialog of Claude Code.
+const SCREEN_ROWS: usize = 120;
+const ENTER: &[u8] = b"\r";
+const SHIFT_TAB: &[u8] = b"\x1b[Z";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Menu {
+    Model,
+    Effort,
+    Limits,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ConversationAction {
+    ShowChat,
+    ShowTerminal,
+    ToggleSteps(usize),
+    ShowOlder,
+    Copy(String),
+    /// Starts another conversation after the answer with this record.
+    ContinueFrom(String),
+    OpenLink(String),
+    ToggleMenu(Menu),
+    CloseMenu,
+    /// A command of Claude Code, such as `/model opus`.
+    Send(String),
+    Interrupt,
+    /// Picks an option of the open dialog by its digit.
+    Answer(u8),
+    NextPermissionMode,
+    ChooseFiles,
+    Attach(Vec<String>),
+    Notify(String),
+    SetLimits(bool),
+}
+
+pub(crate) enum ConversationEvent {
+    ChatShown(bool),
+    Submit(String),
+    Interrupt,
+    /// Keys for a dialog of Claude Code.
+    Press(Vec<u8>),
+    Attach(Vec<String>),
+}
+
+pub(crate) struct ConversationView {
+    terminal: Arc<FairMutex<TerminalModel>>,
+    shell: Option<u32>,
+    chat: bool,
+    content: Content,
+    /// Out while a read runs in the background.
+    reader: Option<Reader>,
+    task: Option<SpawnedFutureHandle>,
+    searches: usize,
+    shown: usize,
+    open_steps: HashSet<usize>,
+    menu: Option<Menu>,
+    notice: Option<String>,
+    copying: bool,
+    dialog: Option<Dialog>,
+    /// The dialog just answered and its digit, until it leaves the screen.
+    answered: Option<(Dialog, u8)>,
+    permission_mode: Option<PermissionMode>,
+    scroll: ClippedScrollStateHandle,
+    at_end: bool,
+    end: f32,
+    mouse_states: RefCell<HashMap<(&'static str, String), MouseStateHandle>>,
+}
+
+impl ConversationView {
+    pub(crate) fn new(terminal: Arc<FairMutex<TerminalModel>>) -> Self {
+        Self {
+            terminal,
+            shell: None,
+            chat: false,
+            content: Content::default(),
+            reader: None,
+            task: None,
+            searches: 0,
+            shown: PAGE,
+            open_steps: HashSet::new(),
+            menu: None,
+            notice: None,
+            copying: false,
+            dialog: None,
+            answered: None,
+            permission_mode: None,
+            scroll: ClippedScrollStateHandle::default(),
+            at_end: true,
+            end: 0.,
+            mouse_states: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// Whether this terminal has a Claude session to show.
+    pub(crate) fn is_available(&self) -> bool {
+        self.shell.is_some()
+    }
+
+    pub(crate) fn shell(&self) -> Option<u32> {
+        self.shell
+    }
+
+    pub(crate) fn is_chat(&self) -> bool {
+        self.chat && self.is_available()
+    }
+
+    pub(crate) fn set_shell(&mut self, shell: Option<u32>, ctx: &mut ViewContext<Self>) {
+        self.stop();
+        *self = Self {
+            shell,
+            ..Self::new(self.terminal.clone())
+        };
+        ctx.notify();
+    }
+
+    pub(crate) fn show_terminal(&mut self, ctx: &mut ViewContext<Self>) {
+        self.stop();
+        self.chat = false;
+        self.menu = None;
+        ctx.notify();
+    }
+
+    fn show_chat(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(shell) = self.shell.filter(|_| !self.chat) else {
+            return;
+        };
+        self.chat = true;
+        self.searches = 0;
+        self.notice = None;
+        self.reader = Some(Reader::new(shell));
+        self.scroll_to_end();
+        self.read(ctx);
+        ctx.emit(ConversationEvent::ChatShown(true));
+        ctx.notify();
+    }
+
+    fn stop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        self.reader = None;
+    }
+
+    fn read(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(mut reader) = self.reader.take() else {
+            return;
+        };
+        self.task = Some(ctx.spawn(
+            async move {
+                let content = reader.read();
+                (reader, content)
+            },
+            |me, (reader, content), ctx| {
+                me.reader = Some(reader);
+                me.follow_scroll();
+                match content {
+                    Ok(content) => {
+                        me.apply(content, ctx);
+                        me.read_screen(ctx);
+                    }
+                    Err(error) => {
+                        me.notice = Some(format!("Não consegui ler a conversa: {error:#}"));
+                        ctx.notify();
+                    }
+                }
+                me.task = Some(ctx.spawn(Timer::after(POLL_INTERVAL), |me, _, ctx| me.read(ctx)));
+            },
+        ));
+    }
+
+    fn apply(&mut self, content: Content, ctx: &mut ViewContext<Self>) {
+        if content.session.is_none() && self.searches <= SEARCH_ATTEMPTS {
+            self.searches += 1;
+            ctx.notify();
+        }
+        if self.content == content {
+            return;
+        }
+        let same = |content: &Content| content.session.as_ref().map(|session| session.id.clone());
+        if same(&self.content) != same(&content) {
+            self.open_steps.clear();
+            self.shown = PAGE;
+            self.at_end = true;
+        }
+        self.content = content;
+        if self.at_end {
+            self.scroll_to_end();
+        }
+        ctx.notify();
+    }
+
+    fn screen(&self) -> String {
+        let terminal = self.terminal.lock();
+        if terminal.is_alt_screen_active() {
+            return terminal.alt_screen().output_to_string();
+        }
+        terminal
+            .block_list()
+            .active_block()
+            .output_grid()
+            .contents_to_string_force_full_grid_contents(false, Some(SCREEN_ROWS))
+    }
+
+    fn open_dialog(&self, screen: &str) -> Option<Dialog> {
+        dialog(screen)
+            .filter(|dialog| self.content.status() == SessionStatus::Waiting || dialog.names_keys)
+    }
+
+    fn read_screen(&mut self, ctx: &mut ViewContext<Self>) {
+        let screen = self.screen();
+        let mut dialog = self.open_dialog(&screen);
+        if let Some((answered, number)) = self.answered.take()
+            && let Some(open) = dialog.take_if(|open| open.asks_the_same(&answered))
+            && open.highlighted == number
+            // A repeated request opens on its first option and must not be taken for this one.
+            && number > 1
+        {
+            // Some versions only highlight the option on its digit and wait for Enter.
+            ctx.emit(ConversationEvent::Press(ENTER.to_vec()));
+        }
+        let mode = permission_mode(&screen);
+        // The footer disappears behind a dialog, where the last mode still holds.
+        let mode = if dialog.is_some() {
+            self.permission_mode
+        } else {
+            mode
+        };
+        if self.dialog != dialog || self.permission_mode != mode {
+            self.dialog = dialog;
+            self.permission_mode = mode;
+            ctx.notify();
+        }
+    }
+
+    fn answer(&mut self, number: u8, ctx: &mut ViewContext<Self>) {
+        let Some(shown) = self.dialog.take() else {
+            return;
+        };
+        // The person approved what the chat shows, so another request must not get the answer.
+        let open = self.open_dialog(&self.screen());
+        let Some(open) = open.filter(|open| open.asks_the_same(&shown)) else {
+            self.notice = Some("O pedido mudou. Veja o novo antes de responder.".to_owned());
+            return;
+        };
+        let Some(choice) = shown.choices.iter().find(|choice| choice.number == number) else {
+            return;
+        };
+        self.notice = None;
+        let highlighted = open.highlighted == number;
+        if !highlighted {
+            ctx.emit(ConversationEvent::Press(number.to_string().into_bytes()));
+        } else if !choice.needs_text {
+            ctx.emit(ConversationEvent::Press(ENTER.to_vec()));
+        }
+        if choice.needs_text {
+            self.show_terminal(ctx);
+            ctx.emit(ConversationEvent::ChatShown(false));
+        } else {
+            self.answered = Some((shown, number));
+        }
+    }
+
+    /// A message typed over a dialog would answer it, so it stays in the input until then.
+    pub(crate) fn holds_message(&mut self, ctx: &mut ViewContext<Self>) -> bool {
+        let holds = self.content.status() == SessionStatus::Waiting
+            || self.open_dialog(&self.screen()).is_some();
+        if holds {
+            self.notice = Some("Responda o pedido do Claude antes de enviar.".to_owned());
+            ctx.notify();
+        }
+        holds
+    }
+
+    /// Shift+Tab changes the mode in the prompt box, but approves the request in a dialog.
+    fn next_permission_mode(&mut self, ctx: &mut ViewContext<Self>) {
+        let screen = self.screen();
+        if self.content.status() == SessionStatus::Waiting
+            || dialog(&screen).is_some()
+            || permission_mode(&screen).is_none()
+        {
+            self.notice = Some(
+                "Não dá para trocar o modo agora. Responda o pedido ou use o Terminal.".to_owned(),
+            );
+            return;
+        }
+        self.notice = None;
+        ctx.emit(ConversationEvent::Press(SHIFT_TAB.to_vec()));
+    }
+
+    fn choose_files(&mut self, ctx: &mut ViewContext<Self>) {
+        let window = ctx.window_id();
+        let view = ctx.view_id();
+        ctx.open_file_picker(
+            move |result, ctx| {
+                let action = match result {
+                    Ok(paths) => ConversationAction::Attach(paths),
+                    Err(error) => ConversationAction::Notify(format!(
+                        "Não consegui abrir a escolha de arquivos: {error}"
+                    )),
+                };
+                ctx.dispatch_typed_action_for_view(window, view, &action);
+            },
+            FilePickerConfiguration::new().allow_multi_select(),
+        );
+    }
+
+    /// Notices whether the person scrolled away from the last message.
+    fn follow_scroll(&mut self) {
+        let position = self.scroll.scroll_start().as_f32();
+        // Before the first layout the position is still the requested one, not the real one.
+        if position == f32::MAX {
+            return;
+        }
+        self.at_end = position >= self.end - END_MARGIN;
+        if self.at_end {
+            self.end = position;
+        }
+    }
+
+    fn scroll_to_end(&mut self) {
+        self.at_end = true;
+        self.end = 0.;
+        self.scroll.scroll_to(f32::MAX.into_pixels());
+    }
+
+    fn can_send(&self) -> bool {
+        self.content.session.is_some()
+            && self.content.status() == SessionStatus::Idle
+            && self.open_dialog(&self.screen()).is_none()
+    }
+
+    fn mouse(&self, kind: &'static str, key: impl Into<String>) -> MouseStateHandle {
+        self.mouse_states
+            .borrow_mut()
+            .entry((kind, key.into()))
+            .or_default()
+            .clone()
+    }
+
+    fn continue_from(&mut self, answer: String, ctx: &mut ViewContext<Self>) {
+        let (Some(claude), Some(session)) = (claude_folder(), &self.content.session) else {
+            return;
+        };
+        if self.copying {
+            return;
+        }
+        self.copying = true;
+        self.notice = Some("Copiando a conversa…".to_owned());
+        let session = session.id.clone();
+        ctx.spawn(
+            async move { fork(&claude, &session, &answer) },
+            |me, result, ctx| {
+                me.copying = false;
+                me.notice = Some(match result {
+                    Ok(copy) => {
+                        ctx.dispatch_typed_action_deferred(
+                            WorkspaceAction::ReopenClaudeConversation {
+                                session: copy.session,
+                                folder: copy.folder,
+                            },
+                        );
+                        "A conversa nova abriu em outra aba. Esta continua igual, e os arquivos do \
+                         projeto ficam como estão agora."
+                            .to_owned()
+                    }
+                    Err(error) => format!("Não consegui copiar a conversa: {error:#}."),
+                });
+                ctx.notify();
+            },
+        );
+    }
+
+    fn set_limits(&mut self, on: bool, ctx: &mut ViewContext<Self>) {
+        ctx.spawn(async move { change_limits(on) }, move |me, result, ctx| {
+            me.notice = match result {
+                Ok(()) if on => {
+                    Some("Pronto. Os limites aparecem depois da próxima resposta.".to_owned())
+                }
+                Ok(()) => None,
+                Err(error) => Some(format!("Não mudei nada: {error:#}.")),
+            };
+            ctx.notify();
+        });
+    }
+}
+
+fn change_limits(on: bool) -> Result<()> {
+    let claude = claude_folder().context("pasta do Claude Code não encontrada")?;
+    if on {
+        enable_limits(&claude, &companion()?)
+    } else {
+        disable_limits(&claude)
+    }
+}
+
+/// `kikito-browser`, installed in `bin` and built beside the app during development.
+fn companion() -> Result<PathBuf> {
+    let app = std::env::current_exe()?;
+    let folder = app.parent().context("pasta do Kikito não encontrada")?;
+    let name = format!("kikito-browser{}", std::env::consts::EXE_SUFFIX);
+    [folder.join("bin").join(&name), folder.join(&name)]
+        .into_iter()
+        .find(|path| path.is_file())
+        .context("kikito-browser não encontrado")
+}
+
+impl Entity for ConversationView {
+    type Event = ConversationEvent;
+}
+
+impl View for ConversationView {
+    fn ui_name() -> &'static str {
+        "ConversationView"
+    }
+
+    fn render(&self, app: &AppContext) -> Box<dyn Element> {
+        render::render(self, Appearance::as_ref(app))
+    }
+}
+
+impl TypedActionView for ConversationView {
+    type Action = ConversationAction;
+
+    fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
+        match action {
+            ConversationAction::ShowChat => self.show_chat(ctx),
+            ConversationAction::ShowTerminal => {
+                if self.chat {
+                    self.show_terminal(ctx);
+                    ctx.emit(ConversationEvent::ChatShown(false));
+                }
+            }
+            ConversationAction::ToggleSteps(position) => {
+                if !self.open_steps.remove(position) {
+                    self.open_steps.insert(*position);
+                }
+            }
+            ConversationAction::ShowOlder => {
+                self.shown += PAGE;
+                self.at_end = false;
+            }
+            ConversationAction::Copy(text) => ctx
+                .clipboard()
+                .write(ClipboardContent::plain_text(text.clone())),
+            ConversationAction::ContinueFrom(answer) => self.continue_from(answer.clone(), ctx),
+            ConversationAction::OpenLink(url) => ctx.open_url(url),
+            ConversationAction::ToggleMenu(menu) => {
+                self.menu = Some(*menu).filter(|menu| self.menu != Some(*menu));
+            }
+            ConversationAction::CloseMenu => self.menu = None,
+            ConversationAction::Send(command) => {
+                self.menu = None;
+                if self.can_send() {
+                    self.notice = None;
+                    ctx.emit(ConversationEvent::Submit(command.clone()));
+                } else {
+                    self.notice = Some("Espere o Claude terminar para mudar isso.".to_owned());
+                }
+            }
+            ConversationAction::Interrupt => ctx.emit(ConversationEvent::Interrupt),
+            ConversationAction::Answer(number) => self.answer(*number, ctx),
+            ConversationAction::NextPermissionMode => self.next_permission_mode(ctx),
+            ConversationAction::ChooseFiles => self.choose_files(ctx),
+            ConversationAction::Attach(paths) => {
+                if !paths.is_empty() {
+                    ctx.emit(ConversationEvent::Attach(paths.clone()));
+                }
+            }
+            ConversationAction::Notify(notice) => self.notice = Some(notice.clone()),
+            ConversationAction::SetLimits(on) => {
+                self.menu = None;
+                self.set_limits(*on, ctx);
+            }
+        }
+        ctx.notify();
+    }
+}

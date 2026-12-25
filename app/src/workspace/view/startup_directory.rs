@@ -5,14 +5,22 @@ use std::path::PathBuf;
 use warpui::{AppContext, SingletonEntity, ViewContext, WindowId};
 
 use super::Workspace;
+use crate::local_workspace::model::ProjectPathStatus;
 use crate::terminal::ShellLaunchData;
 use crate::terminal::available_shells::AvailableShell;
 #[cfg(feature = "local_tty")]
 use crate::terminal::available_shells::AvailableShells;
 use crate::terminal::session_settings::{NewSessionSource, SessionSettings};
 
-pub(super) fn existing_project_startup_directory(path: PathBuf) -> Option<PathBuf> {
-    path.is_dir().then_some(path)
+/// Relies on the last background check because probing an offline share here would freeze the UI.
+/// A folder still being checked is used as is: the shell falls back on its own if it's missing.
+fn project_startup_directory(path: &str, status: ProjectPathStatus) -> Option<PathBuf> {
+    match status {
+        ProjectPathStatus::Available | ProjectPathStatus::Checking => Some(PathBuf::from(path)),
+        ProjectPathStatus::Missing
+        | ProjectPathStatus::NotDirectory
+        | ProjectPathStatus::Inaccessible => None,
+    }
 }
 
 impl Workspace {
@@ -51,8 +59,21 @@ impl Workspace {
         model
             .selected_project()
             .and_then(|project_id| model.project(project_id))
-            .map(|project| PathBuf::from(&project.path))
-            .and_then(existing_project_startup_directory)
+            .and_then(|project| {
+                project_startup_directory(&project.path, model.project_path_status(project.id))
+            })
+    }
+
+    fn warn_selected_project_directory_unavailable(&self, ctx: &mut ViewContext<Self>) {
+        self.local_workspace.update(ctx, |model, ctx| {
+            if model.selected_project().is_some() {
+                model.set_status_error(Some(
+                    "A pasta deste projeto não está disponível. A aba abriu em outra pasta."
+                        .to_owned(),
+                ));
+                ctx.notify();
+            }
+        });
     }
 
     /// Helper function to compute the initial directory for a new session.
@@ -106,8 +127,11 @@ impl Workspace {
         }
 
         // Tabs open inside the selected project; WSL shells can't use its Windows path.
-        if !is_wsl && let Some(directory) = self.selected_local_project_directory(ctx) {
-            return Some(directory);
+        if !is_wsl {
+            if let Some(directory) = self.selected_local_project_directory(ctx) {
+                return Some(directory);
+            }
+            self.warn_selected_project_directory_unavailable(ctx);
         }
 
         let is_same_system = same_system(prev_session_shell.as_ref(), chosen_shell, ctx);

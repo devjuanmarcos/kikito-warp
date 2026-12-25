@@ -207,6 +207,42 @@ pub(crate) fn strip_items<T: Copy + Eq>(tabs: &[T], pairs: &SplitPairs<T>) -> Ve
     items
 }
 
+/// Tabs a "close several" menu entry closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseScope {
+    /// Every tab except the clicked one and the pinned ones.
+    Others,
+    /// The unpinned tabs after the clicked one, as the strip shows them.
+    ToRight,
+    All,
+}
+
+pub(crate) fn tabs_to_close<T: Copy + Eq>(
+    tabs: &[T],
+    pairs: &SplitPairs<T>,
+    clicked: T,
+    scope: CloseScope,
+    pinned: impl Fn(T) -> bool,
+) -> Vec<T> {
+    let shown = strip_items(tabs, pairs)
+        .into_iter()
+        .flat_map(|item| match item {
+            StripItem::Single(tab) => vec![tab],
+            StripItem::Pair(pair) => vec![pair.left, pair.right],
+        });
+    match scope {
+        CloseScope::Others => shown
+            .filter(|tab| *tab != clicked && !pinned(*tab))
+            .collect(),
+        CloseScope::ToRight => shown
+            .skip_while(|tab| *tab != clicked)
+            .skip(1)
+            .filter(|tab| !pinned(*tab))
+            .collect(),
+        CloseScope::All => shown.collect(),
+    }
+}
+
 #[cfg(test)]
 #[path = "split_tests.rs"]
 mod tests;

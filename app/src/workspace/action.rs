@@ -146,8 +146,15 @@ pub enum AutoCloudHandoffTrigger {
 pub enum WorkspaceAction {
     SelectLocalWorkspaceHome,
     CreateLocalWorkspaceOrganization,
-    OpenLocalWorkspaceOrganizationMenu(OrganizationId),
-    OpenLocalWorkspaceProjectMenu(ProjectId),
+    OpenLocalWorkspaceOrganizationMenu {
+        organization_id: OrganizationId,
+        position: Vector2F,
+    },
+    /// Opens a project's menu at the click position, or next to its "⋯" button without one.
+    OpenLocalWorkspaceProjectMenu {
+        project_id: ProjectId,
+        position: Option<Vector2F>,
+    },
     CreateLocalWorkspaceProject(OrganizationId),
     EditLocalWorkspaceOrganization(OrganizationId),
     RemoveLocalWorkspaceOrganization(OrganizationId),
@@ -180,12 +187,21 @@ pub enum WorkspaceAction {
     ToggleLocalWorkspaceContainers,
     ToggleLocalWorkspaceDesigns,
     ToggleLocalWorkspaceEnvironments,
+    ToggleLocalWorkspaceUsage,
+    ToggleLocalWorkspaceArchive,
+    ToggleLocalWorkspaceCopies,
+    OpenLocalTerminalInFolder {
+        folder: PathBuf,
+        /// Run in order once the shell is ready.
+        commands: Vec<String>,
+    },
+    /// Shows the terminal where the conversation is open, or resumes it in a new one.
+    ReopenClaudeConversation {
+        session: String,
+        folder: PathBuf,
+    },
     /// Runs a service of an environment in a terminal of its own.
     OpenLocalEnvironmentService(crate::workspace::view::EnvironmentServiceLaunch),
-    /// Shows the tab with this workspace tab id.
-    ShowLocalEnvironmentService(String),
-    /// Interrupts what runs in the tab with this workspace tab id and closes it.
-    CloseLocalEnvironmentService(String),
     /// Types text into the coding agent running in the selected project, without submitting it.
     SendToLocalProjectAgent {
         text: String,
@@ -227,14 +243,24 @@ pub enum WorkspaceAction {
         staged: bool,
         untracked: bool,
     },
+    /// Opens what one file has different between two commits.
+    OpenLocalGitRevisions {
+        repository: PathBuf,
+        path: String,
+        before: String,
+        after: String,
+    },
     ApplyLocalGitHunk {
         path: String,
         patch: String,
         staged: bool,
         untracked: bool,
     },
-    OpenLocalGitBranchMenu(String),
-    DismissLocalGitBranchMenu,
+    /// Opens the context menu of a branch or stash row at the click position.
+    OpenLocalGitRefMenu {
+        target: crate::workspace::view::LocalGitRefTarget,
+        position: Vector2F,
+    },
     CheckoutLocalGitBranch(String),
     OpenLocalGitCreateBranch(String),
     CreateLocalGitBranchFrom(String),
@@ -274,7 +300,7 @@ pub enum WorkspaceAction {
         include_untracked: bool,
     },
     ApplyLocalGitStash {
-        index: usize,
+        commit: String,
         pop: bool,
     },
     CherryPickLocalGitCommit(String),
@@ -291,6 +317,12 @@ pub enum WorkspaceAction {
         path: String,
         theirs: bool,
     },
+    ResolveLocalGitConflictBlock {
+        path: String,
+        block: Box<crate::local_git::ConflictBlock>,
+        choice: crate::local_git::ConflictChoice,
+    },
+    ToggleLocalGitConflictFile(String),
     InitLocalGitRepository,
     CommitAndSyncLocalGit,
     /// Opens a changed file's context menu at the click position.
@@ -1417,8 +1449,8 @@ impl WorkspaceAction {
             | ShowTeamSwitcherMenu
             | SelectLocalWorkspaceHome
             | CreateLocalWorkspaceOrganization
-            | OpenLocalWorkspaceOrganizationMenu(_)
-            | OpenLocalWorkspaceProjectMenu(_)
+            | OpenLocalWorkspaceOrganizationMenu { .. }
+            | OpenLocalWorkspaceProjectMenu { .. }
             | CreateLocalWorkspaceProject(_)
             | EditLocalWorkspaceOrganization(_)
             | RemoveLocalWorkspaceOrganization(_)
@@ -1444,9 +1476,12 @@ impl WorkspaceAction {
             | ToggleLocalWorkspaceContainers
             | ToggleLocalWorkspaceDesigns
             | ToggleLocalWorkspaceEnvironments
+            | ToggleLocalWorkspaceUsage
+            | ToggleLocalWorkspaceArchive
+            | ToggleLocalWorkspaceCopies
+            | OpenLocalTerminalInFolder { .. }
+            | ReopenClaudeConversation { .. }
             | OpenLocalEnvironmentService(_)
-            | ShowLocalEnvironmentService(_)
-            | CloseLocalEnvironmentService(_)
             | SendToLocalProjectAgent { .. }
             | StageLocalGitPath(_)
             | UnstageLocalGitPath(_)
@@ -1468,12 +1503,12 @@ impl WorkspaceAction {
             | ConfirmDiscardLocalGitPath
             | CancelDiscardLocalGitPath
             | OpenLocalGitDiff { .. }
+            | OpenLocalGitRevisions { .. }
             | OpenLocalBrowser
             | OpenLocalBrowserAt { .. }
             | OpenLocalApiClient
             | ApplyLocalGitHunk { .. }
-            | OpenLocalGitBranchMenu(_)
-            | DismissLocalGitBranchMenu
+            | OpenLocalGitRefMenu { .. }
             | CheckoutLocalGitBranch(_)
             | OpenLocalGitCreateBranch(_)
             | CreateLocalGitBranchFrom(_)
@@ -1509,6 +1544,8 @@ impl WorkspaceAction {
             | ToggleLocalGitWorkingTreeGroup
             | ToggleLocalGitMergeGroup
             | ResolveLocalGitConflict { .. }
+            | ResolveLocalGitConflictBlock { .. }
+            | ToggleLocalGitConflictFile(_)
             | InitLocalGitRepository
             | CommitAndSyncLocalGit
             | OpenLocalGitFileMenu { .. }

@@ -12,6 +12,12 @@ pub(crate) enum GitError {
     InvalidOutput,
     RecycleBinUnavailable,
     UnresolvedConflict,
+    ConflictsPending,
+    StashNotFound,
+    NothingToStash,
+    BranchMoved,
+    ConflictChanged,
+    ConflictNotWritten,
     CommandFailed {
         operation: &'static str,
         code: Option<i32>,
@@ -29,6 +35,7 @@ pub(crate) enum CommandFailure {
     NoCommonHistory,
     RemoteUnavailable,
     NothingToApply,
+    RemoteAhead,
     Other,
 }
 
@@ -37,6 +44,23 @@ impl fmt::Display for GitError {
         match self {
             Self::UnresolvedConflict => formatter.write_str(
                 "Este arquivo tem conflitos de mesclagem. Resolva o conflito antes de descartar suas alterações.",
+            ),
+            Self::ConflictsPending => formatter.write_str(
+                "Ainda há arquivos com conflito. Resolva cada um e prepare-o antes de incluir tudo no commit.",
+            ),
+            Self::StashNotFound => formatter.write_str(
+                "Esse stash não existe mais. A lista mudou; confira e tente novamente.",
+            ),
+            Self::NothingToStash => formatter.write_str(
+                "Nada foi guardado: não há alterações em arquivos rastreados. Para guardar arquivos novos, use a opção que inclui os não rastreados.",
+            ),
+            Self::BranchMoved => formatter
+                .write_str("A branch mudou desde que a lista foi lida. Confira e tente de novo."),
+            Self::ConflictChanged => formatter.write_str(
+                "O arquivo mudou desde que a lista foi lida. Confira os blocos e escolha de novo.",
+            ),
+            Self::ConflictNotWritten => formatter.write_str(
+                "Não foi possível gravar o arquivo. Veja se outro programa o está usando.",
             ),
             Self::RecycleBinUnavailable => formatter.write_str(
                 "Não foi possível mover os arquivos para a Lixeira. Nenhum arquivo será excluído permanentemente.",
@@ -83,6 +107,9 @@ impl fmt::Display for GitError {
                     }
                     CommandFailure::NothingToApply => {
                         " As alterações desse commit já estão na branch atual."
+                    }
+                    CommandFailure::RemoteAhead => {
+                        " O remoto tem commits que ainda não estão na sua branch. Faça Pull e tente de novo."
                     }
                     CommandFailure::Other => "",
                 };

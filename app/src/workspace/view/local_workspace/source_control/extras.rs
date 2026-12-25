@@ -10,7 +10,7 @@ use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
 
 use super::changes::{count_badge, section_header, small_secondary_button};
-use super::{GitConfirmation, GitPanelSection, SourceControl};
+use super::{GitConfirmation, GitPanelSection, GitRefTarget, SourceControl};
 use crate::appearance::Appearance;
 use crate::local_git::{CommitFile, LocalCommit, LocalStash, PendingOperation};
 use crate::workspace::action::WorkspaceAction;
@@ -80,8 +80,8 @@ pub(super) fn confirmation_row(
             "Excluir",
             Icon::Trash,
         ),
-        GitConfirmation::DropStash(index) => (
-            format!("Descartar o stash {index}? As alterações guardadas nele serão perdidas."),
+        GitConfirmation::DropStash { message, .. } => (
+            format!("Descartar o stash \"{message}\"? As alterações guardadas nele serão perdidas."),
             "Descartar",
             Icon::Trash,
         ),
@@ -100,6 +100,17 @@ pub(super) fn confirmation_row(
             format!("Remover o remoto {name}? As branches remotas dele somem da lista."),
             "Remover",
             Icon::Trash,
+        ),
+        GitConfirmation::GoBack {
+            branch,
+            before,
+            movement,
+            later,
+            ..
+        } => (
+            super::movements::question(branch, before, movement, *later),
+            "Voltar",
+            Icon::ReverseLeft,
         ),
     };
     let mut actions = Flex::row().with_spacing(6.);
@@ -287,7 +298,7 @@ pub(super) fn stash_section(
     if collapsed {
         return section.finish();
     }
-    if let Some(confirmation @ GitConfirmation::DropStash(_)) = source_control.confirmation {
+    if let Some(confirmation @ GitConfirmation::DropStash { .. }) = source_control.confirmation {
         section.add_child(confirmation_row(
             confirmation,
             source_control.operation_pending,
@@ -354,21 +365,30 @@ fn stash_row(
         row.add_child(tool_button(
             Icon::Check,
             "Aplicar",
-            WorkspaceAction::ApplyLocalGitStash { index, pop: false },
+            WorkspaceAction::ApplyLocalGitStash {
+                commit: stash.commit.clone(),
+                pop: false,
+            },
             ("git-stash-apply", index as i64),
             appearance,
         ));
         row.add_child(tool_button(
             Icon::Upload,
             "Aplicar e remover (pop)",
-            WorkspaceAction::ApplyLocalGitStash { index, pop: true },
+            WorkspaceAction::ApplyLocalGitStash {
+                commit: stash.commit.clone(),
+                pop: true,
+            },
             ("git-stash-pop", index as i64),
             appearance,
         ));
         row.add_child(tool_button(
             Icon::Trash,
             "Descartar stash",
-            WorkspaceAction::RequestLocalGitConfirmation(GitConfirmation::DropStash(index)),
+            WorkspaceAction::RequestLocalGitConfirmation(GitConfirmation::DropStash {
+                commit: stash.commit.clone(),
+                message: stash.message.clone(),
+            }),
             ("git-stash-drop", index as i64),
             appearance,
         ));
@@ -383,6 +403,7 @@ fn stash_row(
             .finish(),
         );
     }
+    let commit = stash.commit.clone();
     Hoverable::new(state, move |mouse| {
         let mut container = Container::new(row.finish())
             .with_padding_left(14.)
@@ -395,6 +416,12 @@ fn stash_row(
             .finish()
     })
     .with_defer_events_to_children()
+    .on_right_click(move |ctx, _, position| {
+        ctx.dispatch_typed_action(WorkspaceAction::OpenLocalGitRefMenu {
+            target: GitRefTarget::Stash(commit.clone()),
+            position,
+        })
+    })
     .finish()
 }
 

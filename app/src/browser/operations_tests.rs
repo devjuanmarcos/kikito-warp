@@ -57,6 +57,7 @@ fn selection_navigation_and_close_publish_only_after_successful_persistence() {
             TabMutation::Select,
             TabMutation::navigate("https://new.example/").unwrap(),
             TabMutation::Close,
+            TabMutation::Pin(true),
         ] {
             for saved in [Ok(()), Err("disk full".to_owned())] {
                 let f = fixture(&mut app);
@@ -70,6 +71,9 @@ fn selection_navigation_and_close_publish_only_after_successful_persistence() {
                             coordinator.navigate_project_tab(f.first, url.as_str(), ctx)
                         }
                         TabMutation::Close => coordinator.close_project_tab(f.first, ctx),
+                        TabMutation::Pin(pinned) => {
+                            coordinator.pin_project_tab(f.second, *pinned, ctx)
+                        }
                     }
                     .unwrap();
                     assert!(coordinator.is_saving_metadata());
@@ -102,6 +106,10 @@ fn selection_navigation_and_close_publish_only_after_successful_persistence() {
                         assert_eq!(snapshot.sessions[0].tabs[0].id, f.second);
                         assert_eq!(snapshot.sessions[0].selected_tab, Some(f.second));
                     }
+                    TabMutation::Pin(pinned) => {
+                        assert_eq!(snapshot.sessions[0].tabs[0].id, f.second);
+                        assert_eq!(snapshot.sessions[0].tabs[0].pinned, *pinned);
+                    }
                 }
                 response.send(saved.clone()).unwrap();
                 assert_eq!(pending.wait().await, saved.clone().map(|()| tab));
@@ -118,6 +126,29 @@ fn selection_navigation_and_close_publish_only_after_successful_persistence() {
                 });
             }
         }
+    });
+}
+
+#[test]
+fn a_muted_tab_is_forgotten_once_it_closes() {
+    App::test((), |mut app| async move {
+        let f = fixture(&mut app);
+        let pending = f.coordinator.update(&mut app, |coordinator, ctx| {
+            coordinator.set_tab_muted(f.first, true, ctx).unwrap();
+            coordinator.set_tab_muted(f.second, true, ctx).unwrap();
+            coordinator.set_tab_muted(f.second, false, ctx).unwrap();
+            assert!(coordinator.is_tab_muted(f.first));
+            assert!(!coordinator.is_tab_muted(f.second));
+            coordinator.close_project_tab(f.first, ctx).unwrap()
+        });
+        let ModelEvent::SaveProjectBrowser { response, .. } = f.receiver.try_recv().unwrap() else {
+            panic!("expected browser write")
+        };
+        response.send(Ok(())).unwrap();
+        pending.wait().await.unwrap();
+        f.coordinator.read(&app, |coordinator, _| {
+            assert!(!coordinator.is_tab_muted(f.first));
+        });
     });
 }
 
@@ -268,6 +299,50 @@ fn missing_controller_reports_dispatch_failure_and_keeps_the_saved_navigation_in
                     .is_none()
             );
             assert!(coordinator.metadata_error().is_some());
+        });
+    });
+}
+
+#[test]
+fn extension_panels_are_open_but_never_saved() {
+    App::test((), |mut app| async move {
+        let f = fixture(&mut app);
+        let owner = SessionOwner {
+            project_id: ProjectId::new(1).unwrap(),
+            terminal_session_id: None,
+        };
+        let pending = f.coordinator.update(&mut app, |coordinator, ctx| {
+            coordinator.open_panel_tab(owner, f.first, ctx).unwrap()
+        });
+        let panel = pending.tab_id();
+        let saved_tabs = || {
+            let ModelEvent::SaveProjectBrowser { snapshot, response } =
+                f.receiver.try_recv().unwrap()
+            else {
+                panic!("expected browser write")
+            };
+            response.send(Ok(())).unwrap();
+            let session = &snapshot.sessions[0];
+            (
+                session.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+                session.selected_tab,
+            )
+        };
+        assert_eq!(saved_tabs().0, [f.first, f.second]);
+        pending.wait().await.unwrap();
+        let pending = f.coordinator.update(&mut app, |coordinator, ctx| {
+            assert!(coordinator.model().unwrap().tab_context(panel).is_ok());
+            coordinator.select_project_tab(panel, ctx).unwrap()
+        });
+        assert_eq!(saved_tabs(), (vec![f.first, f.second], Some(f.first)));
+        pending.wait().await.unwrap();
+        let pending = f.coordinator.update(&mut app, |coordinator, ctx| {
+            coordinator.close_project_tab(panel, ctx).unwrap()
+        });
+        saved_tabs();
+        pending.wait().await.unwrap();
+        f.coordinator.read(&app, |coordinator, _| {
+            assert!(coordinator.native.panels.is_empty());
         });
     });
 }

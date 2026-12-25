@@ -11,7 +11,8 @@ use warp_core::ui::theme::{Fill, WarpTheme};
 use warpui::elements::{
     Border, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Dismiss,
     DispatchEventResult, DropShadow, Element, EventHandler, Expanded, Flex, Hoverable,
-    MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Radius, Rect, Text,
+    MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Radius, Rect,
+    SizeConstraintCondition, SizeConstraintSwitch, Text, Wrap,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
@@ -207,12 +208,32 @@ pub(super) fn row() -> Flex {
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
 }
 
+/// Like [`row`], going on to another line when the width ends.
+pub(super) fn wrapping_row() -> Wrap {
+    Wrap::row().with_cross_axis_alignment(CrossAxisAlignment::Center)
+}
+
 pub(super) fn column() -> Flex {
     Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch)
 }
 
 pub(super) fn fixed_height(child: Box<dyn Element>, height: f32) -> Box<dyn Element> {
     ConstrainedBox::new(child).with_height(height).finish()
+}
+
+pub(super) fn max_width(child: Box<dyn Element>, width: f32) -> Box<dyn Element> {
+    ConstrainedBox::new(child).with_max_width(width).finish()
+}
+
+/// `narrow` where there is less than `width` for it, and `wide` otherwise. The pane shares the
+/// window with side panels and other panes, so the size of the window says nothing.
+pub(super) fn by_width(
+    width: f32,
+    narrow: Box<dyn Element>,
+    wide: Box<dyn Element>,
+) -> Box<dyn Element> {
+    let condition = SizeConstraintCondition::WidthLessThan(width);
+    SizeConstraintSwitch::new(wide, [(condition, narrow)]).finish()
 }
 
 pub(super) fn fixed_width(child: Box<dyn Element>, width: f32) -> Box<dyn Element> {
@@ -268,7 +289,7 @@ pub(super) enum ButtonKind {
     OutlineOn,
 }
 
-/// Text button with an optional leading icon.
+/// Text button with an optional leading icon. Without `text`, only the icon.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn button(
     appearance: &Appearance,
@@ -304,13 +325,15 @@ pub(super) fn button(
         if let Some(glyph) = glyph {
             content.add_child(icon(glyph, text_color, 13.));
         }
-        content.add_child(
-            Text::new_inline(text.clone(), family, 12.)
-                .with_style(Properties::default().weight(Weight::Semibold))
-                .with_color(text_color.into())
-                .soft_wrap(false)
-                .finish(),
-        );
+        if !text.is_empty() {
+            content.add_child(
+                Text::new_inline(text.clone(), family, 12.)
+                    .with_style(Properties::default().weight(Weight::Semibold))
+                    .with_color(text_color.into())
+                    .soft_wrap(false)
+                    .finish(),
+            );
+        }
         let mut body = Container::new(
             ConstrainedBox::new(content.finish())
                 .with_height(height - 2.)
@@ -439,6 +462,7 @@ pub(super) struct MenuItem {
     pub(super) checked: bool,
     pub(super) color: Option<ColorU>,
     pub(super) glyph: Option<Icon>,
+    pub(super) danger: bool,
     /// `None` renders the item disabled.
     pub(super) action: Option<ApiClientAction>,
 }
@@ -451,6 +475,7 @@ impl MenuItem {
             checked: false,
             color: None,
             glyph: None,
+            danger: false,
             action,
         }
     }
@@ -472,6 +497,11 @@ impl MenuItem {
 
     pub(super) fn glyph(mut self, glyph: Icon) -> Self {
         self.glyph = Some(glyph);
+        self
+    }
+
+    pub(super) fn danger(mut self) -> Self {
+        self.danger = true;
         self
     }
 }
@@ -568,6 +598,7 @@ fn menu_row(
         checked,
         color,
         glyph,
+        danger,
         action,
     } = item;
     let enabled = action.is_some();
@@ -575,6 +606,8 @@ fn menu_row(
         let highlighted = enabled && mouse.is_mouse_over_element();
         let text_color = if !enabled {
             fg_overlay(theme, 40)
+        } else if danger {
+            Fill::Solid(theme.ui_error_color())
         } else {
             theme.main_text_color(background)
         };

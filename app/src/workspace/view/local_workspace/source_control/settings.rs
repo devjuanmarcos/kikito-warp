@@ -39,6 +39,9 @@ pub struct CollapsedGitSections {
     pub merge: bool,
     #[serde(default)]
     pub stashes: bool,
+    /// Unlike the others, this one starts collapsed.
+    #[serde(default)]
+    pub movements_open: bool,
     #[serde(default)]
     pub graph: bool,
 }
@@ -108,6 +111,7 @@ impl GitPanelState {
             working_tree: self.working_tree_collapsed,
             merge: self.merge_collapsed,
             stashes: self.stashes_collapsed,
+            movements_open: self.movements_open,
             graph: self.graph_collapsed,
         }
     }
@@ -119,6 +123,7 @@ impl GitPanelState {
         self.working_tree_collapsed = sections.working_tree;
         self.merge_collapsed = sections.merge;
         self.stashes_collapsed = sections.stashes;
+        self.movements_open = sections.movements_open;
         self.graph_collapsed = sections.graph;
     }
 }

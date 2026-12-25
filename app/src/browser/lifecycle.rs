@@ -20,7 +20,7 @@ pub(super) struct PageSnapshot<K> {
     pub(super) hidden_for: Option<Duration>,
     /// A suspension was requested since the page was last shown.
     pub(super) suspend_requested: bool,
-    /// The owning project is selected or presented by an attached pane.
+    /// The owning project is selected or presented by an attached pane, or the page is an agent's.
     pub(super) project_active: bool,
     /// Agent work, playing audio, or unsaved navigation would be lost by suspending or closing.
     pub(super) busy: bool,

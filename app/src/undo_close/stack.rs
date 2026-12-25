@@ -89,6 +89,7 @@ impl ClosedItem {
                             );
                             Self::clean_up_pane_group(pane_group, ctx);
                         }
+                        workspace.forget_local_project_tabs(ctx);
                     });
                 }
             }

@@ -21,6 +21,7 @@ fn all_collapsed() -> CollapsedGitSections {
         working_tree: true,
         merge: true,
         stashes: true,
+        movements_open: false,
         graph: true,
     }
 }

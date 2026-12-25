@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
+use pathfinder_geometry::vector::Vector2F;
 use warpui::{Entity, SingletonEntity};
 
 use crate::persistence::LocalWorkspaceData;
@@ -94,10 +95,12 @@ pub struct WorkspaceModel {
     path_index: HashMap<String, ProjectId>,
     tab_index: HashMap<TabId, ProjectId>,
     tab_identity_by_id: HashMap<TabId, String>,
+    tab_id_by_identity: HashMap<String, TabId>,
     unpersisted_tab_identities: HashMap<TabId, String>,
     selected_organization: Option<OrganizationId>,
     selected_project: Option<ProjectId>,
     context_menu: Option<ContextMenuTarget>,
+    context_menu_position: Option<Vector2F>,
     context_menu_index: usize,
     context_menu_keyboard_active: bool,
     hovered_organization: Option<OrganizationId>,
@@ -109,6 +112,7 @@ pub struct WorkspaceModel {
     project_branches: HashMap<ProjectId, String>,
     next_organization_id: OrganizationId,
     next_project_id: ProjectId,
+    session_started: bool,
 }
 
 impl WorkspaceModel {
@@ -195,6 +199,9 @@ impl WorkspaceModel {
             model
                 .tab_identity_by_id
                 .insert(identity.id, identity.workspace_tab_id.clone());
+            model
+                .tab_id_by_identity
+                .insert(identity.workspace_tab_id.clone(), identity.id);
         }
 
         if let Some(state) = &data.state {
@@ -507,8 +514,19 @@ impl WorkspaceModel {
 
     pub fn set_context_menu(&mut self, target: Option<ContextMenuTarget>) {
         self.context_menu = target;
+        self.context_menu_position = None;
         self.context_menu_index = 0;
         self.context_menu_keyboard_active = false;
+    }
+
+    /// Opens `target`'s menu at `position` in the window, or next to its button when `None`.
+    pub fn open_context_menu(&mut self, target: ContextMenuTarget, position: Option<Vector2F>) {
+        self.set_context_menu(Some(target));
+        self.context_menu_position = position;
+    }
+
+    pub fn context_menu_position(&self) -> Option<Vector2F> {
+        self.context_menu_position
     }
 
     pub fn context_menu_index(&self) -> usize {
@@ -762,9 +780,62 @@ impl WorkspaceModel {
     }
 
     pub fn tab_identity_id(&self, workspace_tab_id: &str) -> Option<TabId> {
-        self.tab_identity_by_id
+        self.tab_id_by_identity.get(workspace_tab_id).copied()
+    }
+
+    /// Project owning the tab and the tab's position within it.
+    pub fn tab_membership(&self, workspace_tab_id: &str) -> Option<(ProjectId, usize)> {
+        let tab_id = self.tab_identity_id(workspace_tab_id)?;
+        let project_id = self.tab_owner(tab_id)?;
+        let position = self
+            .project(project_id)?
+            .tabs
             .iter()
-            .find_map(|(id, identity)| (identity == workspace_tab_id).then_some(*id))
+            .position(|candidate| *candidate == tab_id)?;
+        Some((project_id, position))
+    }
+
+    /// Puts a reopened tab back at `position` of its project, or in the selected project when its
+    /// own no longer exists. Returns the project and tab it was assigned to.
+    pub fn reassign_reopened_tab(
+        &mut self,
+        workspace_tab_id: &str,
+        project_id: ProjectId,
+        position: usize,
+    ) -> Option<(ProjectId, TabId)> {
+        let project_id = if self.projects.contains_key(&project_id) {
+            project_id
+        } else {
+            self.selected_project?
+        };
+        let tab_id = self.ensure_tab_identity(workspace_tab_id).ok()?;
+        self.assign_tab(project_id, tab_id).ok()?;
+        self.move_project_tab(tab_id, position).ok()?;
+        Some((project_id, tab_id))
+    }
+
+    /// Takes tabs that no longer exist out of their projects.
+    pub fn forget_tabs<'a>(&mut self, workspace_tab_ids: impl IntoIterator<Item = &'a str>) {
+        for workspace_tab_id in workspace_tab_ids {
+            if let Some(tab_id) = self.tab_identity_id(workspace_tab_id)
+                && let Some(project_id) = self.tab_owner(tab_id)
+            {
+                let _ = self.remove_tab_from_project(project_id, tab_id);
+            }
+        }
+    }
+
+    /// Runs once, for the first window of the session. Saved tabs only exist when the session is
+    /// restored; other windows may still be about to restore theirs, so nothing is dropped then.
+    pub fn begin_session(&mut self, restores_windows: bool) {
+        if std::mem::replace(&mut self.session_started, true) || restores_windows {
+            return;
+        }
+        self.tab_index.clear();
+        for project in self.projects.values_mut() {
+            project.tabs.clear();
+            project.active_tab = None;
+        }
     }
 
     pub fn ensure_tab_identity(&mut self, workspace_tab_id: &str) -> Result<TabId, ModelError> {
@@ -781,6 +852,8 @@ impl WorkspaceModel {
             .ok_or(ModelError::IdExhausted)?;
         self.tab_identity_by_id
             .insert(id, workspace_tab_id.to_owned());
+        self.tab_id_by_identity
+            .insert(workspace_tab_id.to_owned(), id);
         self.unpersisted_tab_identities
             .insert(id, workspace_tab_id.to_owned());
         Ok(id)

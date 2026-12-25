@@ -11,8 +11,8 @@ use clap_complete::aot::Shell;
 use commands::{
     run_action_catalog_command, run_app_command, run_appearance_command, run_capability_command,
     run_file_command, run_input_command, run_instance_command, run_keybinding_command,
-    run_pane_command, run_session_command, run_setting_command, run_surface_command,
-    run_tab_command, run_theme_command, run_window_command,
+    run_pane_command, run_project_command, run_session_command, run_setting_command,
+    run_surface_command, run_tab_command, run_theme_command, run_window_command,
 };
 use completions::generate_completions_to_stdout;
 use output::write_control_error;
@@ -187,6 +187,10 @@ pub enum ControlCommand {
     /// Inspect open file app-state metadata.
     #[command(subcommand)]
     File(FileCommand),
+
+    /// List the projects of the app.
+    #[command(subcommand)]
+    Project(ProjectCommand),
 
     /// Open or toggle local Warp surfaces.
     #[command(subcommand)]
@@ -449,11 +453,14 @@ pub enum SurfaceCommand {
     #[command(subcommand)]
     AgentManagement(SurfaceOpenCommand),
 
-    /// Open the project browser, optionally with a new tab for a URL or search.
+    /// Open the project browser or bring one of its tabs to the front.
     #[command(subcommand)]
-    Browser(SurfaceQueryCommand),
+    Browser(SurfaceBrowserCommand),
 
-    /// Show, start or stop the development environments of a project.
+    /// Open a panel of the selected project.
+    Panel(PanelArgs),
+
+    /// Show, start or stop the development environments of a project, or one of their services.
     Environment(EnvironmentArgs),
 }
 
@@ -461,6 +468,48 @@ pub enum SurfaceCommand {
 pub enum SurfaceSettingsCommand {
     /// Open Settings, optionally scoped to a page or query.
     Open(PageQueryArgs),
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum SurfaceBrowserCommand {
+    /// Open the browser, optionally with a new tab for a URL or search.
+    Open(QueryArgs),
+    /// Show the tab of a DevTools target.
+    Select(BrowserSelectArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct BrowserSelectArgs {
+    pub target_id: String,
+
+    #[command(flatten)]
+    pub target: TargetArgs,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum ProjectCommand {
+    /// List the projects, telling which one is selected.
+    List(TargetArgs),
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, ValueEnum)]
+pub enum CliProjectPanel {
+    Git,
+    Containers,
+    Designs,
+    Ambientes,
+    Api,
+    Uso,
+    Conversas,
+    Copias,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct PanelArgs {
+    pub panel: CliProjectPanel,
+
+    #[command(flatten)]
+    pub target: TargetArgs,
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -716,6 +765,8 @@ pub enum CliEnvironmentOperation {
     Status,
     Start,
     Stop,
+    Logs,
+    Restart,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -726,9 +777,17 @@ pub struct EnvironmentArgs {
     #[arg(long = "project")]
     pub project: String,
 
-    /// Environment name; required to start or stop.
+    /// Environment name; optional only for the status.
     #[arg(long = "name")]
     pub name: Option<String>,
+
+    /// Service name; required to restart it. Without it, the logs of all come together.
+    #[arg(long = "service")]
+    pub service: Option<String>,
+
+    /// Lines of output to show, counted from the end.
+    #[arg(long = "tail")]
+    pub tail: Option<u32>,
 
     #[command(flatten)]
     pub target: TargetArgs,
@@ -959,6 +1018,7 @@ fn run_inner(args: ControlArgs) -> Result<(), local_control::protocol::ControlEr
         ControlCommand::Setting(command) => run_setting_command(command, output_format),
         ControlCommand::Keybinding(command) => run_keybinding_command(command, output_format),
         ControlCommand::File(command) => run_file_command(command, output_format),
+        ControlCommand::Project(command) => run_project_command(command, output_format),
         ControlCommand::Surface(command) => run_surface_command(command, output_format),
         ControlCommand::Completions { shell } => generate_completions_to_stdout(shell),
     }

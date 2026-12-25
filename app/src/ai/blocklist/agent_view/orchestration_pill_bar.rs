@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use pathfinder_color::ColorU;
-use pathfinder_geometry::vector::vec2f;
+use pathfinder_geometry::vector::{Vector2F, vec2f};
 use warp_cli::agent::Harness;
 use warp_core::channel::ChannelState;
 use warp_core::send_telemetry_from_ctx;
@@ -298,10 +298,15 @@ const HOVER_CARD_STATUS_BADGE_MAX_WIDTH: f32 = 96.;
 /// Typed actions dispatched by the pill bar's widgets. Each action carries
 /// the targeted child pill's conversation id so a single shared `Menu`
 /// instance can serve every child.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum OrchestrationPillBarAction {
     /// Open the 3-dot menu for the given child conversation.
-    OpenMenu(AIConversationId),
+    OpenMenu {
+        conversation_id: AIConversationId,
+        /// Where the pill was right-clicked, from its top-left corner; `None` opens the menu
+        /// under the 3-dot button.
+        offset: Option<Vector2F>,
+    },
     /// Close the open menu (forwarded from the `Menu`'s `Close` event).
     CloseMenu,
     /// Menu item: split the pane and host this child in the new pane.
@@ -350,6 +355,8 @@ pub struct OrchestrationPillBar {
     menu: ViewHandle<Menu<OrchestrationPillBarAction>>,
     /// `Some(id)` when the 3-dot menu is open targeting that child.
     menu_open_for: Option<AIConversationId>,
+    /// Where the open menu sits in its pill, when it was opened with a right click.
+    menu_offset: Option<Vector2F>,
     /// `Some(id)` when the cursor is hovering that pill (drives the details card).
     hovered_pill: Option<AIConversationId>,
 }
@@ -461,6 +468,7 @@ impl OrchestrationPillBar {
             pin_button_mouse_states: RefCell::new(HashMap::new()),
             menu,
             menu_open_for: None,
+            menu_offset: None,
             hovered_pill: None,
         }
     }
@@ -979,9 +987,13 @@ impl TypedActionView for OrchestrationPillBar {
 
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         match action {
-            OrchestrationPillBarAction::OpenMenu(id) => {
+            OrchestrationPillBarAction::OpenMenu {
+                conversation_id: id,
+                offset,
+            } => {
                 let pill_kind = self.pill_kind_for(*id, ctx);
                 self.emit_pill_bar_interaction(PillBarActionKind::OpenMenu, pill_kind, *id, ctx);
+                self.menu_offset = *offset;
                 self.open_menu_for(*id, ctx);
             }
             OrchestrationPillBarAction::CloseMenu => {
@@ -1307,8 +1319,9 @@ impl View for OrchestrationPillBar {
             .with_padding_bottom(2.)
             .finish();
 
-        // When the 3-dot menu is open, overlay it directly beneath the
-        // clicked pill's overflow button. We anchor to the saved position id
+        // When the 3-dot menu is open, overlay it where the pill was
+        // right-clicked, or directly beneath the clicked pill's overflow
+        // button. For the button we anchor to the saved position id
         // associated with that button (`overflow_button_position_id(id)`,
         // registered via `SavePosition` in `render_overflow_button`), aligning
         // the menu's top-right corner to the button's bottom-right so the menu
@@ -1354,22 +1367,35 @@ impl View for OrchestrationPillBar {
             Some(MenuOrCard::Menu(target_id)) => {
                 let mut stack = Stack::new();
                 stack.add_child(bar);
-                let position_id = overflow_button_position_id(target_id);
+                let (position_id, offset, x_anchor, y_anchor) = match self.menu_offset {
+                    Some(offset) => (
+                        pill_body_position_id(target_id),
+                        offset,
+                        AnchorPair::new(XAxisAnchor::Left, XAxisAnchor::Left),
+                        AnchorPair::new(YAxisAnchor::Top, YAxisAnchor::Top),
+                    ),
+                    None => (
+                        overflow_button_position_id(target_id),
+                        vec2f(0., 4.),
+                        AnchorPair::new(XAxisAnchor::Right, XAxisAnchor::Right),
+                        AnchorPair::new(YAxisAnchor::Bottom, YAxisAnchor::Top),
+                    ),
+                };
                 stack.add_positioned_overlay_child(
                     ChildView::new(&self.menu).finish(),
                     OffsetPositioning::from_axes(
                         PositioningAxis::relative_to_stack_child(
                             &position_id,
                             PositionedElementOffsetBounds::WindowByPosition,
-                            OffsetType::Pixel(0.),
-                            AnchorPair::new(XAxisAnchor::Right, XAxisAnchor::Right),
+                            OffsetType::Pixel(offset.x()),
+                            x_anchor,
                         )
                         .with_conditional_anchor(),
                         PositioningAxis::relative_to_stack_child(
                             &position_id,
                             PositionedElementOffsetBounds::WindowByPosition,
-                            OffsetType::Pixel(4.),
-                            AnchorPair::new(YAxisAnchor::Bottom, YAxisAnchor::Top),
+                            OffsetType::Pixel(offset.y()),
+                            y_anchor,
                         )
                         .with_conditional_anchor(),
                     ),
@@ -2281,14 +2307,17 @@ fn render_pill(
             is_breadcrumb: false,
         });
     })
-    .on_right_click(move |ctx, _app, _| {
+    .on_right_click(move |ctx, _app, position| {
         // Right-clicking a child pill should expose the same overflow
-        // actions as clicking the trailing 3-dot button. The menu is still
-        // anchored to that button's saved position: opening the menu forces
-        // `show_dots`, so the next render creates the anchor before the menu
-        // overlay is positioned.
+        // actions as clicking the trailing 3-dot button.
         if show_overflow_button {
-            ctx.dispatch_typed_action(OrchestrationPillBarAction::OpenMenu(conversation_id));
+            let offset = ctx
+                .element_position_by_id(pill_body_position_id(conversation_id))
+                .map(|bounds| position - bounds.origin());
+            ctx.dispatch_typed_action(OrchestrationPillBarAction::OpenMenu {
+                conversation_id,
+                offset,
+            });
         }
     })
     .finish();
@@ -2301,7 +2330,7 @@ fn render_pill(
 }
 
 /// Renders the trailing 3-dot button on a child pill. Click dispatches
-/// `OrchestrationPillBarAction::OpenMenu(conversation_id)` as a typed action
+/// `OrchestrationPillBarAction::OpenMenu` as a typed action
 /// up to the pill bar's `handle_action`, which rebuilds the menu items for
 /// that child id and toggles `menu_open_for` on. We use a separate inner
 /// `Hoverable` so the button has its own hover highlight independent of the
@@ -2348,7 +2377,10 @@ fn render_overflow_button(
         // `SwitchAgentViewToConversation` handler is skipped for the
         // same mouse-up. That keeps a click on the dots strictly to
         // "open the menu" without also switching the agent view.
-        ctx.dispatch_typed_action(OrchestrationPillBarAction::OpenMenu(conversation_id));
+        ctx.dispatch_typed_action(OrchestrationPillBarAction::OpenMenu {
+            conversation_id,
+            offset: None,
+        });
     })
     .finish();
 

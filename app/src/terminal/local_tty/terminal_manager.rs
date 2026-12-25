@@ -586,15 +586,17 @@ impl<S> TerminalManager<S> {
                         return;
                     };
 
-                    let window_id = surface.window_id(ctx);
+                    let original_window_id = surface.window_id(ctx);
+                    let surface_id = surface.id();
+                    let weak_surface = surface.downgrade();
                     let manager = ctx.handle();
                     let manager_for_liveness = manager.clone();
                     ShellStartupQueue::handle(ctx).update(ctx, |queue, ctx| {
                         queue.enqueue(
-                            window_id,
-                            surface.id(),
+                            surface_id,
                             Box::new(move |ctx: &AppContext| {
-                                manager_for_liveness.upgrade(ctx).is_some()
+                                manager_for_liveness.upgrade(ctx)?;
+                                Some(weak_surface.window_id(ctx).unwrap_or(original_window_id))
                             }),
                             Box::new(move |ctx: &mut AppContext| {
                                 if let Some(manager) = manager.upgrade(ctx) {

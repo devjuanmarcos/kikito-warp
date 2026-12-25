@@ -281,6 +281,9 @@ pub enum DriveIndexAction {
     ToggleItemOverflowMenu {
         space: Space,
         warp_drive_item_id: WarpDriveItemId,
+        /// Where the row was right-clicked, from its top-left corner; `None` opens the menu at the
+        /// row's overflow button.
+        offset: Option<Vector2F>,
     },
     ToggleShareDialog {
         warp_drive_item_id: WarpDriveItemId,
@@ -533,6 +536,8 @@ pub struct DriveIndex {
     index_variant: DriveIndexVariant,
     /// If None, the context menu is closed. Otherwise, this contains the ID of the object it's open on.
     menu_object_id_if_open: Option<WarpDriveItemId>,
+    /// Where the open item menu sits in its row, when it was opened with a right click.
+    item_menu_offset: Option<Vector2F>,
     /// If Some, the share dialog is open for the given object.
     share_dialog_open_for_object: Option<WarpDriveItemId>,
     sections: Vec<DriveIndexSection>,
@@ -1046,6 +1051,7 @@ impl DriveIndex {
             sharing_dialog,
             index_variant: DriveIndexVariant::MainIndex,
             menu_object_id_if_open: None,
+            item_menu_offset: None,
             sections: Default::default(),
             selected: None,
             focused_index: None,
@@ -1947,6 +1953,7 @@ impl DriveIndex {
             false, /* can_move */
             !self.menu_items(&space, &warp_drive_item_id, app).is_empty(),
             false,
+            false, /* menu_at_pointer */
             false, /* share_dialog_open */
             is_selected,
             is_focused,
@@ -1983,6 +1990,7 @@ impl DriveIndex {
             false, /* can_move */
             !self.menu_items(&space, &warp_drive_item_id, app).is_empty(),
             false,
+            false, /* menu_at_pointer */
             false, /* share_dialog_open */
             is_selected,
             is_focused,
@@ -2739,6 +2747,7 @@ impl DriveIndex {
             can_move,
             !self.menu_items(&space, &warp_drive_item_id, app).is_empty(),
             menu_open,
+            self.item_menu_offset.is_some(),
             share_dialog_open,
             is_selected,
             is_focused,
@@ -2787,6 +2796,19 @@ impl DriveIndex {
                     app,
                 );
             }
+        }
+
+        if menu_open && let Some(offset) = self.item_menu_offset {
+            stack.add_positioned_overlay_child(
+                ChildView::new(&self.menu).finish(),
+                OffsetPositioning::offset_from_save_position_element(
+                    row_position_id.as_str(),
+                    offset,
+                    PositionedElementOffsetBounds::WindowByPosition,
+                    PositionedElementAnchor::TopLeft,
+                    ChildAnchor::TopLeft,
+                ),
+            );
         }
 
         let mut rendered_item = stack.finish();
@@ -4973,15 +4995,20 @@ impl DriveIndex {
         &mut self,
         space: &Space,
         warp_drive_item_id: &WarpDriveItemId,
+        offset: Option<Vector2F>,
         ctx: &mut ViewContext<Self>,
     ) {
         let menu_items: Vec<MenuItem<DriveIndexAction>> =
             self.menu_items(space, warp_drive_item_id, ctx);
+        if menu_items.is_empty() {
+            return;
+        }
         ctx.update_view(&self.menu, |menu, ctx| {
             menu.set_items(menu_items, ctx);
         });
 
         self.menu_object_id_if_open = Some(*warp_drive_item_id);
+        self.item_menu_offset = offset;
         ctx.focus(&self.menu);
         ctx.notify();
     }
@@ -5050,6 +5077,7 @@ impl DriveIndex {
             state.menu_open = false;
         });
         self.menu_object_id_if_open = None;
+        self.item_menu_offset = None;
         self.sorting_button_menu_open = false;
         self.space_menu_open_for_space = None;
         ctx.notify();
@@ -5479,8 +5507,9 @@ impl TypedActionView for DriveIndex {
             DriveIndexAction::ToggleItemOverflowMenu {
                 space,
                 warp_drive_item_id,
+                offset,
             } => {
-                self.toggle_item_menu(space, warp_drive_item_id, ctx);
+                self.toggle_item_menu(space, warp_drive_item_id, *offset, ctx);
             }
             DriveIndexAction::ToggleSpaceOverflowMenu { space, offset } => {
                 self.toggle_space_menu(space, *offset, ctx);
@@ -5705,7 +5734,7 @@ impl TypedActionView for DriveIndex {
                         })
                         .next_back()
                     {
-                        self.toggle_item_menu(&space, &warp_drive_item_id, ctx);
+                        self.toggle_item_menu(&space, &warp_drive_item_id, None, ctx);
                     }
                 }
             }

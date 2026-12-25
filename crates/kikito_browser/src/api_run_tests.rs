@@ -1,0 +1,111 @@
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::thread::JoinHandle;
+
+use super::*;
+use crate::api_edit::save;
+
+/// Answers one request per item of `bodies` and returns what it received.
+fn server(bodies: Vec<&'static str>) -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let thread = std::thread::spawn(move || {
+        bodies
+            .into_iter()
+            .map(|body| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut received, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    received.push_str(&line);
+                }
+                let mut content = vec![0; length];
+                reader.read_exact(&mut content).unwrap();
+                received.push_str(&String::from_utf8(content).unwrap());
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                received
+            })
+            .collect()
+    });
+    (address, thread)
+}
+
+#[test]
+fn a_login_feeds_the_next_request_and_secrets_stay_hidden() {
+    let project = tempfile::tempdir().unwrap();
+    let folder = json!(project.path());
+    let (address, received) = server(vec![
+        r#"{"token":"tk-123","eco":"senha-do-admin"}"#,
+        r#"{"id":7}"#,
+    ]);
+    save(&json!({
+        "project": folder,
+        "environments": [{ "name": "Base", "variables": [
+            { "name": "baseUrl", "value": address },
+            { "name": "senhaAdmin", "secret": true, "value": "senha-do-admin" },
+            { "name": "token", "from": { "request": "Entrar", "path": "$.token" } },
+        ] }],
+        "requests": [
+            { "name": "Entrar", "method": "POST", "url": "/login",
+              "body": { "password": "{{senhaAdmin}}" }, "tests": "status == 200\njson $.token == \"x\"" },
+            { "name": "Cliente", "url": "/clientes/{id}", "auth": { "type": "bearer" } },
+        ],
+    }))
+    .unwrap();
+    let call = |request: &str, variables: Value| {
+        run(&json!({ "project": folder, "request": request, "variables": variables }))
+    };
+
+    let error = call("Cliente", json!({})).unwrap_err();
+    assert!(error.contains("id: não existe em Base"), "{error}");
+    assert!(
+        error.contains("token: vem da resposta de «entrar»"),
+        "{error}"
+    );
+
+    let login = call("POST /login", json!({})).unwrap();
+    assert!(!login.contains("senha-do-admin"), "{login}");
+    assert!(login.contains("\"passed\": true") && login.contains("\"passed\": false"));
+    let client = call("Cliente", json!({ "id": 7 })).unwrap();
+    assert!(client.contains("\"status\": \"200 OK\""), "{client}");
+    assert!(client.ends_with(r#"{"id":7}"#), "{client}");
+
+    let received = received.join().unwrap();
+    assert!(received[0].contains("senha-do-admin"));
+    assert!(received[1].starts_with("GET /clientes/7 "));
+    assert!(
+        received[1]
+            .to_lowercase()
+            .contains("authorization: bearer tk-123")
+    );
+    let history = storage::load_history(project.path());
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].source, HistorySource::Agent);
+    assert_eq!(history[0].url, "{{baseUrl}}/clientes/{{id}}");
+}
+
+#[test]
+fn a_secret_without_a_local_value_is_explained() {
+    let project = tempfile::tempdir().unwrap();
+    let folder = json!(project.path());
+    save(&json!({
+        "project": folder,
+        "requests": [{ "name": "A", "url": "/a", "auth": { "type": "bearer" } }],
+    }))
+    .unwrap();
+    let error = run(&json!({ "project": folder, "request": "A" })).unwrap_err();
+    assert!(error.contains("Cofre"), "{error}");
+}

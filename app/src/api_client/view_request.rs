@@ -5,23 +5,37 @@ use pathfinder_geometry::vector::vec2f;
 use warp_core::ui::Icon;
 use warpui::elements::{
     Border, ChildAnchor, ChildView, Container, Element, Expanded, OffsetPositioning, ParentAnchor,
-    ParentElement, ParentOffsetBounds, Stack,
+    ParentElement, ParentOffsetBounds, Shrinkable, Stack,
 };
 use warpui::{AppContext, SingletonEntity};
 
-use super::agent;
 use super::assertions::assertion_lines;
 use super::format::ChatContent;
 use super::model::{BodyKind, HttpMethod, RequestRef};
-use super::storage;
 use super::variables::{REDACTED, Scope, ValueSource, referenced_names};
 use super::view::{ApiClientAction, ApiClientView, AuthKind, MenuKind, RequestTab, code_text};
+use super::view_sidebar::request_menu;
 use super::view_style::{
-    ButtonKind, ERROR_TEXT, MenuEntry, MenuItem, button, column, field, fixed_height, icon,
-    icon_button, label, menu, method_color, mono, mono_strong, mouse_state, paragraph, rgb, row,
-    spacer, tab,
+    ButtonKind, ERROR_TEXT, MenuEntry, MenuItem, button, by_width, column, field, fixed_height,
+    fixed_width, icon, icon_button, label, max_width, menu, method_color, mono, mono_strong,
+    mouse_state, paragraph, rgb, row, spacer, tab, wrapping_row,
 };
+use super::{agent, storage};
 use crate::appearance::Appearance;
+
+/// Below these widths of the request half, its bars drop what is also said elsewhere.
+const NARROW_BREADCRUMB: f32 = 760.;
+const COMPACT_URL_BAR: f32 = 600.;
+const STACKED_URL_BAR: f32 = 440.;
+
+#[derive(Clone, Copy)]
+enum UrlLayout {
+    Full,
+    /// Without the text of the chat button.
+    Compact,
+    /// With the URL on a line of its own.
+    Stacked,
+}
 
 /// Values for previews drawn on every frame: secrets are masked instead of read from the vault.
 struct PreviewValues<'a> {
@@ -91,12 +105,23 @@ impl ApiClientView {
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let mut content = column();
-        content.add_child(self.breadcrumb(appearance, app));
+        content.add_child(by_width(
+            NARROW_BREADCRUMB,
+            self.breadcrumb(appearance, app, true),
+            self.breadcrumb(appearance, app, false),
+        ));
         if self.pending_delete {
             content.add_child(self.delete_bar(appearance, app));
         }
-        content.add_child(self.url_bar(appearance, app));
-        content.add_child(self.resolved_url(appearance, app));
+        content.add_child(by_width(
+            STACKED_URL_BAR,
+            self.url_area(appearance, app, UrlLayout::Stacked),
+            by_width(
+                COMPACT_URL_BAR,
+                self.url_area(appearance, app, UrlLayout::Compact),
+                self.url_area(appearance, app, UrlLayout::Full),
+            ),
+        ));
         content.add_child(self.request_tabs(appearance, app));
         content.add_child(Expanded::new(1., self.request_tab_body(appearance, app)).finish());
         Container::new(content.finish())
@@ -105,66 +130,63 @@ impl ApiClientView {
             .finish()
     }
 
-    fn breadcrumb(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
+    fn breadcrumb(
+        &self,
+        appearance: &Appearance,
+        app: &AppContext,
+        narrow: bool,
+    ) -> Box<dyn Element> {
         let theme = appearance.theme();
         let sub = theme.sub_text_color(theme.background());
+        let hint = theme.hint_text_color(theme.background());
+        let slash = || label(appearance, "/", 12., hint);
         let mut bar = row().with_spacing(8.);
-        let collection_name = self
-            .collection
+        let folder = self
+            .selected
             .as_ref()
-            .map(|collection| collection.name.clone())
-            .unwrap_or_default();
-        bar.add_child(label(appearance, collection_name, 12., sub));
-        bar.add_child(label(
-            appearance,
-            "/",
-            12.,
-            theme.hint_text_color(theme.background()),
-        ));
-        match &self.selected {
-            Some(reference) => {
-                if let Some(folder) = self.folder_name(reference) {
-                    bar.add_child(label(appearance, folder, 12., sub));
-                    bar.add_child(label(
-                        appearance,
-                        "/",
-                        12.,
-                        theme.hint_text_color(theme.background()),
-                    ));
-                }
-            }
-            None => {
-                bar.add_child(super::view_style::fixed_width(
-                    field(theme, ChildView::new(&self.folder_editor).finish(), 26.),
-                    150.,
-                ));
-                bar.add_child(label(
-                    appearance,
-                    "/",
-                    12.,
-                    theme.hint_text_color(theme.background()),
-                ));
+            .and_then(|reference| self.folder_name(reference));
+        if !narrow {
+            let collection_name = self
+                .collection
+                .as_ref()
+                .map(|collection| collection.name.clone())
+                .unwrap_or_default();
+            bar.add_child(max_width(
+                label(appearance, collection_name, 12., sub),
+                130.,
+            ));
+            bar.add_child(slash());
+            if let Some(folder) = folder {
+                bar.add_child(max_width(label(appearance, folder, 12., sub), 130.));
+                bar.add_child(slash());
             }
         }
-        bar.add_child(super::view_style::fixed_width(
-            field(theme, ChildView::new(&self.name_editor).finish(), 26.),
-            240.,
-        ));
+        if self.selected.is_none() {
+            let folder = field(theme, ChildView::new(&self.folder_editor).finish(), 26.);
+            bar.add_child(if narrow {
+                Expanded::new(0.7, folder).finish()
+            } else {
+                fixed_width(folder, 150.)
+            });
+            bar.add_child(slash());
+        }
+        let name = field(theme, ChildView::new(&self.name_editor).finish(), 26.);
+        bar.add_child(if narrow {
+            Expanded::new(1., name).finish()
+        } else {
+            fixed_width(name, 220.)
+        });
         let dirty = self.is_dirty(app);
         if dirty {
             bar.add_child(label(appearance, "●", 10., rgb(0xF0C062)));
         }
-        let path = match &self.selected {
-            Some(reference) => format!("{}/{}", storage::API_DIR, reference.relative_path()),
-            None => "não salva".to_owned(),
-        };
-        bar.add_child(mono(
-            appearance,
-            path,
-            11.,
-            theme.hint_text_color(theme.background()),
-        ));
-        bar.add_child(spacer());
+        if !narrow {
+            let path = match &self.selected {
+                Some(reference) => format!("{}/{}", storage::API_DIR, reference.relative_path()),
+                None => "não salva".to_owned(),
+            };
+            bar.add_child(Expanded::new(1., mono(appearance, path, 11., hint)).finish());
+        }
         let open = self.open_menu == Some(MenuKind::Request);
         bar.add_child(with_menu(
             icon_button(
@@ -180,32 +202,7 @@ impl ApiClientView {
                     appearance,
                     "request-menu",
                     220.,
-                    vec![
-                        MenuEntry::Item(
-                            MenuItem::new("Copiar como cURL", Some(ApiClientAction::CopyCurl))
-                                .glyph(Icon::Copy),
-                        ),
-                        MenuEntry::Item(
-                            MenuItem::new("Duplicar", Some(ApiClientAction::DuplicateRequest))
-                                .glyph(Icon::Duplicate),
-                        ),
-                        MenuEntry::Separator,
-                        MenuEntry::Item(
-                            MenuItem::new(
-                                if self.selected.is_some() {
-                                    "Excluir…"
-                                } else {
-                                    "Descartar rascunho"
-                                },
-                                Some(if self.selected.is_some() {
-                                    ApiClientAction::RequestDelete
-                                } else {
-                                    ApiClientAction::ConfirmDelete
-                                }),
-                            )
-                            .glyph(Icon::Trash),
-                        ),
-                    ],
+                    request_menu(self.selected.is_some(), |action| action),
                     ApiClientAction::CloseMenus,
                 )
             },
@@ -214,7 +211,7 @@ impl ApiClientView {
         bar.add_child(button(
             appearance,
             ("request-save", 0),
-            "Salvar",
+            if narrow { "" } else { "Salvar" },
             Some(Icon::Save),
             if dirty {
                 ButtonKind::Primary
@@ -292,7 +289,28 @@ impl ApiClientView {
             .finish()
     }
 
-    fn url_bar(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
+    fn url_area(
+        &self,
+        appearance: &Appearance,
+        app: &AppContext,
+        layout: UrlLayout,
+    ) -> Box<dyn Element> {
+        let mut content = column();
+        content.add_child(self.url_bar(appearance, app, layout));
+        let indent = match layout {
+            UrlLayout::Full | UrlLayout::Compact => 128.,
+            UrlLayout::Stacked => 16.,
+        };
+        content.add_child(self.resolved_url(appearance, app, indent));
+        content.finish()
+    }
+
+    fn url_bar(
+        &self,
+        appearance: &Appearance,
+        app: &AppContext,
+        layout: UrlLayout,
+    ) -> Box<dyn Element> {
         let theme = appearance.theme();
         let method = self.draft.method;
         let mut bar = row().with_spacing(8.);
@@ -331,7 +349,7 @@ impl ApiClientView {
             })
             .finish();
         bar.add_child(with_menu(
-            super::view_style::fixed_width(method_button, 104.),
+            fixed_width(method_button, 104.),
             method_open,
             || {
                 let entries = HttpMethod::ALL
@@ -357,13 +375,17 @@ impl ApiClientView {
             },
             below_left(),
         ));
-        bar.add_child(
-            Expanded::new(
-                1.,
-                field(theme, ChildView::new(&self.url_editor).finish(), 32.),
-            )
-            .finish(),
-        );
+        let url = field(theme, ChildView::new(&self.url_editor).finish(), 32.);
+        let below = match layout {
+            UrlLayout::Full | UrlLayout::Compact => {
+                bar.add_child(Expanded::new(1., url).finish());
+                None
+            }
+            UrlLayout::Stacked => {
+                bar.add_child(spacer());
+                Some(url)
+            }
+        };
         if self.is_sending() {
             bar.add_child(button(
                 appearance,
@@ -392,7 +414,10 @@ impl ApiClientView {
             button(
                 appearance,
                 ("url-chat", 0),
-                "Enviar para o chat",
+                match layout {
+                    UrlLayout::Full => "Enviar para o chat",
+                    UrlLayout::Compact | UrlLayout::Stacked => "",
+                },
                 Some(Icon::AgentMode),
                 if chat_open {
                     ButtonKind::OutlineOn
@@ -407,7 +432,12 @@ impl ApiClientView {
             || self.chat_menu(appearance, app),
             below_right(),
         ));
-        Container::new(bar.finish())
+        let mut content = column().with_spacing(8.);
+        content.add_child(bar.finish());
+        if let Some(url) = below {
+            content.add_child(url);
+        }
+        Container::new(content.finish())
             .with_padding_left(16.)
             .with_padding_right(12.)
             .with_padding_top(10.)
@@ -473,7 +503,12 @@ impl ApiClientView {
         )
     }
 
-    fn resolved_url(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
+    fn resolved_url(
+        &self,
+        appearance: &Appearance,
+        app: &AppContext,
+        indent: f32,
+    ) -> Box<dyn Element> {
         let theme = appearance.theme();
         let url = self.url_editor.as_ref(app).buffer_text(app);
         let mut line = row().with_spacing(6.);
@@ -503,20 +538,17 @@ impl ApiClientView {
             );
             if !substituted.undefined.is_empty() {
                 line.add_child(icon(Icon::Warning, rgb(0xF0C062), 12.));
-                line.add_child(label(
-                    appearance,
-                    format!(
-                        "Não definida em {}: {}",
-                        self.active_environment_name(),
-                        substituted.undefined.join(", ")
-                    ),
-                    11.,
-                    rgb(0xF0C062),
-                ));
+                let undefined = format!(
+                    "Não definida em {}: {}",
+                    self.active_environment_name(),
+                    substituted.undefined.join(", ")
+                );
+                let undefined = label(appearance, undefined, 11., rgb(0xF0C062));
+                line.add_child(Shrinkable::new(1., undefined).finish());
             }
         }
         Container::new(fixed_height(line.finish(), 22.))
-            .with_padding_left(128.)
+            .with_padding_left(indent)
             .with_padding_right(12.)
             .finish()
     }
@@ -571,7 +603,7 @@ impl ApiClientView {
                 (test_count > 0).then(|| test_count.to_string()),
             ),
         ];
-        let mut bar = row();
+        let mut bar = wrapping_row();
         for (index, (request_tab, text, badge)) in tabs.into_iter().enumerate() {
             bar.add_child(tab(
                 appearance,
@@ -582,7 +614,6 @@ impl ApiClientView {
                 ApiClientAction::SelectRequestTab(request_tab),
             ));
         }
-        bar.add_child(spacer());
         Container::new(bar.finish())
             .with_padding_left(16.)
             .with_padding_right(12.)
@@ -693,14 +724,16 @@ impl ApiClientView {
             below_left(),
         ));
         if let Some(content_type) = kind.content_type() {
-            toolbar.add_child(mono(
+            let content_type = mono(
                 appearance,
                 format!("Content-Type: {content_type}"),
                 11.,
                 theme.hint_text_color(theme.background()),
-            ));
+            );
+            toolbar.add_child(Expanded::new(1., content_type).finish());
+        } else {
+            toolbar.add_child(spacer());
         }
-        toolbar.add_child(spacer());
         if kind == BodyKind::Json {
             toolbar.add_child(button(
                 appearance,
@@ -804,7 +837,7 @@ impl ApiClientView {
         content.add_child(selector.finish());
         let labeled = |text: &str, editor: Box<dyn Element>| {
             let mut line = row().with_spacing(8.);
-            line.add_child(super::view_style::fixed_width(
+            line.add_child(fixed_width(
                 label(appearance, text.to_owned(), 12., sub),
                 80.,
             ));
@@ -855,7 +888,7 @@ impl ApiClientView {
                     .starts_with("authorization")
             })
         {
-            content.add_child(label(
+            content.add_child(paragraph(
                 appearance,
                 "Há um header Authorization na aba Headers: ele tem prioridade.",
                 11.,

@@ -2,10 +2,19 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 
+#[cfg(not(target_family = "wasm"))]
+use futures::{Stream, StreamExt as _};
+#[cfg(not(target_family = "wasm"))]
+use futures_lite::io::{AsyncBufRead, AsyncBufReadExt as _};
 use serde_json::Value;
+use warpui::r#async::FutureExt as _;
 
 use super::{ContainerSummary, PS_FORMAT, parse_ps_output};
+
+/// A hung engine leaves `docker` waiting forever, and the panel polls one query at a time.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DockerError {
@@ -191,6 +200,18 @@ async fn run(_arguments: &[&str], _current_dir: Option<&Path>) -> Result<String,
     Err(DockerError::NotInstalled)
 }
 
+/// Runs a command that only reads state, killing it when the engine does not answer.
+async fn query(arguments: &[&str]) -> Result<String, DockerError> {
+    run(arguments, None)
+        .with_timeout(QUERY_TIMEOUT)
+        .await
+        .unwrap_or_else(|_| {
+            Err(DockerError::Failed {
+                stderr: "o Docker não respondeu a tempo".to_owned(),
+            })
+        })
+}
+
 /// Runs `docker` in `folder` with extra variables, such as the ports a compose file reads.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) async fn run_with_variables(
@@ -215,7 +236,7 @@ pub(crate) async fn run_with_variables(
 
 /// Whether the CLI exists and the engine answers.
 pub(crate) async fn probe() -> DockerStatus {
-    match run(&["version", "--format", "{{.Server.Version}}"], None).await {
+    match query(&["version", "--format", "{{.Server.Version}}"]).await {
         Ok(_) => DockerStatus::Running,
         Err(DockerError::NotInstalled) => DockerStatus::NotInstalled,
         Err(DockerError::Failed { .. } | DockerError::InvalidOutput) => DockerStatus::Stopped,
@@ -223,7 +244,7 @@ pub(crate) async fn probe() -> DockerStatus {
 }
 
 pub(crate) async fn list() -> Result<Vec<ContainerSummary>, DockerError> {
-    let output = run(&["ps", "-a", "--no-trunc", "--format", PS_FORMAT], None).await?;
+    let output = query(&["ps", "-a", "--no-trunc", "--format", PS_FORMAT]).await?;
     Ok(parse_ps_output(&output))
 }
 
@@ -244,23 +265,28 @@ pub(crate) async fn compose_up(folder: PathBuf) -> Result<(), DockerError> {
 }
 
 pub(crate) async fn inspect(id: String) -> Result<ContainerDetails, DockerError> {
-    let output = run(&["inspect", "--type", "container", &id], None).await?;
+    let output = query(&["inspect", "--type", "container", &id]).await?;
     parse_inspect(&output).ok_or(DockerError::InvalidOutput)
 }
 
 pub(crate) async fn stats(id: String) -> Result<ContainerStats, DockerError> {
-    let output = run(
-        &[
-            "stats",
-            "--no-stream",
-            "--format",
-            "{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}\t{{.BlockIO}}\t{{.PIDs}}",
-            &id,
-        ],
-        None,
-    )
+    let output = query(&[
+        "stats",
+        "--no-stream",
+        "--format",
+        "{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}\t{{.BlockIO}}\t{{.PIDs}}",
+        &id,
+    ])
     .await?;
     parse_stats(&output).ok_or(DockerError::InvalidOutput)
+}
+
+/// Lines of `reader`. Containers may log bytes that are not UTF-8, which `lines()` fails on.
+#[cfg(not(target_family = "wasm"))]
+fn log_lines(reader: impl AsyncBufRead + Unpin) -> impl Stream<Item = std::io::Result<String>> {
+    reader
+        .split(b'\n')
+        .map(|line| line.map(|line| String::from_utf8_lossy(&line).into_owned()))
 }
 
 /// Follows a container's logs, sending each stdout or stderr line until the container stops,
@@ -273,8 +299,7 @@ pub(crate) async fn follow_logs(
 ) -> Result<(), DockerError> {
     use command::Stdio;
     use command::r#async::Command;
-    use futures::StreamExt as _;
-    use futures_lite::io::{AsyncBufReadExt as _, BufReader};
+    use futures_lite::io::BufReader;
 
     let tail = tail.to_string();
     let mut child = Command::new(docker_program())
@@ -293,8 +318,8 @@ pub(crate) async fn follow_logs(
     let stdout = child.stdout.take().ok_or(DockerError::InvalidOutput)?;
     let stderr = child.stderr.take().ok_or(DockerError::InvalidOutput)?;
     let mut lines = futures::stream::select(
-        BufReader::new(stdout).lines(),
-        BufReader::new(stderr).lines(),
+        log_lines(BufReader::new(stdout)),
+        log_lines(BufReader::new(stderr)),
     );
     while let Some(line) = lines.next().await {
         let Ok(line) = line else {
@@ -305,6 +330,8 @@ pub(crate) async fn follow_logs(
         }
     }
     drop(lines);
+    // Left alone, `docker logs` only notices the closed pipes when the container logs again.
+    let _ = child.kill();
     let _ = child.status().await;
     Ok(())
 }

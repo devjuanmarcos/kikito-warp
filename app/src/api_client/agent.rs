@@ -42,9 +42,15 @@ pub(crate) fn agent_targets(window_id: WindowId, app: &AppContext) -> Vec<AgentT
 }
 
 /// Wraps `text` in a bracketed paste so agent CLIs take it as one pasted block and wait for the
-/// user to press Enter instead of submitting line by line.
+/// user to press Enter instead of submitting line by line. A response is not trusted: an escape
+/// sequence in it could end the paste early and type commands.
 pub(crate) fn paste_payload(text: &str) -> String {
-    let normalized = text.replace("\r\n", "\n").replace('\n', "\r");
+    let normalized: String = text
+        .replace("\r\n", "\n")
+        .replace('\n', "\r")
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\r' | '\t'))
+        .collect();
     format!("{BRACKETED_PASTE_PREFIX}{normalized}{BRACKETED_PASTE_SUFFIX}")
 }
 

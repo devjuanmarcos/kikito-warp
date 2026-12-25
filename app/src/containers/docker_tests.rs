@@ -89,3 +89,13 @@ fn standalone_compose_keeps_the_arguments() {
     assert_eq!(standalone_form("docker  compose up"), "docker-compose up");
     assert_eq!(standalone_form("docker run compose"), "docker run compose");
 }
+
+#[test]
+fn log_lines_survive_bytes_that_are_not_utf8() {
+    let lines: Vec<String> = futures::executor::block_on(
+        log_lines(&b"ol\xe1\r\n\xff\xfe\nfim"[..])
+            .map(|line| line.unwrap())
+            .collect(),
+    );
+    assert_eq!(lines, ["ol\u{fffd}\r", "\u{fffd}\u{fffd}", "fim"]);
+}

@@ -634,3 +634,30 @@ fn control_flags_are_false_for_unknown_tabs() {
     assert!(!model.is_human_controlled(tab));
     assert!(!model.has_agent_lease(tab));
 }
+
+#[test]
+fn snapshots_without_panels_keep_real_pages_and_a_valid_selection() {
+    let mut model = BrowserModel::default();
+    let session = model
+        .ensure_session(SessionOwner {
+            project_id: ProjectId::new(1).unwrap(),
+            terminal_session_id: None,
+        })
+        .unwrap();
+    let first = model.open_tab(session, "https://first.example/").unwrap();
+    let anchor = model.open_tab(session, "about:blank").unwrap();
+    let panel = model.open_tab(session, "about:blank").unwrap();
+    let navigated = model.open_tab(session, "https://used.example/").unwrap();
+    model.select_tab(session, panel).unwrap();
+    let panels = HashMap::from([(panel, anchor), (navigated, first)]);
+
+    let saved = model.snapshot().without_panels(&panels);
+    let tabs: Vec<_> = saved.sessions[0].tabs.iter().map(|tab| tab.id).collect();
+    assert_eq!(tabs, [first, anchor, navigated]);
+    assert_eq!(saved.sessions[0].selected_tab, Some(anchor));
+    assert!(BrowserModel::restore(saved).is_ok());
+
+    model.close_tab_as_user(anchor).unwrap();
+    let saved = model.snapshot().without_panels(&panels);
+    assert_eq!(saved.sessions[0].selected_tab, Some(first));
+}

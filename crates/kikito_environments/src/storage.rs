@@ -154,11 +154,18 @@ pub fn trust(project: &Path, environment: &Environment) -> Result<()> {
 
 /// The command that installs the packages of the Node project in `folder`, when they are missing.
 pub fn missing_install(folder: &Path) -> Option<String> {
-    if !folder.join("package.json").is_file()
-        || folder
-            .ancestors()
-            .any(|folder| folder.join("node_modules").is_dir())
-    {
+    let installed = folder
+        .ancestors()
+        .any(|folder| folder.join("node_modules").is_dir());
+    if installed {
+        return None;
+    }
+    install_command(folder)
+}
+
+/// The command that installs the packages of the Node project in `folder`.
+pub fn install_command(folder: &Path) -> Option<String> {
+    if !folder.join("package.json").is_file() {
         return None;
     }
     Some(format!(

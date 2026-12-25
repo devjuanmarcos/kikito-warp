@@ -1,0 +1,21 @@
+[package]
+name = "kikito_conversation"
+version = "0.1.0"
+edition = "2024"
+description = "Reads a running Claude Code session so Kikito can show it as a chat"
+authors.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+memchr.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sysinfo.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,10 +1,11 @@
 //! Target resolution and parameter validation for retained local-control actions.
 use ::local_control::protocol::{
     ActionNameParams, ActionParameterSpec, BindingNameParams, BooleanValueParams,
-    BrowserOpenParams, ColorValueParams, DirectionParams, EmptyParams, EnvironmentRunParams,
-    FileOpenParams, KeyParams, KeyValueParams, NamespaceParams, PageQueryParams, PaneTarget,
-    QueryParams, RenameParams, ResizeParams, SessionTarget, TabActivateParams, TabCloseParams,
-    TabCreateParams, TabTarget, TargetSelector, TextParams, ThemeNameParams, WindowTarget,
+    BrowserOpenParams, BrowserSelectParams, ColorValueParams, DirectionParams, EmptyParams,
+    EnvironmentRunParams, FileOpenParams, KeyParams, KeyValueParams, NamespaceParams,
+    PageQueryParams, PaneTarget, PanelOpenParams, QueryParams, RenameParams, ResizeParams,
+    SessionTarget, TabActivateParams, TabCloseParams, TabCreateParams, TabTarget, TargetSelector,
+    TextParams, ThemeNameParams, WindowTarget,
 };
 use ::local_control::{ActionKind, ControlError, ErrorCode, TargetScope};
 use warpui::{AppContext, ModelContext, TypedActionView, ViewHandle, WindowId};
@@ -37,6 +38,7 @@ pub(crate) fn validate_action_params(action: &::local_control::Action) -> Result
         ActionParameterSpec::BindingName => parse_params::<BindingNameParams>(action),
         ActionParameterSpec::BooleanValue => parse_params::<BooleanValueParams>(action),
         ActionParameterSpec::BrowserOpen => parse_params::<BrowserOpenParams>(action),
+        ActionParameterSpec::BrowserSelect => parse_params::<BrowserSelectParams>(action),
         ActionParameterSpec::ColorValue => parse_params::<ColorValueParams>(action),
         ActionParameterSpec::Direction => parse_params::<DirectionParams>(action),
         ActionParameterSpec::EnvironmentRun => parse_params::<EnvironmentRunParams>(action),
@@ -45,6 +47,7 @@ pub(crate) fn validate_action_params(action: &::local_control::Action) -> Result
         ActionParameterSpec::KeyValue => parse_params::<KeyValueParams>(action),
         ActionParameterSpec::Namespace => parse_params::<NamespaceParams>(action),
         ActionParameterSpec::PageQuery => parse_params::<PageQueryParams>(action),
+        ActionParameterSpec::PanelOpen => parse_params::<PanelOpenParams>(action),
         ActionParameterSpec::Query => parse_params::<QueryParams>(action),
         ActionParameterSpec::Rename => parse_params::<RenameParams>(action),
         ActionParameterSpec::Resize => parse_params::<ResizeParams>(action),

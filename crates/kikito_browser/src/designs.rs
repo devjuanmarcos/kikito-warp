@@ -26,7 +26,7 @@ fn artifacts_property(description: &str) -> Value {
             "type": "object",
             "properties": {
                 "url": { "type": "string", "description": "Link https://claude.ai/… do artefato." },
-                "title": { "type": "string" },
+                "title": { "type": "string", "description": "Título, como na conta." },
                 "type": {
                     "type": "string",
                     "description": "Tipo do artefato: Design System, Design, Slides, Docs; vazio para página.",
@@ -39,7 +39,17 @@ fn artifacts_property(description: &str) -> Value {
 }
 
 pub(crate) fn list_schema() -> Value {
-    json!({ "type": "object", "properties": { "project": project_property() } })
+    json!({
+        "type": "object",
+        "properties": {
+            "search": {
+                "type": "string",
+                "description": "Procura este texto nos títulos e tipos de todos os artefatos da \
+                                conta já enviados por designs_sync.",
+            },
+            "project": project_property(),
+        },
+    })
 }
 
 pub(crate) fn sync_schema() -> Value {
@@ -76,7 +86,11 @@ pub(crate) fn unlink_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "urls": { "type": "array", "items": { "type": "string" } },
+            "urls": {
+                "type": "array",
+                "items": { "type": "string", "description": "Link https://claude.ai/… do artefato." },
+                "description": "Links dos artefatos a tirar, como em designs_list.",
+            },
             "project": project_property(),
         },
         "required": ["urls"],
@@ -189,7 +203,38 @@ pub(crate) fn list(arguments: &Value) -> ToolResult {
     let (_, catalog) = catalog()?;
     let mut linked = load_project(&project).map_err(|err| format!("{err:#}"))?;
     linked.refresh_from(&catalog);
-    pretty(&report(&project, &linked, &catalog))
+    let mut result = report(&project, &linked, &catalog);
+    if let Some(search) = string_arg(arguments, "search") {
+        let found = search_catalog(&catalog, search);
+        let total = found.len();
+        result["found"] = found.into_iter().take(MAX_FOUND).map(describe).collect();
+        if total > MAX_FOUND {
+            result["found_note"] = json!(format!(
+                "mostrando {MAX_FOUND} de {total}; use um texto mais específico"
+            ));
+        } else if catalog.designs.is_empty() {
+            result["found_note"] = json!(
+                "a lista da conta está vazia: liste os artefatos com a sua ferramenta e envie a \
+                 designs_sync"
+            );
+        }
+    }
+    pretty(&result)
+}
+
+const MAX_FOUND: usize = 50;
+
+/// Artifacts of the account whose title or type has every word of `search`.
+pub(crate) fn search_catalog<'a>(catalog: &'a Catalog, search: &str) -> Vec<&'a Design> {
+    let search = search.to_lowercase();
+    catalog
+        .designs
+        .iter()
+        .filter(|design| {
+            let text = format!("{} {}", design.title, design.kind.label()).to_lowercase();
+            search.split_whitespace().all(|word| text.contains(word))
+        })
+        .collect()
 }
 
 pub(crate) fn sync(arguments: &Value) -> ToolResult {
@@ -240,14 +285,26 @@ pub(crate) fn link(arguments: &Value) -> ToolResult {
 
 pub(crate) fn unlink(arguments: &Value) -> ToolResult {
     let project = project_folder(arguments)?;
-    let urls: Vec<String> = arguments
+    let given: Vec<&str> = arguments
         .get("urls")
         .and_then(Value::as_array)
         .ok_or("parâmetro obrigatório ausente: urls")?
         .iter()
         .filter_map(Value::as_str)
-        .filter_map(normalize_url)
         .collect();
+    let known = load_project(&project).map_err(|err| format!("{err:#}"))?;
+    let (urls, unknown): (Vec<_>, Vec<_>) = given
+        .into_iter()
+        .map(|url| (url, normalize_url(url).filter(|url| known.contains(url))))
+        .partition(|(_, linked)| linked.is_some());
+    let urls: Vec<String> = urls.into_iter().filter_map(|(_, url)| url).collect();
+    let unknown: Vec<&str> = unknown.into_iter().map(|(url, _)| url).collect();
+    if urls.is_empty() {
+        return Err(format!(
+            "nenhum destes links está ligado ao projeto: {}. Veja os ligados em designs_list.",
+            unknown.join(", ")
+        ));
+    }
     let (_, catalog) = catalog()?;
     let (linked, removed) = update_project(&project, |linked| {
         let removed = urls.iter().filter(|url| linked.unlink(url)).count();
@@ -256,6 +313,9 @@ pub(crate) fn unlink(arguments: &Value) -> ToolResult {
     .map_err(|err| format!("{err:#}"))?;
     let mut result = report(&project, &linked, &catalog);
     result["removed"] = json!(removed);
+    if !unknown.is_empty() {
+        result["not_linked"] = json!(unknown);
+    }
     pretty(&result)
 }
 

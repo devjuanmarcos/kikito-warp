@@ -160,3 +160,26 @@ fn navigation_rejects_unsupported_urls_even_when_constructed_directly() {
         Err(BrowserError::InvalidUrl)
     ));
 }
+
+#[test]
+fn pinning_moves_a_tab_before_the_unpinned_ones_without_taking_control() {
+    let (mut model, session, first, second) = fixture();
+    let order = |model: &BrowserModel| -> Vec<BrowserTabId> {
+        let tabs = &model.session(session).unwrap().tabs;
+        tabs.iter().map(|tab| tab.id).collect()
+    };
+    assert_eq!(order(&model), [first, second]);
+    let prepared = model
+        .prepare_user_tab_mutation(second, TabMutation::Pin(true))
+        .unwrap();
+    model.commit_user_tab_mutation(prepared).unwrap();
+    assert_eq!(order(&model), [second, first]);
+    assert!(model.tab_context(second).unwrap().1.pinned);
+    assert!(!model.is_human_controlled(second));
+
+    let prepared = model
+        .prepare_user_tab_mutation(second, TabMutation::Pin(false))
+        .unwrap();
+    model.commit_user_tab_mutation(prepared).unwrap();
+    assert!(!model.tab_context(second).unwrap().1.pinned);
+}

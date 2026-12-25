@@ -145,6 +145,7 @@ impl<'a> WarpDriveRow<'a> {
         can_move: bool,
         has_menu_items: bool,
         menu_open: bool,
+        menu_at_pointer: bool,
         share_dialog_open: bool,
         is_selected: bool,
         is_focused: bool,
@@ -164,12 +165,13 @@ impl<'a> WarpDriveRow<'a> {
                                     DriveIndexAction::ToggleItemOverflowMenu {
                                         space,
                                         warp_drive_item_id,
+                                        offset: None,
                                     },
                                 );
                             },
                             item_states.menu_button_state.clone(),
                             &menu,
-                            menu_open,
+                            menu_open && !menu_at_pointer,
                             menu_direction,
                             appearance,
                         )
@@ -187,12 +189,13 @@ impl<'a> WarpDriveRow<'a> {
                                     DriveIndexAction::ToggleItemOverflowMenu {
                                         space,
                                         warp_drive_item_id,
+                                        offset: None,
                                     },
                                 );
                             },
                             item_states.menu_button_state.clone(),
                             &menu,
-                            menu_open,
+                            menu_open && !menu_at_pointer,
                             menu_direction,
                             None, /* cursor */
                             appearance,
@@ -241,6 +244,7 @@ impl<'a> WarpDriveRow<'a> {
         can_move: bool,
         has_menu_items: bool,
         menu_open: bool,
+        menu_at_pointer: bool,
         share_dialog_open: bool,
         is_selected: bool,
         is_focused: bool,
@@ -258,6 +262,7 @@ impl<'a> WarpDriveRow<'a> {
             can_move,
             has_menu_items,
             menu_open,
+            menu_at_pointer,
             share_dialog_open,
             is_selected,
             is_focused,
@@ -689,10 +694,14 @@ impl<'a> WarpDriveRow<'a> {
                         ctx.dispatch_typed_action(action);
                     }
                 })
-                .on_right_click(move |ctx, _, _| {
+                .on_right_click(move |ctx, _, position| {
+                    let offset = ctx
+                        .element_position_by_id(warp_drive_item_id.drive_row_position_id())
+                        .map(|bounds| position - bounds.origin());
                     ctx.dispatch_typed_action(DriveIndexAction::ToggleItemOverflowMenu {
                         space,
                         warp_drive_item_id,
+                        offset,
                     });
                 })
                 .finish()

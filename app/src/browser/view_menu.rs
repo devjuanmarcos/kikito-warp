@@ -1,4 +1,4 @@
-//! Overflow ("⋯") menu of the browser address bar. Measurements follow artboard 04 of the
+//! Overflow ("⋯") menu of the browser address bar and context menu of its tabs. Measurements follow artboard 04 of the
 //! "Kikito Terminal — Design System + Navegador" canvas.
 
 use std::borrow::Cow;
@@ -17,6 +17,7 @@ use warpui::elements::{
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
 
+use super::split::CloseScope;
 use super::view::{BrowserAction, dispatch, fg_overlay, mouse_state, radius, sized_icon};
 use crate::appearance::Appearance;
 
@@ -68,6 +69,7 @@ fn item(
 pub(super) struct MenuState {
     pub(super) can_inspect: bool,
     pub(super) can_open_external: bool,
+    pub(super) can_restore: bool,
     /// Whether responsive mode is on; `None` without a selected tab.
     pub(super) responsive: Option<bool>,
     pub(super) split: SplitMenu,
@@ -96,6 +98,7 @@ fn entries(state: MenuState) -> Vec<Entry> {
     let MenuState {
         can_inspect,
         can_open_external,
+        can_restore,
         responsive,
         split,
         groups,
@@ -111,7 +114,7 @@ fn entries(state: MenuState) -> Vec<Entry> {
             Icon::ReverseLeft,
             "Restaurar aba fechada",
             Trailing::Nothing,
-            None,
+            can_restore.then_some(BrowserAction::RestoreTab),
         ),
         Entry::Separator,
         item(Icon::History, "Histórico", Trailing::Nothing, None),
@@ -202,15 +205,161 @@ fn entries(state: MenuState) -> Vec<Entry> {
     entries
 }
 
+/// What the context menu can offer for the clicked tab.
+pub(super) struct TabMenuState {
+    pub(super) tab: BrowserTabId,
+    /// False for blank tabs and extension panels, whose address means nothing outside the tab.
+    pub(super) has_address: bool,
+    pub(super) is_panel: bool,
+    pub(super) pinned: bool,
+    pub(super) muted: bool,
+    pub(super) split: TabSplit,
+    pub(super) has_others: bool,
+    pub(super) has_right: bool,
+    pub(super) can_restore: bool,
+}
+
+pub(super) enum TabSplit {
+    Unavailable,
+    Paired,
+    /// Can go side by side with the selected tab.
+    WithSelected,
+}
+
+fn tab_entries(state: TabMenuState) -> Vec<Entry> {
+    let TabMenuState {
+        tab,
+        has_address,
+        is_panel,
+        pinned,
+        muted,
+        split,
+        has_others,
+        has_right,
+        can_restore,
+    } = state;
+    let entry = |icon, label: &'static str, enabled: bool, action| {
+        item(icon, label, Trailing::Nothing, enabled.then_some(action))
+    };
+    let (pin_icon, pin_label) = if pinned {
+        (Icon::PinFilled, "Desafixar aba")
+    } else {
+        (Icon::Pin, "Fixar aba")
+    };
+    let (sound_icon, sound_label) = if muted {
+        (Icon::VolumeMax, "Ativar som da aba")
+    } else {
+        (Icon::VolumeX, "Silenciar aba")
+    };
+    let (split_label, can_split, split_action) = match split {
+        TabSplit::Paired => ("Desfazer divisão", true, BrowserAction::Unsplit(tab)),
+        TabSplit::WithSelected => (
+            "Dividir com a aba atual",
+            true,
+            BrowserAction::SplitWith(tab),
+        ),
+        TabSplit::Unavailable => (
+            "Dividir com a aba atual",
+            false,
+            BrowserAction::SplitWith(tab),
+        ),
+    };
+    vec![
+        entry(Icon::Plus, "Nova aba", true, BrowserAction::NewTab),
+        entry(
+            Icon::Refresh,
+            "Recarregar",
+            !is_panel,
+            BrowserAction::ReloadTab(tab),
+        ),
+        entry(
+            Icon::Duplicate,
+            "Duplicar",
+            has_address,
+            BrowserAction::DuplicateTab(tab),
+        ),
+        entry(
+            pin_icon,
+            pin_label,
+            !is_panel,
+            BrowserAction::PinTab(tab, !pinned),
+        ),
+        entry(
+            sound_icon,
+            sound_label,
+            true,
+            BrowserAction::MuteTab(tab, !muted),
+        ),
+        entry(Icon::LayoutAlt01, split_label, can_split, split_action),
+        Entry::Separator,
+        entry(
+            Icon::Copy,
+            "Copiar endereço",
+            has_address,
+            BrowserAction::CopyAddress(tab),
+        ),
+        entry(
+            Icon::LinkExternal,
+            "Abrir no navegador externo",
+            has_address,
+            BrowserAction::OpenTabExternal(tab),
+        ),
+        Entry::Separator,
+        entry(Icon::X, "Fechar aba", true, BrowserAction::CloseTab(tab)),
+        entry(
+            Icon::X,
+            "Fechar outras abas",
+            has_others,
+            BrowserAction::CloseTabs(tab, CloseScope::Others),
+        ),
+        entry(
+            Icon::X,
+            "Fechar abas à direita",
+            has_right,
+            BrowserAction::CloseTabs(tab, CloseScope::ToRight),
+        ),
+        entry(
+            Icon::XCircle,
+            "Fechar todas as abas",
+            true,
+            BrowserAction::CloseTabs(tab, CloseScope::All),
+        ),
+        Entry::Separator,
+        entry(
+            Icon::ReverseLeft,
+            "Reabrir aba fechada",
+            can_restore,
+            BrowserAction::RestoreTab,
+        ),
+    ]
+}
+
 pub(super) fn browser_menu(
     appearance: &Appearance,
     theme: &WarpTheme,
     state: MenuState,
 ) -> Box<dyn Element> {
+    panel(appearance, theme, "browser-menu-item", entries(state))
+}
+
+pub(super) fn tab_menu(
+    appearance: &Appearance,
+    theme: &WarpTheme,
+    state: TabMenuState,
+) -> Box<dyn Element> {
+    panel(appearance, theme, "tab-menu-item", tab_entries(state))
+}
+
+fn panel(
+    appearance: &Appearance,
+    theme: &WarpTheme,
+    kind: &'static str,
+    entries: Vec<Entry>,
+) -> Box<dyn Element> {
     let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    for (index, entry) in entries(state).into_iter().enumerate() {
+    for (index, entry) in entries.into_iter().enumerate() {
         column.add_child(match entry {
-            Entry::Item(item) => row(appearance, theme, index as u64, item),
+            Entry::Item(item) => row(appearance, theme, (kind, index as u64), item),
             Entry::Separator => separator(theme),
         });
     }
@@ -250,7 +399,12 @@ pub(super) fn browser_menu(
         .finish()
 }
 
-fn row(appearance: &Appearance, theme: &WarpTheme, index: u64, item: Item) -> Box<dyn Element> {
+fn row(
+    appearance: &Appearance,
+    theme: &WarpTheme,
+    key: (&'static str, u64),
+    item: Item,
+) -> Box<dyn Element> {
     let Item {
         icon,
         label,
@@ -260,7 +414,7 @@ fn row(appearance: &Appearance, theme: &WarpTheme, index: u64, item: Item) -> Bo
     let enabled = action.is_some();
     let family = appearance.ui_font_family();
     let menu_background = theme.surface_2();
-    let mut hoverable = Hoverable::new(mouse_state("browser-menu-item", index), |mouse| {
+    let mut hoverable = Hoverable::new(mouse_state(key.0, key.1), |mouse| {
         let highlight =
             (enabled && mouse.is_mouse_over_element()).then(|| theme.accent_button_color());
         let color = if enabled {

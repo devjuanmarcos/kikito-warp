@@ -36,6 +36,7 @@ use crate::appearance::Appearance;
 use crate::editor::EditorView;
 use crate::features::FeatureFlag;
 use crate::launch_configs::launch_config::LaunchConfig;
+use crate::local_workspace::model::ProjectId;
 use crate::menu::{MenuAction, MenuItem, MenuItemFields};
 use crate::pane_group::{PaneGroup, PaneId};
 use crate::shell_indicator::ShellIndicatorType;
@@ -371,6 +372,8 @@ pub struct TabData {
     pub in_multi_selection: bool,
     /// True when this tab is pinned to the front of the tab list.
     pub pinned: bool,
+    /// Local project this closed tab belonged to and its position there, for reopening it.
+    pub closed_from_project: Option<(ProjectId, usize)>,
 }
 
 const TAB_COLOR_ICON_PATH: &str = "bundled/svg/ellipse.svg";
@@ -392,6 +395,7 @@ impl TabData {
             group_id: None,
             in_multi_selection: false,
             pinned: false,
+            closed_from_project: None,
         }
     }
 

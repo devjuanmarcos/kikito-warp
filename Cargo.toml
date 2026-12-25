@@ -54,6 +54,9 @@ ipc = { path = "crates/ipc" }
 ipynb_parser = { path = "crates/ipynb_parser" }
 jsonrpc = { path = "crates/jsonrpc" }
 languages = { path = "crates/languages" }
+kikito_api = { path = "crates/kikito_api" }
+kikito_conversation = { path = "crates/kikito_conversation" }
+kikito_copies = { path = "crates/kikito_copies" }
 kikito_designs = { path = "crates/kikito_designs" }
 kikito_environments = { path = "crates/kikito_environments" }
 local_control = { path = "crates/local_control" }

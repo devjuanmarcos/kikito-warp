@@ -163,8 +163,8 @@ fn malformed_and_removed_action_names_are_not_deserialized() {
 }
 
 #[test]
-fn catalog_has_exactly_85_retained_actions() {
-    assert_eq!(ActionKind::ALL.len(), 86);
+fn catalog_has_exactly_89_retained_actions() {
+    assert_eq!(ActionKind::ALL.len(), 89);
 }
 
 #[test]
@@ -237,6 +237,15 @@ fn environment_run_params_reject_unknown_operations() {
             .unwrap();
     assert_eq!(status.operation, EnvironmentOperation::Status);
     assert_eq!(status.name, None);
+    let logs: EnvironmentRunParams = serde_json::from_value(serde_json::json!({
+        "operation": "logs", "project": "C:/x", "name": "Dev", "service": "API", "tail": 50,
+    }))
+    .unwrap();
+    assert_eq!(logs.operation, EnvironmentOperation::Logs);
+    assert_eq!(
+        (logs.service.as_deref(), logs.tail),
+        (Some("API"), Some(50))
+    );
     assert!(
         serde_json::from_value::<EnvironmentRunParams>(
             serde_json::json!({ "operation": "trust", "project": "C:/x" })

@@ -1461,7 +1461,7 @@ impl View for EnvVarCollectionView {
                 dialog_position,
             );
         } else if let Some(offset) = self.pane_context_menu_offset {
-            stack.add_positioned_child(
+            stack.add_positioned_overlay_child(
                 ChildView::new(&self.menus.pane_context_menu).finish(),
                 OffsetPositioning::offset_from_parent(
                     offset,

@@ -366,6 +366,33 @@ pub fn init(app: &mut AppContext) {
     .with_context_predicate(id!("Workspace"))]);
 
     app.register_editable_bindings([EditableBinding::new(
+        "workspace:toggle_archive_panel",
+        "Alternar busca nas conversas do Claude",
+        WorkspaceAction::ToggleLocalWorkspaceArchive,
+    )
+    .with_enabled(|| FeatureFlag::KikitoArchive.is_enabled())
+    .with_group(bindings::BindingGroup::Navigation.as_str())
+    .with_context_predicate(id!("Workspace"))]);
+
+    app.register_editable_bindings([EditableBinding::new(
+        "workspace:toggle_copies_panel",
+        "Alternar cópias do projeto (worktrees)",
+        WorkspaceAction::ToggleLocalWorkspaceCopies,
+    )
+    .with_enabled(|| FeatureFlag::KikitoCopies.is_enabled())
+    .with_group(bindings::BindingGroup::Navigation.as_str())
+    .with_context_predicate(id!("Workspace"))]);
+
+    app.register_editable_bindings([EditableBinding::new(
+        "workspace:toggle_usage_panel",
+        "Alternar painel de uso do Claude",
+        WorkspaceAction::ToggleLocalWorkspaceUsage,
+    )
+    .with_enabled(|| FeatureFlag::KikitoUsage.is_enabled())
+    .with_group(bindings::BindingGroup::Navigation.as_str())
+    .with_context_predicate(id!("Workspace"))]);
+
+    app.register_editable_bindings([EditableBinding::new(
         "workspace:toggle_designs_panel",
         "Alternar painel de designs",
         WorkspaceAction::ToggleLocalWorkspaceDesigns,

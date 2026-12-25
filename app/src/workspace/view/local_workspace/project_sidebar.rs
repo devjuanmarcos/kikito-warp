@@ -5,8 +5,9 @@ use super::ws_style::{
 use crate::appearance::Appearance;
 use crate::editor::EditorView;
 use crate::local_git::{HeadState, RepositoryStatus};
-use crate::local_workspace::model::{DragItem, ProjectPathStatus, WorkspaceModel};
+use crate::local_workspace::model::{DragItem, ProjectId, ProjectPathStatus, WorkspaceModel};
 use crate::workspace::action::WorkspaceAction;
+use pathfinder_color::ColorU;
 use warp_core::ui::Icon;
 use warpui::ViewHandle;
 use warpui::elements::Element;
@@ -36,6 +37,7 @@ pub(super) fn render(
     search_query: &str,
     scroll_state: ClippedScrollStateHandle,
     git_status: Option<&RepositoryStatus>,
+    environment_signal: &impl Fn(ProjectId) -> Option<ColorU>,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
     let search_query = search_query.trim().to_lowercase();
@@ -220,7 +222,10 @@ pub(super) fn render(
                         Icon::DotsHorizontal,
                         theme.foreground(),
                         None,
-                        WorkspaceAction::OpenLocalWorkspaceProjectMenu(project_id),
+                        WorkspaceAction::OpenLocalWorkspaceProjectMenu {
+                            project_id,
+                            position: None,
+                        },
                         ("row-more", project_id as i64),
                         None,
                     ));
@@ -232,6 +237,9 @@ pub(super) fn render(
                             .finish(),
                     );
                 } else {
+                    if let Some(color) = environment_signal(project.id) {
+                        title.add_child(super::panel_widgets::dot(color, 7.));
+                    }
                     title.add_child(
                         Text::new_inline(
                             project.tabs.len().to_string(),
@@ -318,10 +326,11 @@ pub(super) fn render(
                     .with_cursor(Cursor::PointingHand)
                     .with_defer_events_to_children()
                     .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
-                    .on_right_click(move |ctx, _, _| {
-                        ctx.dispatch_typed_action(WorkspaceAction::OpenLocalWorkspaceProjectMenu(
+                    .on_right_click(move |ctx, _, position| {
+                        ctx.dispatch_typed_action(WorkspaceAction::OpenLocalWorkspaceProjectMenu {
                             project_id,
-                        ))
+                            position: Some(position),
+                        })
                     })
                     .finish();
                 // Reordering a filtered list would move projects relative to hidden ones.
@@ -421,7 +430,10 @@ pub(super) fn render(
                     .with_color(theme.font_color(theme.surface_1()).into())
                     .finish(),
             );
-            let menu_action = WorkspaceAction::OpenLocalWorkspaceProjectMenu(project.id);
+            let menu_action = WorkspaceAction::OpenLocalWorkspaceProjectMenu {
+                project_id,
+                position: None,
+            };
             title.add_child(
                 EventHandler::new(Text::new_inline("⋯", appearance.ui_font_family(), 14.).finish())
                     .on_left_mouse_up(move |ctx, _, _| {
@@ -460,10 +472,11 @@ pub(super) fn render(
                     ctx.dispatch_typed_action(action.clone());
                     DispatchEventResult::StopPropagation
                 })
-                .on_right_mouse_down(move |ctx, _, _, _| {
-                    ctx.dispatch_typed_action(WorkspaceAction::OpenLocalWorkspaceProjectMenu(
+                .on_right_mouse_down(move |ctx, _, position, _| {
+                    ctx.dispatch_typed_action(WorkspaceAction::OpenLocalWorkspaceProjectMenu {
                         project_id,
-                    ));
+                        position: Some(position),
+                    });
                     DispatchEventResult::StopPropagation
                 })
                 .finish();

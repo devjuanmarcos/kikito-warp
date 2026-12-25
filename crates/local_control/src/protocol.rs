@@ -149,6 +149,10 @@ pub enum EnvironmentOperation {
     Status,
     Start,
     Stop,
+    /// End of what one service printed, or all of them together when none is named.
+    Logs,
+    /// Runs one service again, leaving the others alone.
+    Restart,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +164,39 @@ pub struct EnvironmentRunParams {
     /// Optional only for the status, which then covers the whole project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Service of the environment, for the operations on a single one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    /// Lines of output to return, counted from the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserSelectParams {
+    /// DevTools target of a page open in the project browser.
+    pub target_id: String,
+}
+
+/// Panel of the selected project.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectPanel {
+    Git,
+    Containers,
+    Designs,
+    Ambientes,
+    Api,
+    Uso,
+    Conversas,
+    Copias,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PanelOpenParams {
+    pub panel: ProjectPanel,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

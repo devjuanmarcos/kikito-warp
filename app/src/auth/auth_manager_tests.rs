@@ -41,6 +41,7 @@ fn track_invalid_state_failures(app: &mut App) -> Arc<AtomicBool> {
 /// "Take me to Warp" button a second time should silently drop the stale
 /// redirect rather than surface an `InvalidStateParameter` error.
 #[test]
+#[ignore = "the OSS channel has no Warp login"]
 fn test_duplicate_redirect_for_logged_in_user_is_silently_ignored() {
     App::test((), |mut app| async move {
         initialize_app(&mut app);
@@ -94,6 +95,7 @@ fn test_duplicate_redirect_for_logged_in_user_is_silently_ignored() {
 }
 
 #[test]
+#[ignore = "the OSS channel has no Warp login"]
 fn pending_api_key_failure_leaves_auth_state_logged_out() {
     App::test((), |mut app| async move {
         let mut auth_client = MockAuthClient::new();
@@ -198,6 +200,7 @@ fn test_device_code_request_retries_then_times_out() {
 /// When the user is fully logged out, a redirect carrying a state that does
 /// not match the pending token must surface an `InvalidStateParameter` error.
 #[test]
+#[ignore = "the OSS channel has no Warp login"]
 fn test_stale_state_when_logged_out_emits_invalid_state_parameter() {
     App::test((), |mut app| async move {
         initialize_app(&mut app);
@@ -240,6 +243,7 @@ fn test_stale_state_when_logged_out_emits_invalid_state_parameter() {
 /// error: the silent-ignore branch is reserved for redirects that target the
 /// same user who is already authenticated.
 #[test]
+#[ignore = "the OSS channel has no Warp login"]
 fn test_mismatched_state_with_different_user_uid_emits_invalid_state_parameter() {
     App::test((), |mut app| async move {
         initialize_app(&mut app);

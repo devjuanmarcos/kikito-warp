@@ -4,7 +4,7 @@ use std::rc::Rc;
 use project_browser::{BrowserTabId, RuntimeBinding};
 use warpui::r#async::executor::ForegroundTask;
 use warpui::windowing::winit::browser::{
-    BrowserNavigationObserver, BrowserNavigationState, BrowserPage,
+    BrowserNavigationObserver, BrowserNavigationState, BrowserPage, BrowserProcessFailure,
 };
 use warpui::{AppContext, ModelContext};
 
@@ -17,6 +17,8 @@ pub(super) struct NavigationState {
     pending: HashMap<RuntimeBinding, BrowserNavigationState>,
     order: VecDeque<RuntimeBinding>,
     document_errors: HashMap<RuntimeBinding, String>,
+    /// Pages that asked to close while other metadata was being saved.
+    close_requests: VecDeque<RuntimeBinding>,
 }
 
 impl NavigationState {
@@ -120,10 +122,22 @@ impl BrowserCoordinator {
             return false;
         }
         if event.as_ref().is_ok_and(|state| state.close_requested) {
-            if let Err(error) = self.close_project_tab(binding.tab_id(), ctx) {
-                log::warn!("Browser page asked to close, but its tab could not close: {error}");
+            if self.is_saving_metadata() {
+                if !self.native.navigation.close_requests.contains(&binding) {
+                    self.native.navigation.close_requests.push_back(binding);
+                }
+                return true;
             }
+            self.close_requesting_tab(binding.tab_id(), ctx);
             return false;
+        }
+        match event.as_ref().ok().and_then(|state| state.failure) {
+            Some(BrowserProcessFailure::Browser) => {
+                self.recover_browser_process(ctx);
+                return false;
+            }
+            Some(BrowserProcessFailure::Renderer) => self.recover_page(&binding, ctx),
+            None => {}
         }
         if let Ok(document) = &event {
             let previous = self
@@ -143,6 +157,28 @@ impl BrowserCoordinator {
         self.flush_document_updates(ctx);
         ctx.notify();
         true
+    }
+
+    fn close_requesting_tab(&mut self, tab: BrowserTabId, ctx: &mut ModelContext<Self>) {
+        if let Err(error) = self.close_project_tab(tab, ctx) {
+            log::warn!("Browser page asked to close, but its tab could not close: {error}");
+            self.resume_native_observation(tab, ctx);
+        }
+    }
+
+    /// Observes a page that stays open after asking to close. A new observer is needed because the
+    /// old one keeps reporting the request with every later event.
+    pub(super) fn resume_native_observation(
+        &mut self,
+        tab: BrowserTabId,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let Some((binding, page)) = self.native_page(tab, ctx) else {
+            return;
+        };
+        self.native.navigation.tasks.remove(&binding);
+        self.native.navigation.latest.remove(&binding);
+        self.observe_native_navigation(binding, page, ctx);
     }
 
     fn queue_native_document(&mut self, binding: RuntimeBinding, document: BrowserNavigationState) {
@@ -209,7 +245,22 @@ impl BrowserCoordinator {
         Ok(())
     }
 
+    fn flush_close_requests(&mut self, ctx: &mut ModelContext<Self>) {
+        while !self.is_saving_metadata() {
+            let Some(binding) = self.native.navigation.close_requests.pop_front() else {
+                break;
+            };
+            if self
+                .model()
+                .is_ok_and(|model| model.runtime_binding(binding.tab_id()) == Some(&binding))
+            {
+                self.close_requesting_tab(binding.tab_id(), ctx);
+            }
+        }
+    }
+
     pub(super) fn flush_document_updates(&mut self, ctx: &mut ModelContext<Self>) {
+        self.flush_close_requests(ctx);
         while self.can_save() {
             let Some(binding) = self.native.navigation.order.pop_front() else {
                 break;
@@ -287,6 +338,11 @@ impl BrowserCoordinator {
                 .is_ok_and(|model| model.runtime_binding(binding.tab_id()) == Some(binding))
         });
         self.native.navigation.order.retain(|binding| {
+            state
+                .as_ref()
+                .is_ok_and(|model| model.runtime_binding(binding.tab_id()) == Some(binding))
+        });
+        self.native.navigation.close_requests.retain(|binding| {
             state
                 .as_ref()
                 .is_ok_and(|model| model.runtime_binding(binding.tab_id()) == Some(binding))

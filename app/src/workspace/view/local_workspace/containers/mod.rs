@@ -2,6 +2,7 @@
 //! a live log of the selected one.
 
 mod detail;
+mod menu;
 mod render;
 
 use std::cell::RefCell;
@@ -10,6 +11,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use futures::StreamExt as _;
+use instant::Instant;
+use pathfinder_geometry::vector::Vector2F;
 use settings::Setting as _;
 use warp_errors::report_if_error;
 use warpui::r#async::{SpawnedFutureHandle, SpawnedLocalStream, Timer};
@@ -30,8 +33,9 @@ use crate::containers::docker::{
 };
 use crate::containers::{
     COMPOSE_FILES, ContainerLinks, ContainerRow, ContainerSummary, ContainersSettings, FailureKind,
-    LOG_BUFFER_LINES, ProjectRef, Scope, automatic_project, classify_failure,
-    container_holding_port, filter_log_lines, format_log_line, port_of_address, resolve_project,
+    LOG_BUFFER_LINES, LOG_QUICK_END, ProjectRef, Scope, automatic_project, classify_failure,
+    container_holding_port, filter_log_lines, format_log_line, log_retry_delay, port_of_address,
+    resolve_project,
 };
 use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
 use crate::local_workspace::model::{ProjectId, WorkspaceModel, normalize_path_key};
@@ -86,7 +90,10 @@ pub(crate) enum ContainersAction {
     OpenDetail(String),
     CloseDetail,
     SetDetailTab(DetailTab),
-    Apply { action: ContainerAction, id: String },
+    Apply {
+        action: ContainerAction,
+        id: String,
+    },
     RequestRemove(String),
     ConfirmRemove,
     CancelRemove,
@@ -101,12 +108,21 @@ pub(crate) enum ContainersAction {
     StartDockerDesktop,
     OpenInstallGuide,
     ComposeUp,
-    StopHolderAndStart { holder: String, id: String },
+    StopHolderAndStart {
+        holder: String,
+        id: String,
+    },
     DismissFailure(String),
     ToggleSecret(String),
     Copy(String),
     OpenShell(String),
     RefreshStats,
+    /// Opens a container's menu at this offset from its card's top-left corner.
+    OpenMenu {
+        id: String,
+        offset: Vector2F,
+    },
+    CloseMenu,
 }
 
 /// A failed action shown on the container's card until dismissed or retried.
@@ -144,6 +160,8 @@ pub(crate) struct ContainersPanel {
     pending: HashMap<String, ContainerAction>,
     failures: HashMap<String, Failure>,
     confirm_remove: Option<String>,
+    /// Container whose menu is open, and the menu's offset from its card.
+    menu: Option<(String, Vector2F)>,
     compose_busy: bool,
     compose: Option<ComposeProbe>,
     notice: Option<String>,
@@ -156,6 +174,9 @@ pub(crate) struct ContainersPanel {
     logs: VecDeque<String>,
     logs_for: Option<String>,
     logs_ended: bool,
+    /// Times in a row the focused container's logs ended right after they were opened.
+    log_quick_ends: u32,
+    log_retry_at: Option<Instant>,
     log_generation: u64,
     log_task: Option<SpawnedFutureHandle>,
     log_stream: Option<SpawnedLocalStream>,
@@ -197,6 +218,7 @@ impl ContainersPanel {
             pending: HashMap::new(),
             failures: HashMap::new(),
             confirm_remove: None,
+            menu: None,
             compose_busy: false,
             compose: None,
             notice: None,
@@ -209,6 +231,8 @@ impl ContainersPanel {
             logs: VecDeque::new(),
             logs_for: None,
             logs_ended: false,
+            log_quick_ends: 0,
+            log_retry_at: None,
             log_generation: 0,
             log_task: None,
             log_stream: None,
@@ -263,6 +287,7 @@ impl ContainersPanel {
             return;
         }
         self.visible = visible;
+        self.menu = None;
         if visible {
             self.refresh(ctx);
             self.probe_compose_file(ctx);
@@ -479,7 +504,7 @@ impl ContainersPanel {
     }
 
     /// Follows the logs of [`Self::focused_container`], restarting when it changes or when a
-    /// stopped container comes back up.
+    /// stopped container comes back up. Logs that cannot be read are retried with growing delays.
     fn sync_logs(&mut self, ctx: &mut ViewContext<Self>) {
         if !self.visible || self.docker != DockerStatus::Running {
             self.stop_logs();
@@ -494,14 +519,24 @@ impl ContainersPanel {
             return;
         };
         let same = self.logs_for.as_deref() == Some(id.as_str());
-        if same && !(self.logs_ended && active) {
+        if !same || !active {
+            self.log_quick_ends = 0;
+            self.log_retry_at = None;
+        }
+        let waiting = self
+            .log_retry_at
+            .is_some_and(|retry_at| Instant::now() < retry_at);
+        if same && (!self.logs_ended || !active || waiting) {
             return;
         }
         self.stop_logs();
         self.logs.clear();
         self.logs_ended = false;
         self.logs_for = Some(id.clone());
-        self.follow = true;
+        if !same {
+            self.follow = true;
+        }
+        let started = Instant::now();
         let generation = self.log_generation;
         let (sender, receiver) = async_channel::unbounded();
         self.log_task = Some(ctx.spawn(
@@ -512,6 +547,12 @@ impl ContainersPanel {
                 }
                 me.log_task = None;
                 me.logs_ended = true;
+                me.log_quick_ends = if active && started.elapsed() < LOG_QUICK_END {
+                    me.log_quick_ends.saturating_add(1)
+                } else {
+                    0
+                };
+                me.log_retry_at = Some(Instant::now() + log_retry_delay(me.log_quick_ends));
                 if let Err(error) = result {
                     me.logs.push_back(format!("[kikito] {}", error.message()));
                 }
@@ -902,6 +943,8 @@ impl ContainersPanel {
                 )));
             }
             ContainersAction::RefreshStats => self.load_stats(ctx),
+            ContainersAction::OpenMenu { id, offset } => self.menu = Some((id.clone(), *offset)),
+            ContainersAction::CloseMenu => self.menu = None,
         }
         ctx.notify();
     }

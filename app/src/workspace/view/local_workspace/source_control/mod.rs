@@ -2,18 +2,20 @@ mod changes;
 mod commit;
 #[cfg(not(windows))]
 mod confirmation;
+mod conflicts;
 mod diff;
 mod extras;
 mod graph;
 mod hover;
 mod menus;
+mod movements;
 mod refs;
 mod settings;
 
 pub(crate) use commit::COMMIT_MENU_POSITION_ID;
 pub(crate) use hover::positioning as commit_hover_positioning;
 pub(crate) use hover::{GitCommitHover, render as commit_hover};
-pub(crate) use menus::{commit_items, file_items, history_items, repository_items};
+pub(crate) use menus::{commit_items, file_items, history_items, ref_items, repository_items};
 pub(crate) use settings::{
     GRAPH_CURRENT_BRANCH_ONLY_FLAG, REMEMBER_COLLAPSED_GIT_SECTIONS_FLAG, SourceControlSettings,
     SourceControlSettingsChangedEvent, save_git_panel_preferences,
@@ -25,7 +27,10 @@ pub(crate) use confirmation::discard_dialog;
 
 use crate::appearance::Appearance;
 use crate::editor::EditorView;
-use crate::local_git::{CommitFile, LocalBranch, LocalCommit, LocalStash, RepositoryStatus};
+use crate::local_git::{
+    BranchMovement, CommitFile, FileConflict, LocalBranch, LocalCommit, LocalStash,
+    RepositoryStatus,
+};
 use warpui::ViewHandle;
 use warpui::elements::{
     ClippedScrollStateHandle, Element, ResizableStateHandle, resizable_state_handle,
@@ -48,6 +53,7 @@ pub enum GitPanelSection {
     Repositories,
     Changes,
     Stashes,
+    Movements,
     Graph,
 }
 
@@ -56,10 +62,40 @@ pub enum GitPanelSection {
 pub enum GitConfirmation {
     DiscardAll,
     DeleteBranch(String),
-    DropStash(usize),
+    DropStash {
+        commit: String,
+        message: String,
+    },
     ForcePush,
     DeleteRemoteBranch(String),
     RemoveRemote(String),
+    GoBack {
+        branch: String,
+        /// Where the branch is now; it must still be there when the user confirms.
+        head: String,
+        before: String,
+        movement: String,
+        /// Newer movements that are undone together.
+        later: usize,
+    },
+}
+
+/// Row of the panel whose context menu is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitRefTarget {
+    LocalBranch(String),
+    RemoteBranch(String),
+    /// A stash, by its commit.
+    Stash(String),
+}
+
+/// What happens after a commit made from the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitCommitFollowUp {
+    None,
+    Push,
+    /// Pulls the tracked branch, if there is one, then pushes.
+    Sync,
 }
 
 /// Remote operations of the "⋯" menu beyond fetch, pull and push.
@@ -100,12 +136,15 @@ pub(crate) struct GitPanelState {
     pub working_tree_collapsed: bool,
     pub merge_collapsed: bool,
     pub stashes_collapsed: bool,
+    pub movements_open: bool,
     pub graph_collapsed: bool,
     /// "Só a atual": only commits reachable from HEAD.
     pub graph_current_only: bool,
     pub commit_menu: Option<warpui::geometry::vector::Vector2F>,
     pub branches_open: bool,
     pub expanded_commit: Option<String>,
+    /// The conflicted file whose blocks are open.
+    pub open_conflict: Option<String>,
     pub remote_busy: Option<GitRemoteAction>,
     /// Confirmation shown under the commit button after an operation succeeds.
     pub note: Option<String>,
@@ -164,6 +203,8 @@ pub(crate) struct SourceControl<'a> {
     pub operation_pending: bool,
     pub panel: &'a GitPanelState,
     pub stashes: &'a [LocalStash],
+    pub movements: &'a [BranchMovement],
+    pub conflicts: &'a [FileConflict],
     /// Remote-tracking branches without a local branch of the same name.
     pub remote_branches: &'a [String],
     /// The merge, cherry-pick or revert waiting to be concluded or aborted.

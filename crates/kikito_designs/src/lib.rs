@@ -69,6 +69,9 @@ pub struct Design {
     /// The project's reference design system; at most one per project.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub main: bool,
+    /// The user chose `title`, so the account's listing does not replace it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub renamed: bool,
 }
 
 impl Design {
@@ -91,7 +94,13 @@ impl Design {
             kind,
             updated_at: updated_at.filter(|date| parse_date(date, &Local).is_some()),
             main: false,
+            renamed: false,
         })
+    }
+
+    /// Whether nobody has told the artifact's real name yet.
+    pub fn has_placeholder_title(&self) -> bool {
+        !self.renamed && self.title == placeholder_title(&self.url)
     }
 
     /// Day of the last update in the local time zone.
@@ -123,6 +132,10 @@ impl ProjectDesigns {
         match self.designs.iter_mut().find(|item| item.url == design.url) {
             Some(existing) => {
                 design.main = existing.main;
+                if existing.renamed {
+                    design.title = std::mem::take(&mut existing.title);
+                    design.renamed = true;
+                }
                 *existing = design;
             }
             None => {
@@ -137,6 +150,32 @@ impl ProjectDesigns {
         let before = self.designs.len();
         self.designs.retain(|design| design.url != url);
         self.designs.len() != before
+    }
+
+    /// Names a linked artifact for this project only. An empty `title` gives up the chosen name.
+    pub fn rename(&mut self, url: &str, title: &str) {
+        let title = clean_title(title);
+        if let Some(design) = self.designs.iter_mut().find(|design| design.url == url) {
+            design.renamed = !title.is_empty();
+            design.title = if title.is_empty() {
+                placeholder_title(url)
+            } else {
+                title
+            };
+        }
+    }
+
+    /// Replaces a placeholder with the title the artifact's page shows.
+    pub fn set_page_title(&mut self, url: &str, title: &str) {
+        let title = clean_title(title);
+        if let Some(design) = self
+            .designs
+            .iter_mut()
+            .find(|design| design.url == url && design.has_placeholder_title())
+            && !title.is_empty()
+        {
+            design.title = title;
+        }
     }
 
     /// Returns whether `url` is a linked design system, now the main one.
@@ -158,8 +197,15 @@ impl ProjectDesigns {
         for design in &mut self.designs {
             if let Some(listed) = catalog.find(&design.url) {
                 let main = design.main && listed.kind == DesignKind::DesignSystem;
+                let title = if design.renamed {
+                    std::mem::take(&mut design.title)
+                } else {
+                    listed.title.clone()
+                };
                 *design = Design {
                     main,
+                    title,
+                    renamed: design.renamed,
                     ..listed.clone()
                 };
             }
@@ -173,11 +219,13 @@ impl ProjectDesigns {
         let mut main = None;
         for design in self.designs {
             let wants_main = design.main && design.kind == DesignKind::DesignSystem;
-            let Some(design) =
+            let renamed = design.renamed;
+            let Some(mut design) =
                 Design::new(&design.url, &design.title, design.kind, design.updated_at)
             else {
                 continue;
             };
+            design.renamed = renamed;
             if clean.contains(&design.url) {
                 continue;
             }
@@ -299,6 +347,30 @@ pub fn fold(text: &str) -> String {
             _ => ' ',
         })
         .collect()
+}
+
+/// Title of an artifact known only by its link.
+pub fn placeholder_title(url: &str) -> String {
+    let id = url.rsplit('/').next().unwrap_or_default();
+    let short: String = id.chars().take(8).collect();
+    format!("Artefato {short}")
+}
+
+/// Artifact link and name of an open page, from its address and title. `None` while the page has
+/// no title of its own.
+pub fn artifact_page(url: &str, title: &str) -> Option<(String, String)> {
+    let url = normalize_url(url)?;
+    let title = clean_title(title);
+    let name = [" | Claude", " - Claude", " \\ Claude"]
+        .into_iter()
+        .find_map(|suffix| title.strip_suffix(suffix))
+        .unwrap_or(&title)
+        .trim();
+    let is_generic = name.is_empty()
+        || ["claude", "claude.ai"].contains(&name.to_lowercase().as_str())
+        || name.contains("://")
+        || name.starts_with("claude.ai/");
+    (!is_generic).then(|| (url, name.to_owned()))
 }
 
 fn clean_title(title: &str) -> String {

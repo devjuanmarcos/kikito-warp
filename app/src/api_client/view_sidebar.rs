@@ -13,20 +13,53 @@ use warpui::platform::Cursor;
 use warpui::{AppContext, SingletonEntity};
 
 use super::format;
-use super::model::{HistorySource, StoredRequest};
+use super::model::{ApiRequest, HistorySource, StoredRequest};
 use super::storage::{self, slugify};
-use super::view::{ApiClientAction, ApiClientView, MenuKind, now};
+use super::view::{ApiClientAction, ApiClientView, Edits, MenuKind, now};
 use super::view_style::{
-    MenuEntry, MenuItem, column, dispatch, dot, fg_overlay, field, fixed_height, fixed_width, icon,
-    icon_button, label, menu, method_color, mono, mono_strong, mouse_state, overline, parse_color,
-    radius, rgb, row, spacer, status_colors, strong, text_id,
+    ButtonKind, MenuEntry, MenuItem, button, column, dispatch, dot, fg_overlay, field,
+    fixed_height, fixed_width, icon, icon_button, label, max_width, menu, method_color, mono,
+    mono_strong, mouse_state, overline, parse_color, radius, rgb, row, spacer, status_colors,
+    strong, text_id,
 };
 use crate::appearance::Appearance;
+use crate::ui_components::click_menu::with_click_menu;
 
 const SIDEBAR_WIDTH: f32 = 252.;
 const HISTORY_ROWS: usize = 5;
 
 impl ApiClientView {
+    /// What stands above the tree or the request when they take turns in a narrow pane.
+    pub(super) fn render_narrow_bar(&self, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let mut bar = row().with_spacing(8.);
+        bar.add_child(button(
+            appearance,
+            ("narrow-tree", 0),
+            "Requisições",
+            Some(if self.shows_tree {
+                Icon::ListOpen
+            } else {
+                Icon::ListCollapsed
+            }),
+            if self.shows_tree {
+                ButtonKind::OutlineOn
+            } else {
+                ButtonKind::Outline
+            },
+            28.,
+            true,
+            ApiClientAction::ToggleTree,
+        ));
+        bar.add_child(Expanded::new(1., self.environment_picker(appearance)).finish());
+        Container::new(bar.finish())
+            .with_uniform_padding(8.)
+            .with_background(theme.surface_1())
+            .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
+            .finish()
+    }
+
     pub(super) fn render_sidebar(&self, app: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
@@ -34,9 +67,24 @@ impl ApiClientView {
         sidebar.add_child(
             Container::new(self.environment_picker(appearance))
                 .with_uniform_padding(8.)
+                .with_background(theme.surface_1())
                 .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
                 .finish(),
         );
+        sidebar.add_child(Expanded::new(1., self.render_tree(app)).finish());
+        ConstrainedBox::new(
+            Container::new(sidebar.finish())
+                .with_border(Border::right(1.).with_border_fill(theme.outline()))
+                .finish(),
+        )
+        .with_width(SIDEBAR_WIDTH)
+        .finish()
+    }
+
+    pub(super) fn render_tree(&self, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let mut sidebar = column();
         sidebar.add_child(
             Container::new(field(theme, ChildView::new(&self.search).finish(), 28.))
                 .with_padding_left(8.)
@@ -87,14 +135,9 @@ impl ApiClientView {
                 .with_border(Border::top(1.).with_border_fill(theme.outline()))
                 .finish(),
         );
-        ConstrainedBox::new(
-            Container::new(sidebar.finish())
-                .with_background(theme.surface_1())
-                .with_border(Border::right(1.).with_border_fill(theme.outline()))
-                .finish(),
-        )
-        .with_width(SIDEBAR_WIDTH)
-        .finish()
+        Container::new(sidebar.finish())
+            .with_background(theme.surface_1())
+            .finish()
     }
 
     fn environment_picker(&self, appearance: &Appearance) -> Box<dyn Element> {
@@ -107,11 +150,14 @@ impl ApiClientView {
         let picker = Hoverable::new(mouse_state("env-picker", 0), move |mouse| {
             let mut content = row().with_spacing(8.);
             content.add_child(dot(color, 8.));
-            content.add_child(label(
-                appearance,
-                name.clone(),
-                12.,
-                theme.main_text_color(theme.surface_1()),
+            content.add_child(max_width(
+                label(
+                    appearance,
+                    name.clone(),
+                    12.,
+                    theme.main_text_color(theme.surface_1()),
+                ),
+                110.,
             ));
             if inherits {
                 content.add_child(label(
@@ -251,47 +297,63 @@ impl ApiClientView {
             ApiClientAction::ToggleMenu(MenuKind::Collection),
         ));
         if open {
+            let mut entries = Vec::new();
+            if self.collections.len() > 1 {
+                entries.push(MenuEntry::Header("Coleções do projeto".to_owned()));
+                let current = self.collection.as_ref().map(|collection| &collection.slug);
+                entries.extend(self.collections.iter().map(|info| {
+                    MenuEntry::Item(
+                        MenuItem::new(
+                            info.name.clone(),
+                            Some(ApiClientAction::SelectCollection(info.slug.clone())),
+                        )
+                        .checked(current == Some(&info.slug)),
+                    )
+                }));
+                entries.push(MenuEntry::Separator);
+            }
+            entries.extend([
+                MenuEntry::Item(
+                    MenuItem::new(
+                        "Nova requisição",
+                        Some(ApiClientAction::NewRequest(String::new())),
+                    )
+                    .glyph(Icon::Plus),
+                ),
+                MenuEntry::Separator,
+                MenuEntry::Item(
+                    MenuItem::new(
+                        "Importar do Postman, Insomnia ou OpenAPI…",
+                        Some(ApiClientAction::ImportCollection),
+                    )
+                    .glyph(Icon::Import),
+                ),
+                MenuEntry::Item(
+                    MenuItem::new(
+                        "Exportar para o Postman…",
+                        Some(ApiClientAction::ExportPostman),
+                    )
+                    .glyph(Icon::Download),
+                ),
+                MenuEntry::Separator,
+                MenuEntry::Item(
+                    MenuItem::new(
+                        "Gerenciar variáveis…",
+                        Some(ApiClientAction::OpenEnvironments),
+                    )
+                    .glyph(Icon::Sliders),
+                ),
+                MenuEntry::Item(
+                    MenuItem::new("Recarregar do disco", Some(ApiClientAction::Reload))
+                        .glyph(Icon::Refresh),
+                ),
+            ]);
             more.add_positioned_overlay_child(
                 menu(
                     appearance,
                     "collection-menu",
                     240.,
-                    vec![
-                        MenuEntry::Item(
-                            MenuItem::new(
-                                "Nova requisição",
-                                Some(ApiClientAction::NewRequest(String::new())),
-                            )
-                            .glyph(Icon::Plus),
-                        ),
-                        MenuEntry::Separator,
-                        MenuEntry::Item(
-                            MenuItem::new(
-                                "Importar coleção do Postman…",
-                                Some(ApiClientAction::ImportPostman),
-                            )
-                            .glyph(Icon::Import),
-                        ),
-                        MenuEntry::Item(
-                            MenuItem::new(
-                                "Exportar para o Postman…",
-                                Some(ApiClientAction::ExportPostman),
-                            )
-                            .glyph(Icon::Download),
-                        ),
-                        MenuEntry::Separator,
-                        MenuEntry::Item(
-                            MenuItem::new(
-                                "Gerenciar variáveis…",
-                                Some(ApiClientAction::OpenEnvironments),
-                            )
-                            .glyph(Icon::Sliders),
-                        ),
-                        MenuEntry::Item(
-                            MenuItem::new("Recarregar do disco", Some(ApiClientAction::Reload))
-                                .glyph(Icon::Refresh),
-                        ),
-                    ],
+                    entries,
                     ApiClientAction::CloseMenus,
                 ),
                 OffsetPositioning::offset_from_parent(
@@ -339,6 +401,32 @@ impl ApiClientView {
                     || slugify(&stored.request.url).contains(filter.as_str())
             }
         };
+        let drafts: Vec<&Edits> = self.edits.iter().filter(|edits| edits.is_draft()).collect();
+        if !drafts.is_empty() {
+            tree.add_child(
+                Container::new(overline(appearance, "Rascunhos não salvos"))
+                    .with_uniform_padding(8.)
+                    .finish(),
+            );
+            for draft in drafts {
+                let open = ApiClientAction::OpenDraft(draft.key.clone());
+                let row = tree_row(
+                    appearance,
+                    &draft.key,
+                    &draft.request,
+                    8.,
+                    false,
+                    true,
+                    open.clone(),
+                );
+                tree.add_child(self.with_row_menu(
+                    appearance,
+                    row,
+                    format!("draft:{}", draft.key),
+                    request_menu(false, in_request(&draft.key, open)),
+                ));
+            }
+        }
         let mut shown = 0;
         for folder in &collection.folders {
             let requests: Vec<&StoredRequest> =
@@ -354,12 +442,18 @@ impl ApiClientView {
                 continue;
             }
             let collapsed = filter.is_none() && self.collapsed.contains(&folder.path);
-            tree.add_child(folder_row(
+            let row = folder_row(
                 appearance,
                 &folder.path,
                 &folder.name,
                 folder.requests.len(),
                 collapsed,
+            );
+            tree.add_child(self.with_row_menu(
+                appearance,
+                row,
+                format!("folder:{}", folder.path),
+                folder_menu(&folder.path, collapsed),
             ));
             if !collapsed {
                 for stored in &requests {
@@ -372,7 +466,8 @@ impl ApiClientView {
             let message = if filter.is_some() {
                 "Nenhuma requisição encontrada."
             } else {
-                "Nenhuma requisição salva ainda. Monte uma ao lado e salve com Ctrl+S."
+                "Nenhuma requisição salva ainda. Monte uma ao lado e salve com Ctrl+S, ou peça a um \
+                 agente: «coloque as rotas deste projeto na aba API»."
             };
             tree.add_child(
                 Container::new(super::view_style::paragraph(
@@ -394,61 +489,60 @@ impl ApiClientView {
         stored: &StoredRequest,
         indent: f32,
     ) -> Box<dyn Element> {
-        let theme = appearance.theme();
-        let selected = self.selected.as_ref() == Some(&stored.reference);
-        let method = stored.request.method;
-        let name = stored.request.name.clone();
-        let agent = stored.request.created_by.clone();
-        let reference = stored.reference.clone();
-        Hoverable::new(
-            mouse_state("tree-request", text_id(&reference.key())),
-            move |mouse| {
-                let mut content = row().with_spacing(8.);
-                content.add_child(fixed_width(
-                    mono_strong(appearance, method.as_str(), 10., method_color(method)),
-                    40.,
-                ));
-                content.add_child(
-                    Expanded::new(
-                        1.,
-                        label(
-                            appearance,
-                            name.clone(),
-                            12.,
-                            theme.main_text_color(theme.surface_1()),
-                        ),
-                    )
-                    .finish(),
-                );
-                if let Some(agent) = &agent {
-                    content.add_child(
-                        Container::new(label(appearance, agent.clone(), 10., rgb(0x7FD3EE)))
-                            .with_padding_left(5.)
-                            .with_padding_right(5.)
-                            .with_border(
-                                Border::all(1.).with_border_fill(Fill::Solid(rgb(0x19AAD8))),
-                            )
-                            .with_corner_radius(radius(8.))
-                            .finish(),
-                    );
-                }
-                let mut body = Container::new(fixed_height(content.finish(), 26.))
-                    .with_padding_left(indent)
-                    .with_padding_right(8.)
-                    .with_corner_radius(radius(4.));
-                if selected {
-                    body = body
-                        .with_background(fg_overlay(theme, 10))
-                        .with_border(Border::all(1.).with_border_fill(fg_overlay(theme, 15)));
-                } else if mouse.is_mouse_over_element() {
-                    body = body.with_background(fg_overlay(theme, 5));
-                }
-                body.finish()
-            },
+        let key = stored.reference.key();
+        let open = ApiClientAction::SelectRequest(stored.reference.clone());
+        let row = tree_row(
+            appearance,
+            &key,
+            &stored.request,
+            indent,
+            self.selected.as_ref() == Some(&stored.reference),
+            self.edits.iter().any(|edits| edits.key == key),
+            open.clone(),
+        );
+        self.with_row_menu(
+            appearance,
+            row,
+            format!("request:{key}"),
+            request_menu(true, in_request(&key, open)),
         )
-        .with_cursor(Cursor::PointingHand)
-        .on_click(move |ctx, _, _| dispatch(ctx, ApiClientAction::SelectRequest(reference.clone())))
-        .finish()
+    }
+
+    fn with_row_menu(
+        &self,
+        appearance: &Appearance,
+        element: Box<dyn Element>,
+        id: String,
+        entries: Vec<MenuEntry>,
+    ) -> Box<dyn Element> {
+        let open = self
+            .row_menu
+            .as_ref()
+            .filter(|(row, _)| *row == id)
+            .map(|(_, offset)| {
+                let menu = menu(
+                    appearance,
+                    "row-menu",
+                    220.,
+                    entries,
+                    ApiClientAction::CloseMenus,
+                );
+                (*offset, menu)
+            });
+        with_click_menu(
+            element,
+            format!("api-client-row:{}:{id}", self.search.id()),
+            move |ctx, offset| {
+                dispatch(
+                    ctx,
+                    ApiClientAction::OpenRowMenu {
+                        row: id.clone(),
+                        offset,
+                    },
+                )
+            },
+            open,
+        )
     }
 
     fn history_section(&self, appearance: &Appearance) -> Box<dyn Element> {
@@ -566,6 +660,130 @@ impl ApiClientView {
     }
 }
 
+/// Makes a menu action of the open request act on the one with this key, which `open` opens.
+fn in_request(key: &str, open: ApiClientAction) -> impl Fn(ApiClientAction) -> ApiClientAction {
+    let key = key.to_owned();
+    move |then| ApiClientAction::OpenThen {
+        key: key.clone(),
+        open: Box::new(open.clone()),
+        then: Box::new(then),
+    }
+}
+
+/// Menu of a request; `on` turns an action of the open request into one of the menu's request.
+pub(super) fn request_menu(
+    saved: bool,
+    on: impl Fn(ApiClientAction) -> ApiClientAction,
+) -> Vec<MenuEntry> {
+    let (delete_label, delete) = if saved {
+        ("Excluir…", ApiClientAction::RequestDelete)
+    } else {
+        ("Descartar rascunho", ApiClientAction::ConfirmDelete)
+    };
+    vec![
+        MenuEntry::Item(
+            MenuItem::new("Copiar como cURL", Some(on(ApiClientAction::CopyCurl)))
+                .glyph(Icon::Copy),
+        ),
+        MenuEntry::Item(
+            MenuItem::new("Duplicar", Some(on(ApiClientAction::DuplicateRequest)))
+                .glyph(Icon::Duplicate),
+        ),
+        MenuEntry::Separator,
+        MenuEntry::Item(
+            MenuItem::new(delete_label, Some(on(delete)))
+                .glyph(Icon::Trash)
+                .danger(),
+        ),
+    ]
+}
+
+fn folder_menu(path: &str, collapsed: bool) -> Vec<MenuEntry> {
+    let (toggle_label, toggle_glyph) = if collapsed {
+        ("Expandir", Icon::ChevronDown)
+    } else {
+        ("Recolher", Icon::ChevronRight)
+    };
+    vec![
+        MenuEntry::Item(
+            MenuItem::new(
+                "Nova requisição nesta pasta",
+                Some(ApiClientAction::NewRequest(path.to_owned())),
+            )
+            .glyph(Icon::Plus),
+        ),
+        MenuEntry::Item(
+            MenuItem::new(
+                toggle_label,
+                Some(ApiClientAction::ToggleFolder(path.to_owned())),
+            )
+            .glyph(toggle_glyph),
+        ),
+    ]
+}
+
+fn tree_row(
+    appearance: &Appearance,
+    key: &str,
+    request: &ApiRequest,
+    indent: f32,
+    selected: bool,
+    has_edits: bool,
+    action: ApiClientAction,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let method = request.method;
+    let name = request.name.clone();
+    let agent = request.created_by.clone();
+    Hoverable::new(mouse_state("tree-request", text_id(key)), move |mouse| {
+        let mut content = row().with_spacing(8.);
+        content.add_child(fixed_width(
+            mono_strong(appearance, method.as_str(), 10., method_color(method)),
+            40.,
+        ));
+        content.add_child(
+            Expanded::new(
+                1.,
+                label(
+                    appearance,
+                    name.clone(),
+                    12.,
+                    theme.main_text_color(theme.surface_1()),
+                ),
+            )
+            .finish(),
+        );
+        if has_edits {
+            content.add_child(label(appearance, "●", 10., rgb(0xF0C062)));
+        }
+        if let Some(agent) = &agent {
+            content.add_child(
+                Container::new(label(appearance, agent.clone(), 10., rgb(0x7FD3EE)))
+                    .with_padding_left(5.)
+                    .with_padding_right(5.)
+                    .with_border(Border::all(1.).with_border_fill(Fill::Solid(rgb(0x19AAD8))))
+                    .with_corner_radius(radius(8.))
+                    .finish(),
+            );
+        }
+        let mut body = Container::new(fixed_height(content.finish(), 26.))
+            .with_padding_left(indent)
+            .with_padding_right(8.)
+            .with_corner_radius(radius(4.));
+        if selected {
+            body = body
+                .with_background(fg_overlay(theme, 10))
+                .with_border(Border::all(1.).with_border_fill(fg_overlay(theme, 15)));
+        } else if mouse.is_mouse_over_element() {
+            body = body.with_background(fg_overlay(theme, 5));
+        }
+        body.finish()
+    })
+    .with_cursor(Cursor::PointingHand)
+    .on_click(move |ctx, _, _| dispatch(ctx, action.clone()))
+    .finish()
+}
+
 fn folder_row(
     appearance: &Appearance,
     path: &str,
@@ -611,3 +829,7 @@ fn folder_row(
     })
     .finish()
 }
+
+#[cfg(test)]
+#[path = "view_sidebar_tests.rs"]
+mod tests;

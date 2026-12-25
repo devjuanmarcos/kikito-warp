@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::{WslGitCommand, build_wslenv, translate_for_wsl_unc_cwd};
+use super::{WslGitCommand, build_wslenv, run_git_command_with_input, translate_for_wsl_unc_cwd};
 
 /// Translates a git command in `cwd`, asserting that the working directory qualified for the WSL
 /// rewrite.
@@ -273,4 +273,18 @@ fn routes_through_login_shell_when_no_path() {
         ]
     );
     assert_eq!(translated.wslenv, "GIT_OPTIONAL_LOCKS/u");
+}
+
+#[test]
+fn a_failure_before_reading_the_input_keeps_git_own_error() {
+    let output = futures_lite::future::block_on(run_git_command_with_input(
+        &std::env::temp_dir(),
+        &["add", "--no-such-option"],
+        &[("LANGUAGE", "en")],
+        &vec![b'x'; 8 * 1024 * 1024],
+    ))
+    .unwrap();
+
+    assert!(!output.status.success());
+    assert!(!output.stderr.is_empty());
 }

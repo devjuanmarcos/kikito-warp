@@ -102,6 +102,8 @@ use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use warp_core::channel::ChannelState;
 use warpui::{Entity, ModelContext, ModelSpawner, SingletonEntity};
 
+const RECORD_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[cfg(any(unix, windows, test))]
 const MAX_ACTIVE_CREDENTIALS: usize = 128;
 
@@ -177,9 +179,10 @@ impl LocalControlServer {
 
     /// Stops both listeners and removes the discovery record and broker socket.
     fn stop(&mut self, _ctx: &mut ModelContext<Self>) {
+        // The runtime goes first because its record keeper would write the record back.
+        self._runtime = None;
         self.registered_instance = None;
         self.control_endpoint = None;
-        self._runtime = None;
     }
 
     /// Binds both transports and publishes the routing record that connects them.
@@ -207,6 +210,7 @@ impl LocalControlServer {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_io()
+            .enable_time()
             .build()
             .map_err(|err| {
                 ControlError::with_details(
@@ -271,6 +275,7 @@ impl LocalControlServer {
                 log::warn!("local-control listener stopped: {err:#}");
             }
         });
+        runtime.spawn(keep_record_published(registered_instance.record().clone()));
         #[cfg(unix)]
         runtime.spawn(run_credential_broker(broker_listener, state));
         #[cfg(windows)]
@@ -301,6 +306,19 @@ impl LocalControlServer {
         record.instance_id = registered_instance.record().instance_id.clone();
         record.credential_broker = registered_instance.record().credential_broker.clone();
         registered_instance.update(record)
+    }
+}
+
+async fn keep_record_published(record: InstanceRecord) {
+    loop {
+        tokio::time::sleep(RECORD_CHECK_INTERVAL).await;
+        match RegisteredInstance::restore(&record) {
+            Ok(true) => {
+                log::info!("local-control discovery record was deleted; published it again")
+            }
+            Ok(false) => {}
+            Err(error) => log::warn!("Failed to restore the local-control record: {error:#}"),
+        }
     }
 }
 

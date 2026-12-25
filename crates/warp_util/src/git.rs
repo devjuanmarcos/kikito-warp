@@ -80,11 +80,22 @@ pub async fn run_git_command_with_input(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(input).await?;
-        stdin.flush().await?;
+    let written = match child.stdin.take() {
+        Some(mut stdin) => {
+            async {
+                stdin.write_all(input).await?;
+                stdin.flush().await
+            }
+            .await
+        }
+        None => Ok(()),
+    };
+    let output = child.output().await?;
+    // Git closes its input early when it fails, and its own error then says why.
+    if output.status.success() {
+        written?;
     }
-    child.output().await
+    Ok(output)
 }
 
 /// Builds the command that runs `git` with `args` in `repo_path`, with `env` set on the child.

@@ -43,6 +43,40 @@ fn rejects_an_environment_that_cannot_start() {
 }
 
 #[test]
+fn removing_needs_confirmation_and_an_existing_environment() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut arguments = arguments(folder.path());
+    save(&arguments).unwrap();
+    arguments["instance_id"] = json!("nenhuma");
+    arguments["name"] = json!("Completo");
+    assert!(remove(&arguments).unwrap_err().contains("confirm: true"));
+    arguments["confirm"] = json!(true);
+    arguments["name"] = json!("Outro");
+    assert!(remove(&arguments).unwrap_err().contains("Completo"));
+    arguments["name"] = json!("Completo");
+    assert!(remove(&arguments).unwrap().contains("npm run dev"));
+    let listed: Value = serde_json::from_str(&list(&arguments).unwrap()).unwrap();
+    assert_eq!(listed["environments"], json!([]));
+    assert!(remove(&arguments).unwrap_err().contains("ambientes_detect"));
+}
+
+#[test]
+fn each_state_says_what_to_do_next() {
+    assert!(
+        next_step(&["esperando o usuário conferir os comandos no painel Ambientes"])
+            .unwrap()
+            .contains("Peça ao usuário")
+    );
+    assert!(
+        next_step(&["rodando", "precisa de atenção"])
+            .unwrap()
+            .contains("ambientes_logs")
+    );
+    assert!(next_step(&[STARTING]).unwrap().contains("wait_secs"));
+    assert_eq!(next_step(&["rodando"]), None);
+}
+
+#[test]
 fn starting_needs_a_name() {
     assert!(start(&json!({})).unwrap_err().contains("name"));
 }

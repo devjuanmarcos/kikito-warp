@@ -7,9 +7,11 @@ use crate::menu::{
 };
 use crate::workspace::action::WorkspaceAction;
 use pathfinder_color::ColorU;
+use pathfinder_geometry::vector::Vector2F;
 use warp_core::ui::Icon;
 use warp_core::ui::color::blend::Blend;
 use warp_core::ui::theme::Fill;
+use warpui::Action;
 use warpui::elements::{
     Border, ConstrainedBox, Container, CrossAxisAlignment, Dismiss, DispatchEventResult,
     DropShadow, Element, EventHandler, Expanded, Flex, Hoverable, MainAxisSize, ParentElement,
@@ -17,10 +19,10 @@ use warpui::elements::{
 };
 use warpui::platform::Cursor;
 
-pub(super) struct MenuItem {
+pub(super) struct MenuItem<A = WorkspaceAction> {
     pub label: std::borrow::Cow<'static, str>,
     pub icon: Icon,
-    pub action: WorkspaceAction,
+    pub action: A,
     pub danger: bool,
     pub separator_before: bool,
     pub checked: bool,
@@ -43,13 +45,32 @@ pub(super) fn render(
 
 const CONTEXT_MENU_WIDTH: f32 = 186.;
 
-/// Same look as the app's `Menu` (the new-session menu): accent hover, danger items in the
-/// theme's red, dismissed by Escape or an outside click through `dismiss`.
 pub(super) fn menu(
     items: Vec<MenuItem>,
     keyboard_selection: Option<usize>,
     width: f32,
     dismiss: WorkspaceAction,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    menu_for(
+        items,
+        keyboard_selection,
+        width,
+        dismiss,
+        WorkspaceAction::at_position,
+        appearance,
+    )
+}
+
+/// Same look as the app's `Menu` (the new-session menu): accent hover, danger items in the
+/// theme's red, dismissed by Escape or an outside click through `dismiss`. `at_position` gives an
+/// action the point that was clicked.
+pub(super) fn menu_for<A: Action + Clone>(
+    items: Vec<MenuItem<A>>,
+    keyboard_selection: Option<usize>,
+    width: f32,
+    dismiss: A,
+    at_position: fn(A, Vector2F) -> A,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
@@ -118,7 +139,7 @@ pub(super) fn menu(
                 .with_cursor(Cursor::PointingHand)
                 .on_click(move |ctx, _, position| {
                     ctx.dispatch_typed_action(dismiss_item.clone());
-                    ctx.dispatch_typed_action(action.clone().at_position(position))
+                    ctx.dispatch_typed_action(at_position(action.clone(), position))
                 })
                 .finish(),
         );

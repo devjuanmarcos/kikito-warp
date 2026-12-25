@@ -589,6 +589,15 @@ fn retained_action_examples() -> Vec<(ActionKind, Vec<&'static str>)> {
             ],
         ),
         (
+            ActionKind::SurfaceBrowserSelect,
+            vec!["warpctrl", "surface", "browser", "select", "A1B2"],
+        ),
+        (
+            ActionKind::SurfacePanelOpen,
+            vec!["warpctrl", "surface", "panel", "git"],
+        ),
+        (ActionKind::ProjectList, vec!["warpctrl", "project", "list"]),
+        (
             ActionKind::SurfaceEnvironmentRun,
             vec![
                 "warpctrl",
@@ -758,9 +767,14 @@ fn parsed_action_kind(command: &ControlCommand) -> Option<ActionKind> {
                 SurfaceOpenCommand::Open(_) => Some(ActionKind::SurfaceAgentManagementOpen),
             },
             SurfaceCommand::Browser(command) => match command {
-                SurfaceQueryCommand::Open(_) => Some(ActionKind::SurfaceBrowserOpen),
+                SurfaceBrowserCommand::Open(_) => Some(ActionKind::SurfaceBrowserOpen),
+                SurfaceBrowserCommand::Select(_) => Some(ActionKind::SurfaceBrowserSelect),
             },
+            SurfaceCommand::Panel(_) => Some(ActionKind::SurfacePanelOpen),
             SurfaceCommand::Environment(_) => Some(ActionKind::SurfaceEnvironmentRun),
+        },
+        ControlCommand::Project(command) => match command {
+            ProjectCommand::List(_) => Some(ActionKind::ProjectList),
         },
         ControlCommand::Completions { .. } => None,
     }

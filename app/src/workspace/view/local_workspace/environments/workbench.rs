@@ -27,13 +27,14 @@ pub(super) enum Field {
     Port,
     Address,
     Timeout,
+    Restarts,
     ServiceInstructions,
     VariableName,
     VariableValue,
 }
 
 impl Field {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::EnvironmentName,
         Self::EnvironmentInstructions,
         Self::ServiceName,
@@ -42,6 +43,7 @@ impl Field {
         Self::Port,
         Self::Address,
         Self::Timeout,
+        Self::Restarts,
         Self::ServiceInstructions,
         Self::VariableName,
         Self::VariableValue,
@@ -57,6 +59,7 @@ impl Field {
             Self::Port => "Sem porta",
             Self::Address => "/ ou /api/health",
             Self::Timeout => "60",
+            Self::Restarts => "0",
             Self::ServiceInstructions => "Ex.: na primeira vez, rode npm install",
             Self::VariableName => "NOME",
             Self::VariableValue => "valor",
@@ -144,11 +147,13 @@ pub(crate) struct EnvironmentWorkbench {
     project: ProjectId,
     pub(super) project_name: String,
     folder: PathBuf,
-    /// Name in the file of the environment being edited.
-    original: Option<String>,
+    /// The environment being edited, as last seen in the file.
+    original: Option<Environment>,
     pub(super) mode: Mode,
     pub(super) draft: Environment,
     pub(super) selected: usize,
+    /// Name the other services still use while the one being typed is empty or repeated.
+    referred: Option<String>,
     pub(super) error: Option<String>,
     pub(super) deleting: bool,
     fields: HashMap<Field, ViewHandle<EditorView>>,
@@ -174,9 +179,7 @@ impl EnvironmentWorkbench {
             project,
             project_name,
             folder,
-            original: environment
-                .as_ref()
-                .map(|environment| environment.name.clone()),
+            original: environment.clone(),
             mode: if is_new {
                 Mode::Choosing(None)
             } else {
@@ -184,6 +187,7 @@ impl EnvironmentWorkbench {
             },
             draft: environment.unwrap_or_default(),
             selected: 0,
+            referred: None,
             error: None,
             deleting: false,
             fields,
@@ -287,6 +291,7 @@ impl EnvironmentWorkbench {
             (Field::Port, port),
             (Field::Address, address),
             (Field::Timeout, service.timeout_seconds.to_string()),
+            (Field::Restarts, service.restarts.to_string()),
             (Field::ServiceInstructions, service.instructions),
             (Field::VariableName, String::new()),
             (Field::VariableValue, String::new()),
@@ -310,7 +315,10 @@ impl EnvironmentWorkbench {
                 return;
             }
             Field::ServiceName => {
-                self.draft.rename_service(self.selected, text.trim());
+                let referred = self.referred.take();
+                self.referred = self
+                    .draft
+                    .rename_service(self.selected, text.trim(), referred);
                 return;
             }
             Field::Folder
@@ -318,6 +326,7 @@ impl EnvironmentWorkbench {
             | Field::Port
             | Field::Address
             | Field::Timeout
+            | Field::Restarts
             | Field::ServiceInstructions
             | Field::VariableName
             | Field::VariableValue => {}
@@ -335,6 +344,13 @@ impl EnvironmentWorkbench {
                 }
             }
             Field::Timeout => service.timeout_seconds = text.trim().parse().unwrap_or(0),
+            Field::Restarts => {
+                service.restarts = match text.trim() {
+                    "" => 0,
+                    // Refused when saving, instead of quietly turning into zero.
+                    text => text.parse().unwrap_or(u32::MAX),
+                }
+            }
             Field::ServiceInstructions => service.instructions = text,
             Field::EnvironmentName
             | Field::EnvironmentInstructions
@@ -377,7 +393,17 @@ impl EnvironmentWorkbench {
         });
     }
 
+    /// Gives back the last usable name to a service left with an empty or repeated one.
+    fn settle_name(&mut self) {
+        if let Some(name) = self.referred.take()
+            && let Some(service) = self.draft.services.get_mut(self.selected)
+        {
+            service.name = name;
+        }
+    }
+
     fn select(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        self.settle_name();
         self.selected = index;
         self.form_scroll = ClippedScrollStateHandle::default();
         self.fill_fields(ctx);
@@ -414,8 +440,17 @@ impl EnvironmentWorkbench {
             self.error = Some(format!("{error:#}."));
             return;
         }
-        let original = self.original.clone();
+        let original = self.original.as_ref().map(|original| original.name.clone());
         let saved = update_project(&self.folder, |project| {
+            if let Some(known) = &mut self.original
+                && let Some(current) = project.changed_since(known)
+            {
+                *known = current.clone();
+                anyhow::bail!(
+                    "o ambiente mudou no arquivo enquanto você editava. Salve de novo para trocar \
+                     pela sua versão"
+                );
+            }
             let repeated = project.environments.iter().any(|known| {
                 known.name == environment.name && Some(&known.name) != original.as_ref()
             });
@@ -446,7 +481,7 @@ impl EnvironmentWorkbench {
     }
 
     fn delete(&mut self, ctx: &mut ViewContext<Self>) {
-        let original = self.original.clone();
+        let original = self.original.as_ref().map(|original| original.name.clone());
         let deleted = update_project(&self.folder, |project| {
             project
                 .environments
@@ -498,11 +533,13 @@ impl EnvironmentWorkbench {
                 self.select(*index, ctx);
             }
             WorkbenchAction::AddService => {
+                self.settle_name();
                 let service = new_service(&self.draft);
                 self.draft.services.push(service);
                 self.select(self.draft.services.len() - 1, ctx);
             }
             WorkbenchAction::RemoveService => {
+                self.settle_name();
                 if self.selected < self.draft.services.len() {
                     let removed = self.draft.services.remove(self.selected);
                     for service in &mut self.draft.services {

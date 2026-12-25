@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::protocol::{ActionMetadata, ControlError, ErrorCode, PROTOCOL_VERSION};
 
@@ -110,7 +110,19 @@ pub struct InstanceRecord {
     pub executable_path: Option<PathBuf>,
     pub endpoint: Option<ControlEndpoint>,
     pub credential_broker: Option<CredentialBrokerReference>,
+    #[serde(deserialize_with = "known_actions")]
     pub actions: Vec<ActionMetadata>,
+}
+
+/// Leaves out the actions this build does not know, so a newer app stays reachable.
+fn known_actions<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ActionMetadata>, D::Error> {
+    let actions = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(actions
+        .into_iter()
+        .filter_map(|action| serde_json::from_value(action).ok())
+        .collect())
 }
 
 impl InstanceRecord {
@@ -228,6 +240,22 @@ impl RegisteredInstance {
 
     pub fn record(&self) -> &InstanceRecord {
         &self.record
+    }
+
+    /// Writes the record again when its file is gone, and says whether it had to.
+    ///
+    /// Clients older than this app delete records that list actions they do not know.
+    pub fn restore(record: &InstanceRecord) -> Result<bool, ControlError> {
+        Self::restore_in_dir(record, &discovery_dir())
+    }
+
+    fn restore_in_dir(record: &InstanceRecord, dir: &Path) -> Result<bool, ControlError> {
+        let path = record_path(dir, &record.instance_id);
+        if path.exists() {
+            return Ok(false);
+        }
+        write_record(&path, record)?;
+        Ok(true)
     }
 
     pub fn update(&mut self, record: InstanceRecord) -> Result<(), ControlError> {
@@ -355,7 +383,9 @@ pub fn list_instances_from_dir(dir: &Path, channel: &str) -> Vec<InstanceRecord>
         let record = match serde_json::from_str::<InstanceRecord>(&contents) {
             Ok(r) => r,
             Err(_) => {
-                remove_malformed_record_artifacts(dir, &path);
+                if !belongs_to_live_process(&contents) {
+                    remove_malformed_record_artifacts(dir, &path);
+                }
                 continue;
             }
         };
@@ -385,6 +415,14 @@ pub fn list_instances_from_dir(dir: &Path, channel: &str) -> Vec<InstanceRecord>
 
 fn is_record_path(path: &Path) -> bool {
     path.extension().and_then(|extension| extension.to_str()) == Some("json")
+}
+
+fn belongs_to_live_process(contents: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Owner {
+        pid: u32,
+    }
+    serde_json::from_str::<Owner>(contents).is_ok_and(|owner| is_pid_alive(owner.pid))
 }
 
 fn remove_malformed_record_artifacts(dir: &Path, path: &Path) {

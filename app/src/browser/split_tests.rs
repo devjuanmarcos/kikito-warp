@@ -133,3 +133,16 @@ fn a_pair_whose_partner_is_elsewhere_shows_as_single() {
         vec![StripItem::Single(1), StripItem::Single(2)]
     );
 }
+
+#[test]
+fn closing_several_tabs_follows_the_strip_and_spares_pinned_ones() {
+    let mut pairs = SplitPairs::default();
+    // Shown as 1, 2, (4, 3), 5.
+    pairs.split(3, 4, Side::Left);
+    let tabs = [1, 2, 3, 4, 5];
+    let close = |clicked, scope| tabs_to_close(&tabs, &pairs, clicked, scope, |tab| tab == 1);
+    assert_eq!(close(2, CloseScope::Others), [4, 3, 5]);
+    assert_eq!(close(4, CloseScope::ToRight), [3, 5]);
+    assert_eq!(close(5, CloseScope::ToRight), Vec::<i32>::new());
+    assert_eq!(close(2, CloseScope::All), [1, 2, 4, 3, 5]);
+}

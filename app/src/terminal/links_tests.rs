@@ -36,14 +36,14 @@ fn alt_screen_point(row: usize, col: usize) -> WithinModel<Point> {
 
 /// The line Claude Code prints in its full-screen (alt screen, mouse tracking) UI, with the URL
 /// wrapped in an OSC 8 hyperlink that carries an `id` param.
-const CLAUDE_CODE_LINK_LINE: &str = "\u{25CF} Card (#9438, Micael): \x1b]8;id=abc;https://portal.keener.io/card/9438\x1b\\https://portal.keener.io/card/9438\x1b]8;;\x1b\\";
+const CLAUDE_CODE_LINK_LINE: &str = "\u{25CF} Card (#1234, Andrei): \x1b]8;id=abc;https://portal.acmeco.io/card/1234\x1b\\https://portal.acmeco.io/card/1234\x1b]8;;\x1b\\";
 
 #[test]
 fn https_and_mailto_links_open_as_urls() {
     assert_eq!(
-        link_open_target("https://portal.keener.io/card/9438"),
+        link_open_target("https://portal.acmeco.io/card/1234"),
         Some(LinkOpenTarget::Url(
-            "https://portal.keener.io/card/9438".to_owned()
+            "https://portal.acmeco.io/card/1234".to_owned()
         ))
     );
     assert_eq!(
@@ -62,9 +62,9 @@ fn targets_the_os_would_resolve_against_the_working_directory_are_rejected() {
         "",
         "   ",
         ".",
-        "card/9438",
-        "/card/9438",
-        "portal.keener.io/card/9438",
+        "card/1234",
+        "/card/1234",
+        "portal.acmeco.io/card/1234",
         "C:\\Windows\\System32",
         "https://",
         "mailto:",
@@ -102,7 +102,7 @@ fn ctrl_click_on_osc8_link_in_mouse_tracking_tui_is_handled_by_warp() {
     let (_, uri) = model
         .hyperlink_at_point(&on_url)
         .expect("the URL text carries the OSC 8 hyperlink");
-    assert_eq!(uri, "https://portal.keener.io/card/9438");
+    assert_eq!(uri, "https://portal.acmeco.io/card/1234");
     assert_eq!(
         link_open_target(&uri),
         Some(LinkOpenTarget::Url(uri.clone()))
@@ -125,7 +125,7 @@ fn ctrl_click_on_osc8_link_in_mouse_tracking_tui_is_handled_by_warp() {
 fn ctrl_click_on_plain_detected_url_is_handled_by_warp() {
     let _flag = FeatureFlag::OscHyperlinks.override_enabled(true);
     let mut model = wide_alt_screen_model();
-    model.process_bytes("see https://portal.keener.io/card/9438 now");
+    model.process_bytes("see https://portal.acmeco.io/card/1234 now");
 
     assert!(model.hyperlink_at_point(&alt_screen_point(0, 10)).is_none());
     assert!(is_link_open_click(

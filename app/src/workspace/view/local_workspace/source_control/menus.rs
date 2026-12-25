@@ -1,10 +1,13 @@
 use std::path::{Path, PathBuf};
 
+use pathfinder_color::ColorU;
+use warp_core::features::FeatureFlag;
+
 use crate::local_git::{LocalBranch, LocalCommit, LocalStash, PendingOperation, RepositoryStatus};
 use crate::menu::{MenuItem, MenuItemFields, SubMenu};
 use crate::workspace::action::WorkspaceAction;
 
-use super::{GitConfirmation, GitRemoteAction, GitSyncAction};
+use super::{GitConfirmation, GitRefTarget, GitRemoteAction, GitSyncAction};
 
 fn fields(label: impl Into<String>) -> MenuItemFields<WorkspaceAction> {
     MenuItemFields::new(label)
@@ -249,7 +252,7 @@ pub(crate) fn repository_items(
             item(
                 "Apply Latest Stash",
                 WorkspaceAction::ApplyLocalGitStash {
-                    index: latest.index,
+                    commit: latest.commit.clone(),
                     pop: false,
                 },
                 pending,
@@ -257,7 +260,7 @@ pub(crate) fn repository_items(
             item(
                 "Pop Latest Stash",
                 WorkspaceAction::ApplyLocalGitStash {
-                    index: latest.index,
+                    commit: latest.commit.clone(),
                     pop: true,
                 },
                 pending,
@@ -270,7 +273,7 @@ pub(crate) fn repository_items(
                         item(
                             &stash.message,
                             WorkspaceAction::ApplyLocalGitStash {
-                                index: stash.index,
+                                commit: stash.commit.clone(),
                                 pop: false,
                             },
                             pending,
@@ -286,7 +289,7 @@ pub(crate) fn repository_items(
                         item(
                             &stash.message,
                             WorkspaceAction::ApplyLocalGitStash {
-                                index: stash.index,
+                                commit: stash.commit.clone(),
                                 pop: true,
                             },
                             pending,
@@ -302,7 +305,10 @@ pub(crate) fn repository_items(
                         item(
                             &stash.message,
                             WorkspaceAction::RequestLocalGitConfirmation(
-                                GitConfirmation::DropStash(stash.index),
+                                GitConfirmation::DropStash {
+                                    commit: stash.commit.clone(),
+                                    message: stash.message.clone(),
+                                },
                             ),
                             pending,
                         )
@@ -342,7 +348,7 @@ pub(crate) fn repository_items(
         WorkspaceAction::RunLocalGitSync(GitSyncAction::PushTags),
         pending,
     ));
-    vec![
+    let mut items = vec![
         item(
             "Pull",
             WorkspaceAction::RunLocalGitRemote(GitRemoteAction::Pull),
@@ -366,7 +372,16 @@ pub(crate) fn repository_items(
         submenu("Remote", remote_items),
         submenu("Stash", stash_items),
         submenu("Tags", tag_items),
-    ]
+    ];
+    if FeatureFlag::KikitoCopies.is_enabled() {
+        items.push(MenuItem::Separator);
+        items.push(item(
+            "Cópias do projeto (worktrees)…",
+            WorkspaceAction::ToggleLocalWorkspaceCopies,
+            false,
+        ));
+    }
+    items
 }
 
 pub(crate) fn history_items(
@@ -462,6 +477,116 @@ pub(crate) fn history_items(
     items
 }
 
+/// Context menu of a branch or stash row; empty when the row's branch or stash is gone.
+pub(crate) fn ref_items(
+    target: &GitRefTarget,
+    branches: &[LocalBranch],
+    stashes: &[LocalStash],
+    pending: bool,
+    danger_color: ColorU,
+) -> Vec<MenuItem<WorkspaceAction>> {
+    let danger = |label: &str, confirmation: GitConfirmation| {
+        fields(label)
+            .with_on_select_action(WorkspaceAction::RequestLocalGitConfirmation(confirmation))
+            .with_override_text_color(danger_color)
+            .with_disabled(pending)
+            .into_item()
+    };
+    match target {
+        GitRefTarget::LocalBranch(name) => {
+            let Some(branch) = branches.iter().find(|branch| branch.name == *name) else {
+                return Vec::new();
+            };
+            let mut items = Vec::new();
+            if !branch.is_current {
+                items.extend([
+                    item(
+                        "Fazer checkout",
+                        WorkspaceAction::CheckoutLocalGitBranch(name.clone()),
+                        pending,
+                    ),
+                    item(
+                        "Fazer merge na branch atual",
+                        WorkspaceAction::MergeLocalGitBranch(name.clone()),
+                        pending,
+                    ),
+                    item(
+                        "Fazer rebase da branch atual sobre esta",
+                        WorkspaceAction::RebaseLocalGitOnto(name.clone()),
+                        pending,
+                    ),
+                    MenuItem::Separator,
+                ]);
+            }
+            items.extend([
+                item(
+                    "Criar branch a partir desta…",
+                    WorkspaceAction::OpenLocalGitCreateBranch(name.clone()),
+                    pending,
+                ),
+                item(
+                    "Renomear…",
+                    WorkspaceAction::OpenLocalGitRenameBranch(name.clone()),
+                    pending,
+                ),
+                item(
+                    "Copiar nome",
+                    WorkspaceAction::CopyLocalGitText(name.clone()),
+                    false,
+                ),
+            ]);
+            if !branch.is_current {
+                items.extend([
+                    MenuItem::Separator,
+                    danger(
+                        "Excluir branch…",
+                        GitConfirmation::DeleteBranch(name.clone()),
+                    ),
+                ]);
+            }
+            items
+        }
+        GitRefTarget::RemoteBranch(name) => vec![
+            item(
+                "Fazer checkout (cria a branch local)",
+                WorkspaceAction::CheckoutRemoteLocalGitBranch(name.clone()),
+                pending,
+            ),
+            item(
+                "Copiar nome",
+                WorkspaceAction::CopyLocalGitText(name.clone()),
+                false,
+            ),
+            MenuItem::Separator,
+            danger(
+                "Excluir no remoto…",
+                GitConfirmation::DeleteRemoteBranch(name.clone()),
+            ),
+        ],
+        GitRefTarget::Stash(commit) => {
+            let Some(stash) = stashes.iter().find(|stash| stash.commit == *commit) else {
+                return Vec::new();
+            };
+            let apply = |pop| WorkspaceAction::ApplyLocalGitStash {
+                commit: commit.clone(),
+                pop,
+            };
+            vec![
+                item("Aplicar", apply(false), pending),
+                item("Aplicar e remover (pop)", apply(true), pending),
+                MenuItem::Separator,
+                danger(
+                    "Descartar stash…",
+                    GitConfirmation::DropStash {
+                        commit: commit.clone(),
+                        message: stash.message.clone(),
+                    },
+                ),
+            ]
+        }
+    }
+}
+
 pub(crate) fn file_items(
     repository: &Path,
     path: &str,
@@ -542,3 +667,7 @@ pub(crate) fn file_items(
     ));
     items
 }
+
+#[cfg(test)]
+#[path = "menus_tests.rs"]
+mod tests;

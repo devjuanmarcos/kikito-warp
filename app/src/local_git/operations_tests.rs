@@ -269,7 +269,7 @@ fn pathspecs_are_literal_except_for_explicit_workspace_root() {
     );
 
     let all_paths = GitOperation::Unstage {
-        path: Path::new(".").to_path_buf(),
+        paths: vec![Path::new(".").to_path_buf()],
     };
     assert!(all_paths.arguments().ends_with(&[".".to_owned()]));
 }
@@ -1394,18 +1394,20 @@ fn phase_two_operations_build_local_git_commands() {
 #[test]
 fn stash_remote_branch_and_commit_file_parsers() {
     assert_eq!(
-        super::parse_stashes("stash@{0}\0WIP on main: abc\x002026-10-21T10:00:00-03:00\nstash@{1}\0On main: teste\x00\n")
+        super::parse_stashes("stash@{0}\0WIP on main: abc\x002026-10-21T10:00:00-03:00\0a1\nstash@{1}\0On main: teste\0\0b2\n")
             .unwrap(),
         vec![
             super::LocalStash {
                 index: 0,
                 message: "WIP on main: abc".to_owned(),
                 created_at: "2026-10-21T10:00:00-03:00".to_owned(),
+                commit: "a1".to_owned(),
             },
             super::LocalStash {
                 index: 1,
                 message: "On main: teste".to_owned(),
                 created_at: String::new(),
+                commit: "b2".to_owned(),
             },
         ]
     );
@@ -1416,11 +1418,11 @@ fn stash_remote_branch_and_commit_file_parsers() {
         vec!["origin/main".to_owned()]
     );
     assert_eq!(
-        super::parse_commit_files("M\tsrc/a.rs\nR100\told.rs\tnew.rs\n"),
+        super::parse_commit_files("M\0src/ação.rs\0R100\0old.rs\0new.rs\0"),
         vec![
             super::CommitFile {
                 status: 'M',
-                path: "src/a.rs".to_owned()
+                path: "src/ação.rs".to_owned()
             },
             super::CommitFile {
                 status: 'R',
@@ -1442,7 +1444,13 @@ fn phase_three_operations_build_git_commands() {
             branch: "main".to_owned()
         }
         .arguments(),
-        ["push", "--force-with-lease", "origin", "main"]
+        [
+            "push",
+            "--force-with-lease",
+            "--force-if-includes",
+            "origin",
+            "main"
+        ]
     );
     assert_eq!(
         GitOperation::DeleteRemoteBranch {
@@ -1575,7 +1583,9 @@ async fn discard_validates_conflicts_before_recycling_and_bulk_preserves_merge_e
     std::fs::write(root.join("conflict.txt"), "theirs\n").unwrap();
     git(root, &["commit", "-qam", "theirs"]);
     let theirs = git_output(root, &["rev-parse", "HEAD"]).trim().to_owned();
-    git(root, &["read-tree", "-m", &base, &ours, &theirs]);
+    git(root, &["checkout", "-q", &ours]);
+    git_conflict(root, &["merge", &theirs]);
+    std::fs::write(root.join("conflict.txt"), "theirs\n").unwrap();
     std::fs::write(root.join("ordinary.txt"), "local\n").unwrap();
     std::fs::write(root.join("untracked.txt"), "recoverable\n").unwrap();
     let merge_entries = git_output(root, &["ls-files", "--unmerged"]);
@@ -1629,7 +1639,9 @@ async fn staging_working_tree_group_keeps_unmerged_index_entries_unresolved() {
     std::fs::write(root.join("conflict.txt"), "theirs\n").unwrap();
     git(root, &["commit", "-qam", "theirs"]);
     let theirs = git_output(root, &["rev-parse", "HEAD"]).trim().to_owned();
-    git(root, &["read-tree", "-m", &base, &ours, &theirs]);
+    git(root, &["checkout", "-q", &ours]);
+    git_conflict(root, &["merge", &theirs]);
+    std::fs::write(root.join("conflict.txt"), "theirs\n").unwrap();
     let merge_entries = git_output(root, &["ls-files", "--unmerged"]);
     assert!(!merge_entries.is_empty());
     std::fs::write(root.join("ordinary.txt"), "selected\n").unwrap();
@@ -1646,4 +1658,227 @@ async fn staging_working_tree_group_keeps_unmerged_index_entries_unresolved() {
     );
     super::stage_worktree_changes(root).await.unwrap();
     assert_eq!(git_output(root, &["ls-files", "--unmerged"]), merge_entries);
+}
+
+fn repository_with_commit() -> tempfile::TempDir {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "core.autocrlf", "false"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    git(root, &["config", "user.name", "Kikito Tests"]);
+    git(root, &["config", "user.email", "tests@example.invalid"]);
+    std::fs::write(root.join("a.txt"), "base\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    temporary
+}
+
+/// Runs a Git command that stops on a conflict.
+fn git_conflict(cwd: &Path, args: &[&str]) {
+    let output = command::blocking::Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+}
+
+#[tokio::test]
+async fn commit_all_refuses_while_conflicts_are_pending() {
+    let temporary = repository_with_commit();
+    let root = temporary.path();
+    git(root, &["switch", "-qc", "other"]);
+    std::fs::write(root.join("a.txt"), "other\n").unwrap();
+    git(root, &["commit", "-qam", "other"]);
+    git(root, &["switch", "-q", "main"]);
+    std::fs::write(root.join("a.txt"), "main\n").unwrap();
+    git(root, &["commit", "-qam", "main"]);
+    git_conflict(root, &["merge", "other"]);
+
+    assert_eq!(
+        super::commit_all(root, "mensagem").await,
+        Err(super::GitError::ConflictsPending)
+    );
+    assert_eq!(
+        super::stage_path(root, Path::new(".")).await,
+        Err(super::GitError::ConflictsPending)
+    );
+    assert!(!git_output(root, &["ls-files", "--unmerged"]).is_empty());
+}
+
+#[tokio::test]
+async fn choosing_the_side_that_deleted_the_file_removes_it() {
+    let temporary = repository_with_commit();
+    let root = temporary.path();
+    git(root, &["switch", "-qc", "other"]);
+    git(root, &["rm", "-q", "a.txt"]);
+    git(root, &["commit", "-qm", "delete"]);
+    git(root, &["switch", "-q", "main"]);
+    std::fs::write(root.join("a.txt"), "main\n").unwrap();
+    git(root, &["commit", "-qam", "edit"]);
+    git_conflict(root, &["merge", "other"]);
+
+    super::resolve_conflict(root, Path::new("a.txt"), true)
+        .await
+        .unwrap();
+
+    assert!(!root.join("a.txt").exists());
+    assert!(git_output(root, &["ls-files", "--unmerged"]).is_empty());
+}
+
+#[tokio::test]
+async fn stashes_are_addressed_by_commit_and_an_empty_stash_is_reported() {
+    let temporary = repository_with_commit();
+    let root = temporary.path();
+    assert_eq!(
+        super::stash_push(root, false).await,
+        Err(super::GitError::NothingToStash)
+    );
+    std::fs::write(root.join("a.txt"), "first\n").unwrap();
+    super::stash_push(root, false).await.unwrap();
+    let first = super::read_stashes(root).await.unwrap()[0].commit.clone();
+    std::fs::write(root.join("a.txt"), "second\n").unwrap();
+    super::stash_push(root, false).await.unwrap();
+
+    super::stash_drop(root, &first).await.unwrap();
+
+    super::stash_apply(
+        root,
+        &super::read_stashes(root).await.unwrap()[0].commit,
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "second\n"
+    );
+    assert_eq!(
+        super::stash_drop(root, &first).await,
+        Err(super::GitError::StashNotFound)
+    );
+}
+
+#[tokio::test]
+async fn discarding_an_intent_to_add_file_never_empties_it() {
+    let temporary = repository_with_commit();
+    let root = temporary.path();
+    std::fs::write(root.join("new.txt"), "content\n").unwrap();
+    git(root, &["add", "-N", "new.txt"]);
+
+    let status = super::read_status(root).await.unwrap();
+    assert!(status.unstaged.is_empty());
+    assert_eq!(status.untracked[0].path, "new.txt");
+
+    super::discard_all(root, false, super::UntrackedDisposition::Permanent)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("new.txt")).unwrap(),
+        "content\n"
+    );
+    super::discard_all(root, true, super::UntrackedDisposition::Permanent)
+        .await
+        .unwrap();
+    assert!(!root.join("new.txt").exists());
+    assert!(git_output(root, &["status", "--porcelain"]).is_empty());
+}
+
+#[tokio::test]
+async fn finished_rebase_is_not_reported_as_pending() {
+    let temporary = repository_with_commit();
+    let root = temporary.path();
+    let head = git_output(root, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(root, &["update-ref", "REBASE_HEAD", &head]);
+    assert_eq!(super::pending_operation(root).await, None);
+
+    git(root, &["switch", "-qc", "other"]);
+    std::fs::write(root.join("a.txt"), "other\n").unwrap();
+    git(root, &["commit", "-qam", "other"]);
+    git(root, &["switch", "-q", "main"]);
+    std::fs::write(root.join("a.txt"), "main\n").unwrap();
+    git(root, &["commit", "-qam", "main"]);
+    git_conflict(root, &["rebase", "other"]);
+    assert_eq!(
+        super::pending_operation(root).await,
+        Some(super::PendingOperation::Rebase)
+    );
+}
+
+#[tokio::test]
+async fn pull_follows_the_upstream_of_the_branch() {
+    let origin = repository_with_commit();
+    let folder = tempfile::tempdir().unwrap();
+    let clone = folder.path().join("clone");
+    git(
+        folder.path(),
+        &["clone", "-q", &origin.path().to_string_lossy(), "clone"],
+    );
+    git(
+        &clone,
+        &["switch", "-qc", "local", "--track", "origin/main"],
+    );
+    std::fs::write(origin.path().join("b.txt"), "remote\n").unwrap();
+    git(origin.path(), &["add", "."]);
+    git(origin.path(), &["commit", "-qm", "remote"]);
+
+    super::pull_branch(&clone, "origin", "local").await.unwrap();
+
+    assert!(clone.join("b.txt").exists());
+}
+
+#[tokio::test]
+async fn unstaging_works_before_the_first_commit_and_for_whole_renames() {
+    let temporary = tempfile::tempdir().unwrap();
+    git(temporary.path(), &["init", "-q"]);
+    std::fs::write(temporary.path().join("a.txt"), "a\n").unwrap();
+    git(temporary.path(), &["add", "."]);
+    super::unstage_path(temporary.path(), Path::new("a.txt"))
+        .await
+        .unwrap();
+    assert_eq!(
+        git_output(temporary.path(), &["status", "--porcelain"]),
+        "?? a.txt\n"
+    );
+
+    let renamed = repository_with_commit();
+    git(renamed.path(), &["mv", "a.txt", "b.txt"]);
+    super::unstage_path(renamed.path(), Path::new("b.txt"))
+        .await
+        .unwrap();
+    assert!(git_output(renamed.path(), &["diff", "--cached", "--name-only"]).is_empty());
+}
+
+#[tokio::test]
+async fn staging_thousands_of_files_does_not_hit_the_command_line_limit() {
+    let temporary = repository_with_commit();
+    let folder = temporary
+        .path()
+        .join("uma-pasta-com-nome-bem-comprido-para-o-teste");
+    std::fs::create_dir(&folder).unwrap();
+    for index in 0..2000 {
+        std::fs::write(folder.join(format!("arquivo-número-{index}.txt")), "x").unwrap();
+    }
+    super::stage_worktree_changes(temporary.path())
+        .await
+        .unwrap();
+    assert_eq!(
+        super::read_status(temporary.path())
+            .await
+            .unwrap()
+            .staged
+            .len(),
+        2000
+    );
+}
+
+#[test]
+fn rejected_pushes_explain_that_the_remote_is_ahead() {
+    assert_eq!(
+        super::operations::classify_failure(
+            b" ! [rejected]        main -> main (non-fast-forward)"
+        ),
+        super::errors::CommandFailure::RemoteAhead
+    );
 }

@@ -1,7 +1,9 @@
 mod commit_details;
+mod conflict_blocks;
 mod contents;
 mod diff;
 mod errors;
+mod movements;
 mod operations;
 mod repository;
 mod status;
@@ -9,12 +11,16 @@ mod status;
 use std::path::{Path, PathBuf};
 
 pub(crate) use commit_details::{GitCommitDetails, read_commit_details};
+pub(crate) use conflict_blocks::{
+    ConflictBlock, ConflictChoice, FileConflict, read_conflicts, resolve_block,
+};
 pub(crate) use contents::{GitDiffComparison, GitDiffContents, read_diff_contents};
 #[cfg(test)]
 pub(crate) use diff::parse_unified_diff;
 pub(crate) use diff::{DiffLine, DiffLineKind};
 use errors::CommandFailure;
 pub(crate) use errors::GitError;
+pub(crate) use movements::{BranchMovement, go_back, read_movements};
 use operations::{DiffKind, GitOperation, execute};
 pub(crate) use operations::{DiffKind as LocalGitDiffKind, PendingOperation};
 use status::read;
@@ -39,6 +45,8 @@ pub(crate) struct LocalStash {
     pub index: usize,
     pub message: String,
     pub created_at: String,
+    /// Identifies the stash: its position changes when another one is created or dropped.
+    pub commit: String,
 }
 
 /// A file a commit touched, as `git show --name-status` reports it.
@@ -177,6 +185,9 @@ impl LocalGitService {
 
     async fn stage(&self, path: &Path) -> Result<(), GitError> {
         operations::validate_path(path)?;
+        if path == Path::new(".") {
+            self.ensure_no_conflicts().await?;
+        }
         execute(
             &self.root,
             GitOperation::Stage {
@@ -187,21 +198,40 @@ impl LocalGitService {
         Ok(())
     }
 
+    /// Staging a conflicted file marks it resolved, conflict markers included.
+    async fn ensure_no_conflicts(&self) -> Result<(), GitError> {
+        if self.status().await?.conflicted.is_empty() {
+            Ok(())
+        } else {
+            Err(GitError::ConflictsPending)
+        }
+    }
+
     async fn stage_all(&self) -> Result<(), GitError> {
+        self.ensure_no_conflicts().await?;
         execute(&self.root, GitOperation::StageAll).await?;
         Ok(())
     }
 
     async fn unstage(&self, path: &Path) -> Result<(), GitError> {
         operations::validate_path(path)?;
-        execute(
-            &self.root,
-            GitOperation::Unstage {
-                path: path.to_path_buf(),
-            },
-        )
-        .await?;
-        Ok(())
+        let status = self.status().await?;
+        if status.head_oid.is_none() {
+            return self
+                .run(GitOperation::RemoveFromIndex {
+                    path: path.to_path_buf(),
+                })
+                .await;
+        }
+        let mut paths = vec![path.to_path_buf()];
+        paths.extend(
+            status
+                .staged
+                .iter()
+                .filter(|file| Path::new(&file.path) == path && file.index_status == 'R')
+                .filter_map(|file| file.original_path.as_ref().map(PathBuf::from)),
+        );
+        self.run(GitOperation::Unstage { paths }).await
     }
 
     async fn unstage_all(&self) -> Result<(), GitError> {
@@ -223,15 +253,19 @@ impl LocalGitService {
         {
             return Err(GitError::UnresolvedConflict);
         }
-        if untracked && disposition == UntrackedDisposition::RecycleBin {
-            if !status
-                .untracked
-                .iter()
-                .any(|file| Path::new(&file.path) == path)
-            {
-                return Err(GitError::InvalidReference);
+        if untracked {
+            if disposition == UntrackedDisposition::RecycleBin {
+                if !status
+                    .untracked
+                    .iter()
+                    .any(|file| Path::new(&file.path) == path)
+                {
+                    return Err(GitError::InvalidReference);
+                }
+                recycle_paths(vec![self.root.join(path)]).await?;
+                return self.forget_intent_to_add(&status, path).await;
             }
-            return recycle_paths(vec![self.root.join(path)]).await;
+            self.forget_intent_to_add(&status, path).await?;
         }
         execute(
             &self.root,
@@ -242,6 +276,37 @@ impl LocalGitService {
         )
         .await?;
         Ok(())
+    }
+
+    /// Removes the index entry `git add -N` created for `path`, if any.
+    async fn forget_intent_to_add(
+        &self,
+        status: &RepositoryStatus,
+        path: &Path,
+    ) -> Result<(), GitError> {
+        let intended = status
+            .untracked
+            .iter()
+            .any(|file| Path::new(&file.path) == path && file.worktree_status == 'A');
+        if !intended {
+            return Ok(());
+        }
+        self.run(GitOperation::RemoveFromIndex {
+            path: path.to_path_buf(),
+        })
+        .await
+    }
+
+    /// Remote and branch that `branch` tracks. The remote is `.` when it tracks a local branch.
+    async fn upstream(&self, branch: &str) -> Result<Option<(String, String)>, GitError> {
+        let output = execute(
+            &self.root,
+            GitOperation::BranchUpstream {
+                branch: branch.to_owned(),
+            },
+        )
+        .await?;
+        Ok(parse_upstream(&output))
     }
 
     async fn commit(&self, message: &str, amend: bool) -> Result<(), GitError> {
@@ -331,14 +396,11 @@ impl LocalGitService {
     async fn pull(&self, remote: &str, branch: &str) -> Result<(), GitError> {
         operations::validate_remote(remote)?;
         operations::validate_reference(branch)?;
-        execute(
-            &self.root,
-            GitOperation::Pull {
-                remote: remote.to_owned(),
-                branch: branch.to_owned(),
-            },
-        )
-        .await?;
+        let (remote, branch) = self
+            .upstream(branch)
+            .await?
+            .unwrap_or_else(|| (remote.to_owned(), branch.to_owned()));
+        execute(&self.root, GitOperation::Pull { remote, branch }).await?;
         Ok(())
     }
 
@@ -475,7 +537,12 @@ pub(crate) async fn stage_worktree_changes(repository: &Path) -> Result<(), GitE
     for path in &paths {
         operations::validate_path(path)?;
     }
-    service.run(GitOperation::StagePaths { paths }).await
+    operations::execute_with_input(
+        service.root(),
+        &GitOperation::StagePaths,
+        &operations::pathspec_input(&paths),
+    )
+    .await
 }
 
 pub(crate) async fn stage_all(repository: &Path) -> Result<(), GitError> {
@@ -650,6 +717,9 @@ pub(crate) async fn discard_paths(
     recycle_paths(recycle).await?;
     for (path, untracked) in targets {
         if *untracked && disposition == UntrackedDisposition::RecycleBin {
+            service
+                .forget_intent_to_add(&status, Path::new(path))
+                .await?;
             continue;
         }
         if !*untracked
@@ -733,16 +803,18 @@ pub(crate) async fn abort_pending(
 
 /// The operation Git stopped in the middle of, waiting to be concluded or aborted.
 pub(crate) async fn pending_operation(repository: &Path) -> Option<PendingOperation> {
-    for pending in [
-        PendingOperation::Merge,
-        PendingOperation::CherryPick,
-        PendingOperation::Revert,
-        PendingOperation::Rebase,
+    if rebase_in_progress(repository).await {
+        return Some(PendingOperation::Rebase);
+    }
+    for (pending, reference) in [
+        (PendingOperation::Merge, "MERGE_HEAD"),
+        (PendingOperation::CherryPick, "CHERRY_PICK_HEAD"),
+        (PendingOperation::Revert, "REVERT_HEAD"),
     ] {
         let found = execute(
             repository,
             GitOperation::ResolveReference {
-                reference: pending.head_ref().to_owned(),
+                reference: reference.to_owned(),
             },
         )
         .await
@@ -754,11 +826,49 @@ pub(crate) async fn pending_operation(repository: &Path) -> Option<PendingOperat
     None
 }
 
+/// Git leaves `REBASE_HEAD` behind after a rebase ends, so only its state folders tell.
+async fn rebase_in_progress(repository: &Path) -> bool {
+    let Ok(output) = execute(repository, GitOperation::RebaseStateFolders).await else {
+        return false;
+    };
+    output
+        .lines()
+        .map(|folder| repository.join(folder.trim_end_matches('\r')))
+        // `git am` shares `rebase-apply` and marks it with `applying`.
+        .any(|folder| folder.is_dir() && !folder.join("applying").exists())
+}
+
 pub(crate) async fn stash_push(repository: &Path, include_untracked: bool) -> Result<(), GitError> {
-    LocalGitService::open(repository)
-        .await?
+    let service = LocalGitService::open(repository).await?;
+    let before = latest_stash(&service).await;
+    service
         .run(GitOperation::StashPush { include_untracked })
-        .await
+        .await?;
+    // Git also succeeds when there was nothing to save.
+    if latest_stash(&service).await == before {
+        return Err(GitError::NothingToStash);
+    }
+    Ok(())
+}
+
+async fn latest_stash(service: &LocalGitService) -> Option<String> {
+    execute(
+        service.root(),
+        GitOperation::ResolveReference {
+            reference: "refs/stash".to_owned(),
+        },
+    )
+    .await
+    .ok()
+}
+
+async fn stash_index(service: &LocalGitService, commit: &str) -> Result<usize, GitError> {
+    let output = execute(service.root(), GitOperation::StashList).await?;
+    parse_stashes(&output)?
+        .into_iter()
+        .find(|stash| stash.commit == commit)
+        .map(|stash| stash.index)
+        .ok_or(GitError::StashNotFound)
 }
 
 pub(crate) async fn read_stashes(repository: &Path) -> Result<Vec<LocalStash>, GitError> {
@@ -769,20 +879,18 @@ pub(crate) async fn read_stashes(repository: &Path) -> Result<Vec<LocalStash>, G
 
 pub(crate) async fn stash_apply(
     repository: &Path,
-    index: usize,
+    commit: &str,
     pop: bool,
 ) -> Result<(), GitError> {
-    LocalGitService::open(repository)
-        .await?
-        .run(GitOperation::StashApply { index, pop })
-        .await
+    let service = LocalGitService::open(repository).await?;
+    let index = stash_index(&service, commit).await?;
+    service.run(GitOperation::StashApply { index, pop }).await
 }
 
-pub(crate) async fn stash_drop(repository: &Path, index: usize) -> Result<(), GitError> {
-    LocalGitService::open(repository)
-        .await?
-        .run(GitOperation::StashDrop { index })
-        .await
+pub(crate) async fn stash_drop(repository: &Path, commit: &str) -> Result<(), GitError> {
+    let service = LocalGitService::open(repository).await?;
+    let index = stash_index(&service, commit).await?;
+    service.run(GitOperation::StashDrop { index }).await
 }
 
 /// Applies `commit` on the current branch. A commit whose changes are already there leaves
@@ -839,14 +947,12 @@ pub(crate) async fn read_commit_files(
 ) -> Result<Vec<CommitFile>, GitError> {
     operations::validate_reference(commit)?;
     let service = LocalGitService::open(repository).await?;
-    let output = execute(
-        service.root(),
-        GitOperation::CommitFiles {
-            commit: commit.to_owned(),
-        },
-    )
-    .await?;
-    Ok(parse_commit_files(&output))
+    let operation = GitOperation::CommitFiles {
+        commit: commit.to_owned(),
+    };
+    let arguments = operation.arguments();
+    let output = operations::execute_bytes(service.root(), &operation, &arguments).await?;
+    Ok(parse_commit_files(&String::from_utf8_lossy(&output)))
 }
 
 /// Keeps one side of a conflicted file and stages it, marking the conflict resolved.
@@ -857,6 +963,20 @@ pub(crate) async fn resolve_conflict(
 ) -> Result<(), GitError> {
     operations::validate_path(path)?;
     let service = LocalGitService::open(repository).await?;
+    let entries = execute(
+        service.root(),
+        GitOperation::ReadIndexEntry {
+            path: path.to_path_buf(),
+        },
+    )
+    .await?;
+    if !has_conflict_side(&entries, theirs) {
+        return service
+            .run(GitOperation::ResolveConflictAsDeleted {
+                path: path.to_path_buf(),
+            })
+            .await;
+    }
     service
         .run(GitOperation::ResolveConflict {
             path: path.to_path_buf(),
@@ -864,6 +984,17 @@ pub(crate) async fn resolve_conflict(
         })
         .await?;
     service.stage(path).await
+}
+
+/// Whether `git ls-files --stage -z` lists the chosen side; a side that deleted the file has none.
+/// Without any conflict entry the file isn't conflicted, and Git reports that itself.
+fn has_conflict_side(entries: &str, theirs: bool) -> bool {
+    let stages = entries
+        .split('\0')
+        .filter_map(|entry| entry.split('\t').next()?.split(' ').nth(2))
+        .collect::<Vec<_>>();
+    stages.contains(&if theirs { "3" } else { "2" })
+        || !stages.iter().any(|stage| matches!(*stage, "1" | "2" | "3"))
 }
 
 pub(crate) async fn init_repository(folder: &Path) -> Result<(), GitError> {
@@ -892,6 +1023,7 @@ fn parse_stashes(output: &str) -> Result<Vec<LocalStash>, GitError> {
             let reference = fields.next().ok_or(GitError::InvalidOutput)?;
             let message = fields.next().ok_or(GitError::InvalidOutput)?;
             let created_at = fields.next().unwrap_or_default();
+            let commit = fields.next().unwrap_or_default();
             let index = reference
                 .strip_prefix("stash@{")
                 .and_then(|rest| rest.strip_suffix('}'))
@@ -901,25 +1033,35 @@ fn parse_stashes(output: &str) -> Result<Vec<LocalStash>, GitError> {
                 index,
                 message: message.to_owned(),
                 created_at: created_at.to_owned(),
+                commit: commit.to_owned(),
             })
         })
         .collect()
 }
 
 fn parse_commit_files(output: &str) -> Vec<CommitFile> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.trim_end_matches('\r').split('\t');
-            let status = fields.next()?.chars().next()?;
-            // Renames and copies list the old path first; show the new one.
-            let path = fields.next_back()?;
-            Some(CommitFile {
-                status,
-                path: path.to_owned(),
-            })
-        })
-        .collect()
+    let mut fields = output.split('\0').filter(|field| !field.is_empty());
+    let mut files = Vec::new();
+    while let Some(status) = fields.next().and_then(|status| status.chars().next()) {
+        // Renames and copies list the old path first; show the new one.
+        if matches!(status, 'R' | 'C') {
+            fields.next();
+        }
+        let Some(path) = fields.next() else {
+            break;
+        };
+        files.push(CommitFile {
+            status,
+            path: path.to_owned(),
+        });
+    }
+    files
+}
+
+fn parse_upstream(output: &str) -> Option<(String, String)> {
+    let (remote, reference) = output.trim_end_matches(['\r', '\n']).split_once('\0')?;
+    let branch = reference.strip_prefix("refs/heads/")?;
+    (!remote.is_empty()).then(|| (remote.to_owned(), branch.to_owned()))
 }
 
 /// Concludes the pending operation with the message Git prepared (merge, cherry-pick and revert
@@ -958,12 +1100,13 @@ pub(crate) async fn pull_rebase(
 ) -> Result<(), GitError> {
     operations::validate_remote(remote)?;
     operations::validate_reference(branch)?;
-    LocalGitService::open(repository)
+    let service = LocalGitService::open(repository).await?;
+    let (remote, branch) = service
+        .upstream(branch)
         .await?
-        .run(GitOperation::PullRebase {
-            remote: remote.to_owned(),
-            branch: branch.to_owned(),
-        })
+        .unwrap_or_else(|| (remote.to_owned(), branch.to_owned()));
+    service
+        .run(GitOperation::PullRebase { remote, branch })
         .await
 }
 

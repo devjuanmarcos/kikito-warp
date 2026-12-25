@@ -352,3 +352,70 @@ fn native_documents_coalesce_behind_a_pending_gui_operation() {
         assert!(receiver.try_recv().is_err());
     });
 }
+
+#[test]
+fn a_close_requested_during_a_save_happens_after_it() {
+    App::test((), |mut app| async move {
+        for saved in [Ok(()), Err("disk full".to_owned())] {
+            let (coordinator, _workspace, _session, binding) = fixture(&mut app);
+            let (writer, receiver) = std::sync::mpsc::sync_channel(4);
+            let tab = binding.tab_id();
+            let pending = coordinator.update(&mut app, |coordinator, ctx| {
+                coordinator.writer = Some(writer);
+                let pending = coordinator.select_project_tab(tab, ctx).unwrap();
+                let close = BrowserNavigationState {
+                    close_requested: true,
+                    ..Default::default()
+                };
+                for _ in 0..2 {
+                    assert!(coordinator.receive_native_navigation(
+                        binding.clone(),
+                        Ok(close.clone()),
+                        ctx
+                    ));
+                }
+                assert_eq!(coordinator.native.navigation.close_requests.len(), 1);
+                pending
+            });
+            let ModelEvent::SaveProjectBrowser { response, .. } = receiver.try_recv().unwrap()
+            else {
+                panic!("expected browser write")
+            };
+            assert!(receiver.try_recv().is_err());
+            response.send(saved).unwrap();
+            let _ = pending.wait().await;
+            let ModelEvent::SaveProjectBrowser { snapshot, response } =
+                receiver.try_recv().unwrap()
+            else {
+                panic!("expected the queued close")
+            };
+            assert!(snapshot.sessions[0].tabs.is_empty());
+            let idle = metadata_idle(&mut app, &coordinator);
+            response.send(Ok(())).unwrap();
+            idle.await.unwrap();
+            coordinator.read(&app, |coordinator, _| {
+                assert!(coordinator.model().unwrap().tab_context(tab).is_err());
+                assert!(coordinator.native.navigation.close_requests.is_empty());
+            });
+        }
+    });
+}
+
+#[test]
+fn a_dead_browser_releases_its_pages_and_only_the_first_crash_recovers_alone() {
+    App::test((), |mut app| async move {
+        let (coordinator, _workspace, _session, binding) = fixture(&mut app);
+        coordinator.update(&mut app, |coordinator, ctx| {
+            coordinator.native.runtime = Some(
+                warpui::windowing::winit::browser::NativeBrowserRuntime::new(r"C:\profile".into()),
+            );
+            let event = BrowserNavigationState {
+                failure: Some(BrowserProcessFailure::Browser),
+                ..Default::default()
+            };
+            assert!(!coordinator.receive_native_navigation(binding.clone(), Ok(event), ctx));
+            assert!(coordinator.native.runtime.is_none());
+            assert!(coordinator.native.browser_crash.is_some());
+        });
+    });
+}

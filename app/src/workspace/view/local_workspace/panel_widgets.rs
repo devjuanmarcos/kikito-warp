@@ -492,6 +492,35 @@ pub(super) fn outlined_row(appearance: &Appearance, content: Box<dyn Element>) -
         .finish()
 }
 
+pub(super) fn check_box(on: bool, appearance: &Appearance) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let mut mark = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center);
+    if on {
+        mark.add_child(sized_icon(
+            Icon::Check,
+            theme.main_text_color(theme.accent()),
+            12.,
+        ));
+    }
+    let mut container = Container::new(mark.finish())
+        .with_uniform_padding(1.)
+        .with_border(Border::all(1.).with_border_fill(if on {
+            theme.accent()
+        } else {
+            fg_overlay(theme, 40)
+        }))
+        .with_corner_radius(radius(3.));
+    if on {
+        container = container.with_background(theme.accent());
+    }
+    ConstrainedBox::new(container.finish())
+        .with_width(16.)
+        .with_height(16.)
+        .finish()
+}
+
 pub(super) fn overline(appearance: &Appearance, text: &str) -> Box<dyn Element> {
     let theme = appearance.theme();
     label(

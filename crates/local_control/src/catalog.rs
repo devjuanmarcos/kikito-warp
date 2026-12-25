@@ -39,6 +39,7 @@ pub enum ActionParameterSpec {
     BindingName,
     BooleanValue,
     BrowserOpen,
+    BrowserSelect,
     ColorValue,
     Direction,
     EnvironmentRun,
@@ -47,6 +48,7 @@ pub enum ActionParameterSpec {
     KeyValue,
     Namespace,
     PageQuery,
+    PanelOpen,
     Query,
     Rename,
     Resize,
@@ -292,7 +294,13 @@ define_action_catalog! {
         SurfaceVerticalTabsToggle => { name: "surface.vertical_tabs.toggle", status: Implemented, target: Surface, params: None, result: Acknowledgement },
         SurfaceAgentManagementOpen => { name: "surface.agent_management.open", status: Implemented, target: Surface, params: None, result: Acknowledgement },
         SurfaceBrowserOpen => { name: "surface.browser.open", status: Implemented, target: Surface, params: BrowserOpen, result: Acknowledgement },
+        SurfaceBrowserSelect => { name: "surface.browser.select", status: Implemented, target: Surface, params: BrowserSelect, result: Acknowledgement },
+        SurfacePanelOpen => { name: "surface.panel.open", status: Implemented, target: Surface, params: PanelOpen, result: Acknowledgement },
         SurfaceEnvironmentRun => { name: "surface.environment.run", status: Implemented, target: Surface, params: EnvironmentRun, result: EnvironmentList },
+    }
+
+    project {
+        ProjectList => { name: "project.list", status: Implemented, target: Instance, params: None, result: TargetList },
     }
 
     file {

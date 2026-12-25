@@ -4,11 +4,15 @@ use std::rc::Rc;
 use anyhow::Result;
 use futures::StreamExt;
 use futures::channel::mpsc;
-use webview2_com::Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, COREWEBVIEW2_WEB_ERROR_STATUS,
+    ICoreWebView2,
+};
 use webview2_com::{
     DocumentTitleChangedEventHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, SourceChangedEventHandler, WindowCloseRequestedEventHandler,
-    take_pwstr,
+    NavigationStartingEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
+    WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -26,6 +30,15 @@ pub enum BrowserNavigationStatus {
     },
 }
 
+/// A process the page cannot live without ended by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserProcessFailure {
+    /// Only this page's content is gone; reloading starts it again.
+    Renderer,
+    /// Every page of the browser is gone, and their controllers no longer work.
+    Browser,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BrowserNavigationState {
     pub document_revision: u64,
@@ -37,6 +50,8 @@ pub struct BrowserNavigationState {
     pub navigation: Option<BrowserNavigationStatus>,
     /// The page asked to close its window (`window.close()`); the host should close the tab.
     pub close_requested: bool,
+    /// Cleared by the next navigation.
+    pub failure: Option<BrowserProcessFailure>,
 }
 
 impl BrowserNavigationState {
@@ -82,6 +97,23 @@ impl Mailbox {
         let _ = self.wake.try_send(());
     }
 
+    /// Reports the last known document, because a dead process answers nothing about it.
+    fn publish_failure(&mut self, kind: COREWEBVIEW2_PROCESS_FAILED_KIND) {
+        let failure = match kind {
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
+                BrowserProcessFailure::Renderer
+            }
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+                BrowserProcessFailure::Browser
+            }
+            // The browser restarts its helper processes on its own.
+            _ => return,
+        };
+        self.state.failure = Some(failure);
+        self.latest = Ok(self.state.clone());
+        let _ = self.wake.try_send(());
+    }
+
     fn note_document_event(&mut self, event: DocumentEvent) {
         match event {
             DocumentEvent::Source => {
@@ -124,6 +156,7 @@ enum Registration {
     Starting(i64),
     Completed(i64),
     Close(i64),
+    Failed(i64),
 }
 
 /// Coalesced native state consumed asynchronously on the controller's STA thread.
@@ -154,6 +187,7 @@ impl Drop for BrowserNavigationObserver {
                         self.webview.remove_NavigationCompleted(token)
                     }
                     Registration::Close(token) => self.webview.remove_WindowCloseRequested(token),
+                    Registration::Failed(token) => self.webview.remove_ProcessFailed(token),
                 };
             }
         }
@@ -234,6 +268,7 @@ impl BrowserPage {
                     args.NavigationId(&mut id)?;
                     let mut state = state.borrow_mut();
                     state.state.navigation = Some(BrowserNavigationStatus::Starting { id });
+                    state.state.failure = None;
                     state.publish(&webview, DocumentEvent::Other);
                 }
                 Ok(())
@@ -273,6 +308,18 @@ impl BrowserPage {
             self.webview
                 .add_WindowCloseRequested(&handler, &mut token)?;
             observer.registrations.push(Registration::Close(token));
+
+            let state = mailbox.clone();
+            let handler = ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
+                if let Some(args) = args {
+                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                    args.ProcessFailedKind(&mut kind)?;
+                    state.borrow_mut().publish_failure(kind);
+                }
+                Ok(())
+            }));
+            self.webview.add_ProcessFailed(&handler, &mut token)?;
+            observer.registrations.push(Registration::Failed(token));
         }
         mailbox
             .borrow_mut()

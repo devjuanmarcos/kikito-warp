@@ -14,9 +14,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS,
     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_3, ICoreWebView2_8,
-    ICoreWebView2CompositionController, ICoreWebView2Controller, ICoreWebView2Controller2,
-    ICoreWebView2Environment, ICoreWebView2Environment3, ICoreWebView2Environment5,
-    ICoreWebView2EnvironmentOptions, ICoreWebView2EnvironmentOptions6,
+    ICoreWebView2CompositionController, ICoreWebView2Controller, ICoreWebView2Environment,
+    ICoreWebView2Environment3, ICoreWebView2Environment5, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2EnvironmentOptions6,
 };
 use webview2_com::{
     BrowserProcessExitedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
@@ -51,9 +51,14 @@ pub use host::{BrowserHosting, NativeBrowserRuntime, NativePageOutcome};
 mod cursor;
 #[path = "browser_events.rs"]
 mod events;
-pub use events::{BrowserNavigationObserver, BrowserNavigationState, BrowserNavigationStatus};
+pub use events::{
+    BrowserNavigationObserver, BrowserNavigationState, BrowserNavigationStatus,
+    BrowserProcessFailure,
+};
 #[path = "browser_accelerators.rs"]
 mod accelerators;
+#[path = "browser_canvas.rs"]
+mod canvas;
 pub use accelerators::set_browser_accelerators;
 pub(super) use accelerators::set_event_proxy;
 
@@ -319,6 +324,10 @@ impl BrowserEnvironment {
         {
             log::warn!("App shortcuts are unavailable while a browser page has focus: {error:#}");
         }
+        let canvas = canvas::PageCanvas::new(&controller);
+        if let Err(error) = canvas.follow_documents(&webview) {
+            log::warn!("Pages keep the themed background once loaded: {error:#}");
+        }
         let page = BrowserPage {
             controller,
             webview,
@@ -332,6 +341,7 @@ impl BrowserEnvironment {
             layout_scale: Cell::new(None),
             controller_bounds: Cell::new(None),
             background: Cell::new(None),
+            canvas,
             first_frame: Cell::new(false),
             closed: Cell::new(false),
             _environment: self.clone(),
@@ -369,6 +379,7 @@ pub struct BrowserPage {
     controller_bounds: Cell<Option<RECT>>,
     /// The color last applied to the controller's default background.
     background: Cell<Option<ColorU>>,
+    canvas: Rc<canvas::PageCanvas>,
     /// The page composed a frame while its controller was shown. Until then a composed page stays
     /// out of the visual tree, because a fresh WebView2 surface holds stale or uninitialized
     /// pixels.
@@ -465,6 +476,7 @@ impl BrowserPage {
         };
         if !self.closed.get() {
             unsafe { self.controller.Close()? };
+            self.canvas.release();
             self.closed.set(true);
         }
         visibility.and(focus)
@@ -631,6 +643,17 @@ impl BrowserPage {
         unsafe { webview.IsDocumentPlayingAudio(&mut playing) }.is_ok() && playing.as_bool()
     }
 
+    /// Silences the page's audio, or lets it play again. Lasts as long as the page.
+    pub fn set_muted(&self, muted: bool) -> Result<()> {
+        anyhow::ensure!(!self.closed.get(), "browser page is closed");
+        let webview = self
+            .webview
+            .cast::<ICoreWebView2_8>()
+            .context("this WebView2 runtime cannot mute pages")?;
+        unsafe { webview.SetIsMuted(muted)? };
+        Ok(())
+    }
+
     /// The controller is shown but its content stays off screen until
     /// [`Self::reveal_after_first_frame`] sees a composed frame.
     pub fn awaits_first_frame(&self) -> bool {
@@ -684,8 +707,8 @@ impl BrowserPage {
         Ok(())
     }
 
-    /// Fills the frames WebView2 composes before a page paints (right after showing it, or while a
-    /// document loads), which otherwise flash white over the host UI.
+    /// Fills blank pages and the frames WebView2 composes before a page paints (right after showing
+    /// it, or while a document loads), which otherwise flash white over the host UI.
     pub fn set_background_color(&self, color: ColorU) -> Result<()> {
         anyhow::ensure!(!self.closed.get(), "browser page is closed");
         let color = opaque(color);
@@ -699,8 +722,7 @@ impl BrowserPage {
         self.send_devtools_command("Page.addScriptToEvaluateOnNewDocument", &new_documents)?;
         let current = serde_json::json!({ "expression": script }).to_string();
         self.send_devtools_command("Runtime.evaluate", &current)?;
-        let controller: ICoreWebView2Controller2 = self.controller.cast()?;
-        unsafe { controller.SetDefaultBackgroundColor(webview_color(color))? };
+        self.canvas.set_loading_color(color)?;
         self.background.set(Some(color));
         Ok(())
     }

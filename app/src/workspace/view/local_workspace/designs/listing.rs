@@ -1,7 +1,9 @@
 //! What the Designs panel lists and how it words it.
 
 use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
-use kikito_designs::{Catalog, Design, DesignKind, ProjectDesigns, fold, matches_project};
+use kikito_designs::{
+    Catalog, Design, DesignKind, ProjectDesigns, fold, matches_project, placeholder_title,
+};
 
 use crate::local_workspace::model::ProjectId;
 
@@ -175,7 +177,7 @@ pub(super) fn candidates(
         let pasted = catalog
             .find(&url)
             .cloned()
-            .or_else(|| Design::new(&url, &pasted_title(&url), DesignKind::Page, None));
+            .or_else(|| Design::new(&url, &placeholder_title(&url), DesignKind::Page, None));
         return group("Link colado", pasted.into_iter().collect())
             .into_iter()
             .collect();
@@ -199,12 +201,6 @@ pub(super) fn candidates(
     .into_iter()
     .flatten()
     .collect()
-}
-
-fn pasted_title(url: &str) -> String {
-    let id = url.rsplit('/').next().unwrap_or_default();
-    let short: String = id.chars().take(8).collect();
-    format!("Artefato {short}")
 }
 
 pub(super) fn subtitle(design: &Design, today: NaiveDate) -> String {

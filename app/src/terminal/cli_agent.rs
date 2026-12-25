@@ -466,7 +466,7 @@ impl CLIAgent {
         self.command_prefixes().contains(&basename)
             || match self {
                 // Personal shell wrappers commonly use names such as
-                // `codex-keener` and `claude-pessoal`.
+                // `codex-acmeco` and `claude-pessoal`.
                 CLIAgent::Codex => basename.starts_with("codex-"),
                 CLIAgent::Claude => basename.starts_with("claude-"),
                 _ => false,

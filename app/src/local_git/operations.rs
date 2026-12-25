@@ -26,16 +26,6 @@ pub(crate) enum PendingOperation {
 }
 
 impl PendingOperation {
-    /// The ref Git keeps while the operation is pending.
-    pub(super) fn head_ref(self) -> &'static str {
-        match self {
-            Self::Merge => "MERGE_HEAD",
-            Self::CherryPick => "CHERRY_PICK_HEAD",
-            Self::Revert => "REVERT_HEAD",
-            Self::Rebase => "REBASE_HEAD",
-        }
-    }
-
     fn command(self) -> &'static str {
         match self {
             Self::Merge => "merge",
@@ -51,66 +41,195 @@ pub(super) enum GitOperation {
     Status,
     DiscoverRepository,
     LocalBranches,
-    CheckoutBranch { branch: String },
-    ValidateBranchName { name: String },
-    CreateBranchFromRef { name: String, source: String },
-    RenameBranch { old: String, new: String },
-    ResolveReference { reference: String },
-    History { limit: usize },
-    MergeBase { left: String, right: String },
-    Stage { path: PathBuf },
+    CheckoutBranch {
+        branch: String,
+    },
+    ValidateBranchName {
+        name: String,
+    },
+    CreateBranchFromRef {
+        name: String,
+        source: String,
+    },
+    RenameBranch {
+        old: String,
+        new: String,
+    },
+    ResolveReference {
+        reference: String,
+    },
+    History {
+        limit: usize,
+    },
+    MergeBase {
+        left: String,
+        right: String,
+    },
+    Stage {
+        path: PathBuf,
+    },
     StageAll,
-    StagePaths { paths: Vec<PathBuf> },
-    Unstage { path: PathBuf },
-    DiscardWorktree { path: PathBuf, untracked: bool },
-    Commit { message: String, amend: bool },
+    /// Reads its paths from standard input: many paths don't fit in a Windows command line.
+    StagePaths,
+    Unstage {
+        paths: Vec<PathBuf>,
+    },
+    /// Drops paths from the index and keeps the files.
+    RemoveFromIndex {
+        path: PathBuf,
+    },
+    DiscardWorktree {
+        path: PathBuf,
+        untracked: bool,
+    },
+    Commit {
+        message: String,
+        amend: bool,
+    },
     UndoLastCommit,
     RevertLastCommit,
-    ApplyCachedPatch { reverse: bool },
-    Diff { path: PathBuf, kind: DiffKind },
-    Fetch { remote: String },
-    Pull { remote: String, branch: String },
-    Push { remote: String, branch: String },
+    ApplyCachedPatch {
+        reverse: bool,
+    },
+    Diff {
+        path: PathBuf,
+        kind: DiffKind,
+    },
+    Fetch {
+        remote: String,
+    },
+    Pull {
+        remote: String,
+        branch: String,
+    },
+    Push {
+        remote: String,
+        branch: String,
+    },
     RestoreAllWorktree,
     CleanUntracked,
-    DeleteBranch { branch: String, force: bool },
+    DeleteBranch {
+        branch: String,
+        force: bool,
+    },
     RemoteBranches,
-    CheckoutRemoteBranch { remote_branch: String },
-    MergeBranch { branch: String },
+    CheckoutRemoteBranch {
+        remote_branch: String,
+    },
+    MergeBranch {
+        branch: String,
+    },
     AbortPending(PendingOperation),
     ContinuePending(PendingOperation),
-    FetchPrune { remote: String },
+    FetchPrune {
+        remote: String,
+    },
     FetchAll,
-    PullRebase { remote: String, branch: String },
-    PushForceWithLease { remote: String, branch: String },
-    PushTags { remote: String },
-    CreateTag { name: String, commit: String },
-    DeleteTag { name: String },
-    DeleteRemoteBranch { remote: String, branch: String },
-    Rebase { onto: String },
-    CheckoutDetached { commit: String },
+    PullRebase {
+        remote: String,
+        branch: String,
+    },
+    PushForceWithLease {
+        remote: String,
+        branch: String,
+    },
+    PushTags {
+        remote: String,
+    },
+    CreateTag {
+        name: String,
+        commit: String,
+    },
+    DeleteTag {
+        name: String,
+    },
+    DeleteRemoteBranch {
+        remote: String,
+        branch: String,
+    },
+    Rebase {
+        onto: String,
+    },
+    CheckoutDetached {
+        commit: String,
+    },
     Remotes,
-    AddRemote { name: String, url: String },
-    RemoveRemote { name: String },
-    RemoteUrl { name: String },
-    StashPush { include_untracked: bool },
+    AddRemote {
+        name: String,
+        url: String,
+    },
+    RemoveRemote {
+        name: String,
+    },
+    RemoteUrl {
+        name: String,
+    },
+    StashPush {
+        include_untracked: bool,
+    },
     StashList,
-    StashApply { index: usize, pop: bool },
-    StashDrop { index: usize },
-    CherryPick { commit: String },
-    RevertCommit { commit: String },
-    CommitFiles { commit: String },
-    CommitMessage { commit: String },
-    CommitNumstat { commit: String },
-    CommitParents { commit: String },
-    ReadTreeEntry { revision: String, path: PathBuf },
-    ReadIndexEntry { path: PathBuf },
-    ReadBlob { object: String },
-    DiffRenames { before: String, after: String },
+    Movements {
+        branch: String,
+        limit: usize,
+    },
+    ResetKeep {
+        commit: String,
+    },
+    StashApply {
+        index: usize,
+        pop: bool,
+    },
+    StashDrop {
+        index: usize,
+    },
+    CherryPick {
+        commit: String,
+    },
+    RevertCommit {
+        commit: String,
+    },
+    CommitFiles {
+        commit: String,
+    },
+    CommitMessage {
+        commit: String,
+    },
+    CommitNumstat {
+        commit: String,
+    },
+    CommitParents {
+        commit: String,
+    },
+    ReadTreeEntry {
+        revision: String,
+        path: PathBuf,
+    },
+    ReadIndexEntry {
+        path: PathBuf,
+    },
+    ReadBlob {
+        object: String,
+    },
+    DiffRenames {
+        before: String,
+        after: String,
+    },
     ReadFileMode,
     ReadSymlinks,
-    ReadDiffAttribute { path: PathBuf },
-    ResolveConflict { path: PathBuf, theirs: bool },
+    ReadDiffAttribute {
+        path: PathBuf,
+    },
+    ResolveConflict {
+        path: PathBuf,
+        theirs: bool,
+    },
+    ResolveConflictAsDeleted {
+        path: PathBuf,
+    },
+    RebaseStateFolders,
+    BranchUpstream {
+        branch: String,
+    },
     Init,
 }
 
@@ -128,6 +247,7 @@ impl GitOperation {
             | Self::Remotes
             | Self::RemoteUrl { .. }
             | Self::StashList
+            | Self::Movements { .. }
             | Self::CommitFiles { .. }
             | Self::CommitMessage { .. }
             | Self::CommitNumstat { .. }
@@ -138,6 +258,8 @@ impl GitOperation {
             | Self::DiffRenames { .. }
             | Self::ReadFileMode
             | Self::ReadSymlinks
+            | Self::RebaseStateFolders
+            | Self::BranchUpstream { .. }
             | Self::ReadDiffAttribute { .. } => OperationKind::LocalRead,
             Self::Diff { .. } => OperationKind::LocalRead,
             Self::Stage { .. }
@@ -145,8 +267,9 @@ impl GitOperation {
             | Self::CreateBranchFromRef { .. }
             | Self::RenameBranch { .. }
             | Self::StageAll
-            | Self::StagePaths { .. }
+            | Self::StagePaths
             | Self::Unstage { .. }
+            | Self::RemoveFromIndex { .. }
             | Self::DiscardWorktree { .. }
             | Self::Commit { .. }
             | Self::UndoLastCommit
@@ -166,11 +289,13 @@ impl GitOperation {
             | Self::AddRemote { .. }
             | Self::RemoveRemote { .. }
             | Self::StashPush { .. }
+            | Self::ResetKeep { .. }
             | Self::StashApply { .. }
             | Self::StashDrop { .. }
             | Self::CherryPick { .. }
             | Self::RevertCommit { .. }
             | Self::ResolveConflict { .. }
+            | Self::ResolveConflictAsDeleted { .. }
             | Self::Init => OperationKind::LocalWrite,
             Self::Fetch { .. }
             | Self::Pull { .. }
@@ -295,6 +420,7 @@ impl GitOperation {
                 "log".into(),
                 // The stash's internal commits aren't history, like in VS Code's graph.
                 "--exclude=refs/stash".into(),
+                "--exclude=refs/kikito/*".into(),
                 "--all".into(),
                 "--date-order".into(),
                 "--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%D".into(),
@@ -306,14 +432,22 @@ impl GitOperation {
             }
             Self::Stage { path } => vec!["add".into(), "--".into(), literal_pathspec(path)],
             Self::StageAll => vec!["add".into(), "--all".into(), "--".into(), ".".into()],
-            Self::StagePaths { paths } => {
-                let mut arguments = vec!["add".into(), "--".into()];
+            Self::StagePaths => vec![
+                "add".into(),
+                "--pathspec-from-file=-".into(),
+                "--pathspec-file-nul".into(),
+            ],
+            Self::Unstage { paths } => {
+                let mut arguments = vec!["restore".into(), "--staged".into(), "--".into()];
                 arguments.extend(paths.iter().map(|path| literal_pathspec(path)));
                 arguments
             }
-            Self::Unstage { path } => vec![
-                "restore".into(),
-                "--staged".into(),
+            Self::RemoveFromIndex { path } => vec![
+                "rm".into(),
+                "--cached".into(),
+                "-r".into(),
+                "-f".into(),
+                "--quiet".into(),
                 "--".into(),
                 literal_pathspec(path),
             ],
@@ -426,6 +560,8 @@ impl GitOperation {
             Self::PushForceWithLease { remote, branch } => vec![
                 "push".into(),
                 "--force-with-lease".into(),
+                // A fetch moves the lease; this still refuses commits never merged locally.
+                "--force-if-includes".into(),
                 remote.clone(),
                 branch.clone(),
             ],
@@ -455,10 +591,23 @@ impl GitOperation {
                 }
                 arguments
             }
+            Self::Movements { branch, limit } => vec![
+                "log".into(),
+                "--walk-reflogs".into(),
+                "-z".into(),
+                format!("--max-count={limit}"),
+                "--date=unix".into(),
+                "--format=%H%x00%gd%x00%gs".into(),
+                format!("refs/heads/{branch}"),
+                "--".into(),
+            ],
+            Self::ResetKeep { commit } => {
+                vec!["reset".into(), "--keep".into(), commit.clone()]
+            }
             Self::StashList => vec![
                 "stash".into(),
                 "list".into(),
-                "--format=%gd%x00%s%x00%cI".into(),
+                "--format=%gd%x00%s%x00%cI%x00%H".into(),
             ],
             Self::StashApply { index, pop } => vec![
                 "stash".into(),
@@ -476,6 +625,7 @@ impl GitOperation {
                 "show".into(),
                 "--no-color".into(),
                 "--name-status".into(),
+                "-z".into(),
                 "--format=".into(),
                 commit.clone(),
             ],
@@ -484,6 +634,25 @@ impl GitOperation {
                 if *theirs { "--theirs" } else { "--ours" }.into(),
                 "--".into(),
                 literal_pathspec(path),
+            ],
+            Self::ResolveConflictAsDeleted { path } => vec![
+                "rm".into(),
+                "-f".into(),
+                "--quiet".into(),
+                "--".into(),
+                literal_pathspec(path),
+            ],
+            Self::RebaseStateFolders => vec![
+                "rev-parse".into(),
+                "--git-path".into(),
+                "rebase-merge".into(),
+                "--git-path".into(),
+                "rebase-apply".into(),
+            ],
+            Self::BranchUpstream { branch } => vec![
+                "for-each-ref".into(),
+                "--format=%(upstream:remotename)%00%(upstream:remoteref)".into(),
+                format!("refs/heads/{branch}"),
             ],
             Self::Init => vec!["init".into()],
         }
@@ -512,8 +681,10 @@ impl GitOperation {
             Self::MergeBase { .. } => "comparar referências locais",
             Self::Stage { .. } => "preparar o arquivo",
             Self::StageAll => "preparar todas as alterações",
-            Self::StagePaths { .. } => "preparar as alterações selecionadas",
-            Self::Unstage { .. } => "retirar o arquivo da preparação",
+            Self::StagePaths => "preparar as alterações selecionadas",
+            Self::Unstage { .. } | Self::RemoveFromIndex { .. } => {
+                "retirar o arquivo da preparação"
+            }
             Self::DiscardWorktree { .. } => "descartar as alterações selecionadas",
             Self::Commit { .. } => "criar o commit local",
             Self::UndoLastCommit => "desfazer o último commit local",
@@ -553,16 +724,32 @@ impl GitOperation {
             Self::RemoteUrl { .. } => "ler o endereço do remoto",
             Self::StashPush { .. } => "guardar as alterações no stash",
             Self::StashList => "listar os stashes",
+            Self::Movements { .. } => "listar os movimentos da branch",
+            Self::ResetKeep { .. } => "voltar a branch",
             Self::StashApply { pop: false, .. } => "aplicar o stash",
             Self::StashApply { pop: true, .. } => "aplicar e remover o stash",
             Self::StashDrop { .. } => "descartar o stash",
             Self::CherryPick { .. } => "aplicar o commit (cherry-pick)",
             Self::RevertCommit { .. } => "reverter o commit",
             Self::CommitFiles { .. } => "listar os arquivos do commit",
-            Self::ResolveConflict { .. } => "resolver o conflito do arquivo",
+            Self::ResolveConflict { .. } | Self::ResolveConflictAsDeleted { .. } => {
+                "resolver o conflito do arquivo"
+            }
+            Self::RebaseStateFolders => "verificar se há um rebase em andamento",
+            Self::BranchUpstream { .. } => "identificar a branch remota acompanhada",
             Self::Init => "inicializar o repositório",
         }
     }
+}
+
+/// Standard input of `StagePaths`.
+pub(super) fn pathspec_input(paths: &[PathBuf]) -> Vec<u8> {
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(literal_pathspec(path).as_bytes());
+        input.push(0);
+    }
+    input
 }
 
 fn literal_pathspec(path: &Path) -> String {
@@ -572,6 +759,9 @@ fn literal_pathspec(path: &Path) -> String {
         format!(":(literal){}", path.to_string_lossy())
     }
 }
+
+/// `LANGUAGE` keeps messages in English, which `classify_failure` reads.
+const GIT_ENVIRONMENT: [(&str, &str); 2] = [("GIT_OPTIONAL_LOCKS", "0"), ("LANGUAGE", "en")];
 
 pub(super) async fn execute(
     repository: &Path,
@@ -590,7 +780,7 @@ pub(super) async fn execute_bytes(
     let mut git_arguments = vec!["-c".to_owned(), "diff.autoRefreshIndex=false".to_owned()];
     git_arguments.extend(arguments.iter().cloned());
     let argument_refs = git_arguments.iter().map(String::as_str).collect::<Vec<_>>();
-    let env = [("GIT_OPTIONAL_LOCKS", "0")];
+    let env = GIT_ENVIRONMENT;
     let output = warp_util::git::run_git_command_output(repository, &argument_refs, &env)
         .await
         .map_err(|_| GitError::GitUnavailable)?;
@@ -616,7 +806,7 @@ pub(super) async fn execute_with_input(
     let mut git_arguments = vec!["-c".to_owned(), "diff.autoRefreshIndex=false".to_owned()];
     git_arguments.extend(arguments);
     let argument_refs = git_arguments.iter().map(String::as_str).collect::<Vec<_>>();
-    let env = [("GIT_OPTIONAL_LOCKS", "0")];
+    let env = GIT_ENVIRONMENT;
     let output =
         warp_util::git::run_git_command_with_input(repository, &argument_refs, &env, input)
             .await
@@ -641,9 +831,22 @@ pub(super) fn classify_failure(stderr: &[u8]) -> CommandFailure {
         || stderr.contains("bad revision")
     {
         CommandFailure::MissingReference
+    } else if stderr.contains("[rejected]") || stderr.contains("[remote rejected]") {
+        if stderr.contains("fetch first")
+            || stderr.contains("non-fast-forward")
+            || stderr.contains("stale info")
+            || stderr.contains("remote ref updated since checkout")
+        {
+            CommandFailure::RemoteAhead
+        } else {
+            CommandFailure::Other
+        }
     } else if stderr.contains("conflict") || stderr.contains("unmerged") {
         CommandFailure::Conflict
-    } else if stderr.contains("local changes") || stderr.contains("would be overwritten") {
+    } else if stderr.contains("local changes")
+        || stderr.contains("would be overwritten")
+        || stderr.contains("not uptodate")
+    {
         CommandFailure::DirtyWorktree
     } else if stderr.contains("permission denied") || stderr.contains("access is denied") {
         CommandFailure::PermissionDenied

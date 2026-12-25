@@ -131,6 +131,15 @@ impl BrowserView {
             BrowserAction::CloseResponsiveQuickMenu => self.responsive_quick_open = false,
             BrowserAction::ResponsiveOff => self.set_responsive_enabled(false, ctx),
             BrowserAction::NewTab
+            | BrowserAction::OpenTabMenu(_)
+            | BrowserAction::ReloadTab(_)
+            | BrowserAction::DuplicateTab(_)
+            | BrowserAction::PinTab(..)
+            | BrowserAction::MuteTab(..)
+            | BrowserAction::CopyAddress(_)
+            | BrowserAction::OpenTabExternal(_)
+            | BrowserAction::CloseTabs(..)
+            | BrowserAction::RestoreTab
             | BrowserAction::SelectTab(_)
             | BrowserAction::CloseTab(_)
             | BrowserAction::SelectGroup(_)
@@ -395,6 +404,7 @@ impl BrowserView {
             .collect();
         self.splits.retain_existing(|tab| open.contains(&tab));
         self.panels.retain(|tab, _| open.contains(tab));
+        self.tab_menu = self.tab_menu.filter(|tab| open.contains(tab));
         self.responsive.retain(|tab, _| open.contains(tab));
         self.emulation
             .borrow_mut()
@@ -478,6 +488,15 @@ impl BrowserView {
                 }
             }
             BrowserAction::NewTab
+            | BrowserAction::OpenTabMenu(_)
+            | BrowserAction::ReloadTab(_)
+            | BrowserAction::DuplicateTab(_)
+            | BrowserAction::PinTab(..)
+            | BrowserAction::MuteTab(..)
+            | BrowserAction::CopyAddress(_)
+            | BrowserAction::OpenTabExternal(_)
+            | BrowserAction::CloseTabs(..)
+            | BrowserAction::RestoreTab
             | BrowserAction::SelectTab(_)
             | BrowserAction::CloseTab(_)
             | BrowserAction::SelectGroup(_)

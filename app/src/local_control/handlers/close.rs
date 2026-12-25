@@ -76,9 +76,14 @@ pub(crate) fn tab_close(
                 vec![workspace.active_tab_index()]
             }
             TabCloseMode::Others => (0..tab_count)
-                .filter(|index| *index != selected_index)
+                .filter(|index| {
+                    *index != selected_index
+                        && workspace.tabs_share_local_project(*index, selected_index, ctx)
+                })
                 .collect(),
-            TabCloseMode::RightOf => ((selected_index + 1)..tab_count).collect(),
+            TabCloseMode::RightOf => ((selected_index + 1)..tab_count)
+                .filter(|index| workspace.tabs_share_local_project(*index, selected_index, ctx))
+                .collect(),
         };
         if tab_indices.is_empty() {
             return Ok(true);

@@ -5,6 +5,7 @@ pub(crate) mod docker;
 mod settings;
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use chrono::{DateTime, TimeZone};
 
@@ -14,6 +15,21 @@ pub(crate) use settings::{ContainerLinks, ContainersSettings};
 
 /// Log lines kept for the selected container; older lines scroll out.
 pub(crate) const LOG_BUFFER_LINES: usize = 2000;
+
+/// A followed log that ends sooner than this on a running container cannot be read right now, as
+/// with the `none` log driver.
+pub(crate) const LOG_QUICK_END: Duration = Duration::from_secs(2);
+
+/// Wait before following a running container's logs again, after they ended right away
+/// `quick_ends` times in a row.
+pub(crate) fn log_retry_delay(quick_ends: u32) -> Duration {
+    match quick_ends {
+        0 => Duration::ZERO,
+        1 => Duration::from_secs(10),
+        2 => Duration::from_secs(30),
+        3.. => Duration::from_secs(60),
+    }
+}
 
 /// `docker ps` columns, tab separated, in the order [`parse_ps_line`] reads them.
 pub(crate) const PS_FORMAT: &str = "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t\
@@ -596,13 +612,9 @@ pub(crate) fn is_error_line(line: &str) -> bool {
         .any(|needle| line.contains(needle))
 }
 
-/// Log lines matching the panel's filter: a case-insensitive regex, or plain text when the
-/// filter is not a valid regex.
-pub(crate) fn filter_log_lines<'a>(
-    lines: impl IntoIterator<Item = &'a String>,
-    filter: &str,
-    errors_only: bool,
-) -> Vec<&'a str> {
+/// Whether a log line passes a filter: a case-insensitive regex, or plain text when the filter is
+/// not a valid regex.
+pub(crate) fn log_matcher(filter: &str, errors_only: bool) -> impl Fn(&str) -> bool + use<> {
     let filter = filter.trim();
     let regex = (!filter.is_empty())
         .then(|| {
@@ -613,17 +625,25 @@ pub(crate) fn filter_log_lines<'a>(
         })
         .flatten();
     let lowered = filter.to_lowercase();
+    move |line| {
+        (!errors_only || is_error_line(line))
+            && match &regex {
+                Some(regex) => regex.is_match(line),
+                None => lowered.is_empty() || line.to_lowercase().contains(&lowered),
+            }
+    }
+}
+
+pub(crate) fn filter_log_lines<'a>(
+    lines: impl IntoIterator<Item = &'a String>,
+    filter: &str,
+    errors_only: bool,
+) -> Vec<&'a str> {
+    let matches = log_matcher(filter, errors_only);
     lines
         .into_iter()
-        .filter(|line| !errors_only || is_error_line(line))
-        .filter(|line| {
-            filter.is_empty()
-                || match &regex {
-                    Some(regex) => regex.is_match(line),
-                    None => line.to_lowercase().contains(&lowered),
-                }
-        })
         .map(String::as_str)
+        .filter(|line| matches(line))
         .collect()
 }
 
@@ -655,8 +675,26 @@ pub(crate) fn classify_failure(stderr: &str) -> FailureKind {
     }
 }
 
+/// The host address in "0.0.0.0:5432", "0.0.0.0:5432/tcp" or "[::]:5432:172.17.0.2:5432/tcp".
+fn host_address(binding: &str) -> Option<String> {
+    let port_start = match binding.find("]:") {
+        Some(end) => end + 2,
+        None => binding.find(':')? + 1,
+    };
+    let digits = binding[port_start..]
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    (digits > 0).then(|| binding[..port_start + digits].to_owned())
+}
+
 fn port_in_use(stderr: &str) -> Option<String> {
-    let lower = stderr.to_lowercase();
+    // Only ASCII case changes, so offsets found here are valid in `stderr`.
+    let lower = stderr.to_ascii_lowercase();
+    if let Some((_, rest)) = lower.split_once("failed to bind host port ") {
+        let rest = rest.strip_prefix("for ").unwrap_or(rest);
+        return host_address(rest.split_whitespace().next()?);
+    }
     if let Some(start) = lower.find("bind for ") {
         let rest = &stderr[start + "bind for ".len()..];
         let address = rest.split_whitespace().next()?;
@@ -689,6 +727,19 @@ pub(crate) fn port_of_address(address: &str) -> &str {
     address.rsplit(':').next().unwrap_or(address)
 }
 
+/// Whether a published host port, which may be a range such as "8000-8005", includes `port`.
+fn includes_port(published: &str, port: &str) -> bool {
+    if published == port {
+        return true;
+    }
+    let number = |text: &str| text.parse::<u16>().ok();
+    published
+        .split_once('-')
+        .and_then(|(first, last)| Some(number(first)?..=number(last)?))
+        .zip(number(port))
+        .is_some_and(|(range, port)| range.contains(&port))
+}
+
 /// Another active container publishing the same host port, which is the usual cause of a
 /// [`FailureKind::PortInUse`].
 pub(crate) fn container_holding_port<'a>(
@@ -703,7 +754,7 @@ pub(crate) fn container_holding_port<'a>(
                 .container
                 .ports
                 .iter()
-                .any(|published| published.host_port == port)
+                .any(|published| includes_port(&published.host_port, port))
     })
 }
 

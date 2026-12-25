@@ -24,10 +24,17 @@ pub(crate) struct RepositoryStatus {
 
 impl RepositoryStatus {
     pub(crate) fn discardable_paths(&self, include_untracked: bool) -> Vec<(String, bool)> {
-        let conflicted = self.conflicted.iter().map(|file| file.path.as_str()).collect::<HashSet<_>>();
-        let mut paths = self.unstaged.iter()
+        let conflicted = self
+            .conflicted
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<HashSet<_>>();
+        let mut paths = self
+            .unstaged
+            .iter()
             .filter(|file| !conflicted.contains(file.path.as_str()))
-            .map(|file| (file.path.clone(), false)).collect::<Vec<_>>();
+            .map(|file| (file.path.clone(), false))
+            .collect::<Vec<_>>();
         if include_untracked {
             paths.extend(self.untracked.iter().map(|file| (file.path.clone(), true)));
         }
@@ -161,6 +168,11 @@ pub(super) fn parse_porcelain_v2(output: &str) -> Result<RepositoryStatus, GitEr
                 };
                 if status_pair != '.' {
                     status.staged.push(file.clone());
+                }
+                // `git add -N` leaves an empty index entry, so restoring the file would empty it.
+                if status_pair == '.' && worktree == 'A' {
+                    status.untracked.push(file);
+                    continue;
                 }
                 if worktree != '.' {
                     status.unstaged.push(file.clone());

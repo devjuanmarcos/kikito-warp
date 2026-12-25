@@ -4,18 +4,22 @@ use warp_core::ui::Icon;
 use warp_core::ui::theme::Fill;
 use warpui::elements::new_scrollable::{ScrollableAppearance, SingleAxisConfig};
 use warpui::elements::{
-    Border, ChildView, Container, Element, Expanded, Fill as ElementFill, NewScrollable,
-    ParentElement, ScrollbarWidth,
+    Border, ChildView, Container, Element, Expanded, Fill as ElementFill, MainAxisAlignment,
+    NewScrollable, ParentElement, ScrollbarWidth, Shrinkable,
 };
 use warpui::{AppContext, SingletonEntity};
 
 use super::format;
 use super::view::{ApiClientAction, ApiClientView, Exchange, ResponseTab, now};
 use super::view_style::{
-    ButtonKind, ERROR_TEXT, PASS_TEXT, button, column, fixed_height, icon, icon_button, label,
-    mono, overline, paragraph, radius, rgb, row, spacer, status_colors, strong, tab,
+    ButtonKind, ERROR_TEXT, PASS_TEXT, button, by_width, column, fixed_height, icon, icon_button,
+    label, mono, overline, paragraph, radius, rgb, row, spacer, status_colors, strong, tab,
+    wrapping_row,
 };
 use crate::appearance::Appearance;
+
+/// Below this width the header leaves out the time and the tabs may take two lines.
+const NARROW_RESPONSE: f32 = 640.;
 
 impl ApiClientView {
     pub(super) fn render_response(&self, app: &AppContext) -> Box<dyn Element> {
@@ -23,7 +27,11 @@ impl ApiClientView {
         let theme = appearance.theme();
         let exchange = self.current_exchange();
         let mut content = column();
-        content.add_child(self.response_header(appearance, exchange));
+        content.add_child(by_width(
+            NARROW_RESPONSE,
+            self.response_header(appearance, exchange, true),
+            self.response_header(appearance, exchange, false),
+        ));
         let body: Box<dyn Element> = match exchange {
             _ if self.is_sending() => centered_message(
                 appearance,
@@ -43,7 +51,11 @@ impl ApiClientView {
             }) => error_panel(appearance, message),
             Some(exchange @ Exchange { result: Ok(_), .. }) => {
                 let mut inner = column();
-                inner.add_child(self.response_tabs(appearance, exchange));
+                inner.add_child(by_width(
+                    NARROW_RESPONSE,
+                    self.response_tabs(appearance, exchange, true),
+                    self.response_tabs(appearance, exchange, false),
+                ));
                 inner.add_child(
                     Expanded::new(1., self.response_tab_body(appearance, exchange)).finish(),
                 );
@@ -60,6 +72,7 @@ impl ApiClientView {
         &self,
         appearance: &Appearance,
         exchange: Option<&Exchange>,
+        narrow: bool,
     ) -> Box<dyn Element> {
         let theme = appearance.theme();
         let sub = theme.sub_text_color(theme.background());
@@ -89,23 +102,29 @@ impl ApiClientView {
                 11.,
                 sub,
             ));
-            bar.add_child(mono(
-                appearance,
-                format::size(response.body.len()),
-                11.,
-                sub,
-            ));
-            bar.add_child(label(
-                appearance,
-                format!("{} · {}", format::relative_time(now(), *at), environment),
-                11.,
-                theme.hint_text_color(theme.background()),
-            ));
+            bar.add_child(mono(appearance, format::body_size(response), 11., sub));
+            if !narrow {
+                bar.add_child(label(
+                    appearance,
+                    format!("{} · {}", format::relative_time(now(), *at), environment),
+                    11.,
+                    theme.hint_text_color(theme.background()),
+                ));
+            }
         }
-        bar.add_child(spacer());
-        if let Some(toast) = &self.toast {
-            bar.add_child(
-                Container::new(label(
+        let mut below = None;
+        match &self.toast {
+            Some(toast) if narrow => {
+                below = Some(paragraph(
+                    appearance,
+                    toast.clone(),
+                    11.,
+                    theme.main_text_color(theme.surface_2()),
+                ));
+                bar.add_child(spacer());
+            }
+            Some(toast) => {
+                let toast = Container::new(label(
                     appearance,
                     toast.clone(),
                     11.,
@@ -117,8 +136,13 @@ impl ApiClientView {
                 .with_padding_bottom(3.)
                 .with_background(theme.surface_2())
                 .with_corner_radius(radius(4.))
-                .finish(),
-            );
+                .finish();
+                let toast = row()
+                    .with_main_axis_alignment(MainAxisAlignment::End)
+                    .with_child(Shrinkable::new(1., toast).finish());
+                bar.add_child(Expanded::new(1., toast.finish()).finish());
+            }
+            None => bar.add_child(spacer()),
         }
         if matches!(exchange, Some(Exchange { result: Ok(_), .. })) {
             bar.add_child(icon_button(
@@ -131,7 +155,7 @@ impl ApiClientView {
             bar.add_child(button(
                 appearance,
                 ("response-chat", 0),
-                "Enviar para o chat",
+                if narrow { "" } else { "Enviar para o chat" },
                 Some(Icon::AgentMode),
                 ButtonKind::Outline,
                 24.,
@@ -139,14 +163,31 @@ impl ApiClientView {
                 ApiClientAction::DeliverToChat,
             ));
         }
-        Container::new(fixed_height(bar.finish(), 38.))
+        let mut content = column();
+        content.add_child(fixed_height(bar.finish(), 38.));
+        if let Some(toast) = below {
+            content.add_child(
+                Container::new(toast)
+                    .with_uniform_padding(6.)
+                    .with_margin_bottom(8.)
+                    .with_background(theme.surface_2())
+                    .with_corner_radius(radius(4.))
+                    .finish(),
+            );
+        }
+        Container::new(content.finish())
             .with_padding_left(16.)
             .with_padding_right(12.)
             .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
             .finish()
     }
 
-    fn response_tabs(&self, appearance: &Appearance, exchange: &Exchange) -> Box<dyn Element> {
+    fn response_tabs(
+        &self,
+        appearance: &Appearance,
+        exchange: &Exchange,
+        narrow: bool,
+    ) -> Box<dyn Element> {
         let theme = appearance.theme();
         let Ok(response) = &exchange.result else {
             return row().finish();
@@ -179,9 +220,9 @@ impl ApiClientView {
             (ResponseTab::Tests, "Testes", tests_badge),
             (ResponseTab::Timeline, "Linha do tempo", None),
         ];
-        let mut bar = row();
+        let mut items: Vec<Box<dyn Element>> = Vec::new();
         for (index, (response_tab, text, badge)) in tabs.into_iter().enumerate() {
-            bar.add_child(tab(
+            items.push(tab(
                 appearance,
                 ("response-tab", index as u64),
                 text,
@@ -190,10 +231,11 @@ impl ApiClientView {
                 ApiClientAction::SelectResponseTab(response_tab),
             ));
         }
-        bar.add_child(spacer());
-        if self.response_tab == ResponseTab::Body && format::pretty_json(&response.text()).is_some()
-        {
-            bar.add_child(button(
+        if !narrow {
+            items.push(spacer());
+        }
+        if self.response_tab == ResponseTab::Body && exchange.is_json {
+            items.push(button(
                 appearance,
                 ("response-pretty", 0),
                 "Formatado",
@@ -207,7 +249,7 @@ impl ApiClientView {
                 self.raw_body,
                 ApiClientAction::ToggleRawBody,
             ));
-            bar.add_child(
+            items.push(
                 Container::new(button(
                     appearance,
                     ("response-raw", 0),
@@ -226,7 +268,12 @@ impl ApiClientView {
                 .finish(),
             );
         }
-        Container::new(bar.finish())
+        let bar = if narrow {
+            wrapping_row().with_children(items).finish()
+        } else {
+            row().with_children(items).finish()
+        };
+        Container::new(bar)
             .with_padding_left(16.)
             .with_padding_right(12.)
             .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
@@ -267,13 +314,14 @@ impl ApiClientView {
             };
             let mut line = row().with_spacing(8.);
             line.add_child(icon(glyph, color, 13.));
-            line.add_child(mono(
+            let assertion = mono(
                 appearance,
                 result.label.clone(),
                 12.,
                 theme.main_text_color(theme.background()),
-            ));
+            );
             if let Some(detail) = &result.detail {
+                line.add_child(Shrinkable::new(1., assertion).finish());
                 line.add_child(
                     Expanded::new(
                         1.,
@@ -287,7 +335,7 @@ impl ApiClientView {
                     .finish(),
                 );
             } else {
-                line.add_child(spacer());
+                line.add_child(Expanded::new(1., assertion).finish());
             }
             list.add_child(fixed_height(line.finish(), 22.));
         }

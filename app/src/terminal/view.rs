@@ -550,6 +550,7 @@ use crate::workflows::WorkflowSelectionSource;
 use crate::workflows::workflow::Workflow;
 use crate::workspace::sync_inputs::SyncedInputState;
 use crate::workspace::view::cloud_agent_capacity_modal::CloudAgentCapacityModalVariant;
+use crate::workspace::view::{ConversationEvent, ConversationView};
 use crate::workspace::{
     CommandSearchOptions, ForkAIConversationParams, ForkFromExchange,
     ForkedConversationDestination, OneTimeModalModel, ToastStack, WorkspaceAction,
@@ -2633,6 +2634,8 @@ pub struct TerminalView {
     /// next `AfterBlockCompleted`, at which point `Event::PendingCommandCompleted`
     /// is emitted so subscribers know the command has finished.
     awaiting_pending_command_completion: bool,
+    /// Block whose command last received a Ctrl+C.
+    interrupted_block: Option<BlockId>,
     /// Commands that should run as separate blocks after the active pending
     /// command finishes successfully.
     pending_command_queue: VecDeque<String>,
@@ -2913,6 +2916,8 @@ pub struct TerminalView {
     cli_subagent_views: HashMap<BlockId, ViewHandle<CLISubagentView>>,
     cli_subagent_controller: ModelHandle<CLISubagentController>,
     use_agent_footer: ViewHandle<UseAgentToolbar>,
+    /// Chat reading of the Claude session that runs in this terminal.
+    conversation: ViewHandle<ConversationView>,
 
     agent_view_controller: ModelHandle<AgentViewController>,
     agent_view_back_button: ViewHandle<ActionButton>,
@@ -4332,6 +4337,10 @@ impl TerminalView {
                 ctx,
             )
         });
+        let conversation = ctx.add_typed_action_view(|_| ConversationView::new(model.clone()));
+        ctx.subscribe_to_view(&conversation, |me, _, event, ctx| {
+            me.handle_conversation_event(event, ctx)
+        });
         let orchestration_pill_bar = ctx.add_typed_action_view(|ctx| {
             OrchestrationPillBar::new(agent_view_controller.clone(), ctx)
         });
@@ -4425,6 +4434,7 @@ impl TerminalView {
             bootstrap_start: None,
             is_login_shell_bootstrapped: false,
             awaiting_pending_command_completion: false,
+            interrupted_block: None,
             pending_command_queue: Default::default(),
             enter_agent_view_after_pending_commands: false,
             slow_bootstrap_banner,
@@ -4523,6 +4533,7 @@ impl TerminalView {
             cli_subagent_views: Default::default(),
             cli_subagent_controller,
             use_agent_footer: use_agent_button_bar,
+            conversation,
             agent_view_controller,
             agent_view_back_button,
             orchestration_pill_bar,
@@ -10078,6 +10089,7 @@ impl TerminalView {
         }
 
         let bytes = data.into();
+        self.note_interrupt(&bytes);
         let bytes_vec = bytes.to_vec();
         self.clear_selected_blocks(ctx);
         self.update_scroll_position_locking(ScrollPositionUpdate::AfterWriteUserBytesToPty, ctx);
@@ -10107,8 +10119,35 @@ impl TerminalView {
                 ScrollPositionUpdate::AfterWriteUserBytesToPty,
                 ctx,
             );
+            self.note_interrupt(&characters);
             self.write_to_pty(characters, ctx);
         }
+    }
+
+    fn note_interrupt(&mut self, bytes: &[u8]) {
+        if bytes == [escape_sequences::C0::ETX] {
+            let block = self.model.lock().block_list().active_block_id().clone();
+            self.interrupted_block = Some(block);
+        }
+    }
+
+    /// Whether the user sent Ctrl+C to the command of `block`. The exit code alone does not tell:
+    /// on Windows, an interrupted program may end with any code.
+    pub(crate) fn was_interrupted(&self, block: &BlockId) -> bool {
+        self.interrupted_block.as_ref() == Some(block)
+    }
+
+    /// Whether a command can be run without disturbing what the user does here.
+    pub(crate) fn is_free(&self, ctx: &AppContext) -> bool {
+        !self.has_pending_command_or_awaiting_completion(ctx)
+            && !self.is_long_running()
+            && self.input.as_ref(ctx).buffer_text(ctx).is_empty()
+    }
+
+    /// Runs each command as its own block, stopping at the first that fails.
+    pub(crate) fn run_commands(&mut self, commands: Vec<String>, ctx: &mut ViewContext<Self>) {
+        self.set_pending_command_queue(commands, ctx);
+        self.execute_pending_command((), ctx);
     }
 
     /// Report user input to the terminal's typeahead model as potential typeahead.
@@ -14344,6 +14383,7 @@ impl TerminalView {
             )
         {
             self.update_git_status_subscription(ctx);
+            self.update_conversation_source(ctx);
         }
 
         let CLIAgentSessionsModelEvent::StatusChanged {
@@ -14387,7 +14427,7 @@ impl TerminalView {
                         && s.supports_rich_status()
                         && s.should_auto_toggle_input
                 });
-            if should_auto_toggle_input {
+            if should_auto_toggle_input && !self.is_showing_conversation(ctx) {
                 match status {
                     CLIAgentSessionStatus::Blocked { .. } => {
                         // Auto-close rich input when the agent is blocked
@@ -14444,6 +14484,59 @@ impl TerminalView {
             Some(NotificationAgentVariant::CLIAgent(*agent)),
             ctx,
         );
+    }
+
+    fn is_showing_conversation(&self, app: &AppContext) -> bool {
+        self.conversation.as_ref(app).is_chat()
+    }
+
+    /// Process of the shell where a local Claude session runs.
+    pub(crate) fn claude_shell(&self, app: &AppContext) -> Option<u32> {
+        self.conversation.as_ref(app).shell()
+    }
+
+    /// Follows the local Claude session of this terminal, if there is one.
+    fn update_conversation_source(&mut self, ctx: &mut ViewContext<Self>) {
+        let runs_claude = CLIAgentSessionsModel::as_ref(ctx)
+            .session(self.view_id)
+            .is_some_and(|session| session.agent == CLIAgent::Claude && !session.is_remote());
+        let shell = runs_claude
+            .then(|| {
+                self.model
+                    .lock()
+                    .shell_process_info()
+                    .map(|shell| shell.pid)
+            })
+            .flatten();
+        self.conversation
+            .update(ctx, |conversation, ctx| conversation.set_shell(shell, ctx));
+        ctx.notify();
+    }
+
+    fn handle_conversation_event(
+        &mut self,
+        event: &ConversationEvent,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        match event {
+            ConversationEvent::ChatShown(true) => {
+                self.open_cli_agent_rich_input(CLIAgentInputEntrypoint::FooterButton, ctx);
+            }
+            ConversationEvent::ChatShown(false) => {
+                self.close_cli_agent_rich_input(CLIAgentRichInputCloseReason::Manual, ctx);
+            }
+            ConversationEvent::Submit(text) => {
+                self.submit_text_to_cli_agent_pty(text.clone(), ctx);
+            }
+            ConversationEvent::Interrupt => {
+                self.write_user_bytes_to_pty(vec![0x1b], ctx);
+            }
+            ConversationEvent::Press(keys) => {
+                self.write_user_bytes_to_pty(keys.clone(), ctx);
+            }
+            ConversationEvent::Attach(paths) => self.attach_to_conversation(paths, ctx),
+        }
+        ctx.notify();
     }
 
     /// Handles the initialization of a session within this terminal pane.
@@ -25318,6 +25411,18 @@ impl TerminalView {
         &self.content_element_position_id
     }
 
+    /// Clicks on the output are measured from the output itself, which starts below the input when
+    /// the input is pinned to the top.
+    fn context_menu_position_in_output(&self, position: Vector2F) -> OffsetPositioning {
+        OffsetPositioning::offset_from_save_position_element(
+            self.content_element_position_id.as_str(),
+            position,
+            PositionedElementOffsetBounds::WindowByPosition,
+            PositionedElementAnchor::TopLeft,
+            ChildAnchor::TopLeft,
+        )
+    }
+
     fn render_alt_screen_element(
         &self,
         app: &AppContext,
@@ -29141,6 +29246,18 @@ impl View for TerminalView {
 
         let appearance = Appearance::as_ref(app);
         let semantic_selection = SemanticSelection::as_ref(app);
+        if self.is_showing_conversation(app) {
+            // The grid keeps its size while hidden, so Claude doesn't redraw on each switch.
+            let chat = Flex::column()
+                .with_main_axis_size(warpui::elements::MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_child(
+                    Shrinkable::new(1., ChildView::new(&self.conversation).finish()).finish(),
+                )
+                .with_child(self.render_input())
+                .finish();
+            return SavePosition::new(chat, &self.terminal_position_id()).finish();
+        }
         let model = self.model.lock();
         let input_mode = if FeatureFlag::AgentView.is_enabled()
             && self.agent_view_controller.as_ref(app).is_fullscreen()
@@ -29354,12 +29471,7 @@ impl View for TerminalView {
                     position_in_terminal_view,
                 } => stack.add_positioned_overlay_child(
                     ChildView::new(&self.context_menu).finish(),
-                    OffsetPositioning::offset_from_parent(
-                        *position_in_terminal_view,
-                        ParentOffsetBounds::WindowByPosition,
-                        ParentAnchor::TopLeft,
-                        ChildAnchor::TopLeft,
-                    ),
+                    self.context_menu_position_in_output(*position_in_terminal_view),
                 ),
 
                 BlockListMenuSource::RichContentTextRightClick {
@@ -29388,12 +29500,7 @@ impl View for TerminalView {
             ),
             Some(ContextMenuType::AltScreen { position }) => stack.add_positioned_overlay_child(
                 ChildView::new(&self.context_menu).finish(),
-                OffsetPositioning::offset_from_parent(
-                    *position,
-                    ParentOffsetBounds::WindowByPosition,
-                    ParentAnchor::TopLeft,
-                    ChildAnchor::TopLeft,
-                ),
+                self.context_menu_position_in_output(*position),
             ),
             Some(ContextMenuType::Input { position }) => stack.add_positioned_overlay_child(
                 ChildView::new(&self.context_menu).finish(),
@@ -29631,6 +29738,16 @@ impl View for TerminalView {
             )
         } else {
             SavePosition::new(stack.finish(), &self.terminal_position_id()).finish()
+        };
+        let element = if self.conversation.as_ref(app).is_available() {
+            Flex::column()
+                .with_main_axis_size(warpui::elements::MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_child(ChildView::new(&self.conversation).finish())
+                .with_child(Shrinkable::new(1., element).finish())
+                .finish()
+        } else {
+            element
         };
 
         let final_element = if self.is_file_drop_target && FeatureFlag::SshDragAndDrop.is_enabled()

@@ -6,8 +6,8 @@ use warpui::elements::{
 use warpui::fonts::{Properties, Weight};
 use warpui::text_layout::ClipConfig;
 
-use super::GitConfirmation;
 use super::extras::tool_button;
+use super::{GitConfirmation, GitRefTarget};
 use crate::appearance::Appearance;
 use crate::local_git::LocalBranch;
 use crate::workspace::action::WorkspaceAction;
@@ -192,7 +192,12 @@ fn local_branch_row(
                 .finish(),
         );
     }
-    row_frame(state, row.finish(), appearance)
+    row_frame(
+        state,
+        row.finish(),
+        GitRefTarget::LocalBranch(branch.name.clone()),
+        appearance,
+    )
 }
 
 fn remote_branch_row(
@@ -243,12 +248,18 @@ fn remote_branch_row(
             appearance,
         ));
     }
-    row_frame(state, row.finish(), appearance)
+    row_frame(
+        state,
+        row.finish(),
+        GitRefTarget::RemoteBranch(remote.to_owned()),
+        appearance,
+    )
 }
 
 fn row_frame(
     state: warpui::elements::MouseStateHandle,
     row: Box<dyn Element>,
+    target: GitRefTarget,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
@@ -264,6 +275,12 @@ fn row_frame(
             .finish()
     })
     .with_defer_events_to_children()
+    .on_right_click(move |ctx, _, position| {
+        ctx.dispatch_typed_action(WorkspaceAction::OpenLocalGitRefMenu {
+            target: target.clone(),
+            position,
+        })
+    })
     .finish()
 }
 
