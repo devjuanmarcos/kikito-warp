@@ -1,6 +1,7 @@
 //! The test browser through the real program, as agents use it. Only on GitHub's machines, where
 //! starting a browser is harmless.
 #![cfg(windows)]
+#![allow(clippy::disallowed_types, clippy::disallowed_methods)]
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpListener;
