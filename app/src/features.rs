@@ -53,6 +53,7 @@ pub fn init_feature_flags() {
         FeatureFlag::KikitoArchive.set_enabled(true);
         FeatureFlag::KikitoCopies.set_enabled(true);
         FeatureFlag::KikitoTasks.set_enabled(true);
+        FeatureFlag::KikitoDatabase.set_enabled(true);
         FeatureFlag::KikitoApiClient.set_enabled(true);
         // Publishes the local control plane that `kikito-browser mcp` drives.
         FeatureFlag::WarpControlCli.set_enabled(true);

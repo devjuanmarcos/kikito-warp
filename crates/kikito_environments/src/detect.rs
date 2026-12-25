@@ -192,7 +192,8 @@ pub fn environment_from(name: &str, detected: &[Detected]) -> Environment {
     }
 }
 
-pub(crate) fn folders(root: &Path) -> Vec<PathBuf> {
+/// `root` and the folders inside it that may hold a service, closest first.
+pub fn folders(root: &Path) -> Vec<PathBuf> {
     let mut found = vec![root.to_path_buf()];
     let mut level = vec![root.to_path_buf()];
     for _ in 0..MAX_DEPTH {

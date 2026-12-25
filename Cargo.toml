@@ -57,6 +57,7 @@ languages = { path = "crates/languages" }
 kikito_api = { path = "crates/kikito_api" }
 kikito_conversation = { path = "crates/kikito_conversation" }
 kikito_copies = { path = "crates/kikito_copies" }
+kikito_database = { path = "crates/kikito_database" }
 kikito_designs = { path = "crates/kikito_designs" }
 kikito_environments = { path = "crates/kikito_environments" }
 local_control = { path = "crates/local_control" }

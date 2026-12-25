@@ -67,7 +67,7 @@ Esforço: **P** cabe em uma sessão curta, **M** pede tela e testes próprios, *
 
 ### 7. Banco de dados no projeto
 - **O que é:** ver tabelas e consultar o banco do projeto sem abrir outro programa; o agente também consulta, só leitura.
-- **Situação:** falta. O Kikito já lê `.env` (`crates/kikito_environments/src/detect.rs`) e contêineres, o que permitiria achar a conexão sozinho; isso não apareceu nos três clientes estudados.
+- **Situação:** parcial. As etapas (a) e (b) foram escritas em 25/12/2026 (`crates/kikito_database/`, painel "Banco de dados" em `local_workspace/database/` e ferramentas `banco_*` em `crates/kikito_browser/src/database.rs`). O Kikito acha a conexão nos `.env` do projeto e só a usa depois de a pessoa confirmar; endereço de fora ou arquivo de produção recebe aviso, e agentes só entram se forem liberados na tela. Falta ver na tela e testar com bancos de verdade (Postgres, MySQL e MariaDB, com e sem TLS). A etapa (c) falta.
 - **Quem faz melhor:** dbx, `crates/dbx-core/src/query/read_only_gate.rs` e `crates/dbx-sql-core/src/dml_preview_sql.rs` · Apache-2.0.
 - **Etapas:** (a) Postgres e MySQL, só leitura, com limite de linhas; (b) ferramentas para agentes; (c) edição com prévia e selo de produção.
 - **Cuidado:** na dúvida, a consulta é recusada. A trava por análise do SQL deve somar com transação só leitura no próprio banco.

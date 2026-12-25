@@ -38,6 +38,7 @@ impl Workspace {
         self.set_local_workspace_usage_open(false, ctx);
         self.set_local_workspace_archive_open(false, ctx);
         self.set_local_workspace_copies_open(false, ctx);
+        self.set_local_workspace_database_open(false, ctx);
         if self.local_workspace_tasks.is_none() {
             let model = self.local_workspace.clone();
             let panel = ctx.add_typed_action_view(|ctx| TasksPanel::new(model, ctx));

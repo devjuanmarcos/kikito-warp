@@ -25,6 +25,7 @@ fn guides_only_name_tools_that_exist() {
     let prefixes = [
         "browser_",
         "docker_",
+        "banco_",
         "ambientes_",
         "designs_",
         "kikito_",

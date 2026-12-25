@@ -4,6 +4,7 @@ mod context_menu;
 mod conversation;
 mod copies;
 pub(super) mod create_dialog;
+mod database;
 mod designs;
 mod dialog_ui;
 mod environments;
@@ -24,6 +25,7 @@ pub(crate) use archive::ArchivePanel;
 pub(crate) use containers::ContainersPanel;
 pub(crate) use conversation::{ConversationEvent, ConversationView};
 pub(crate) use copies::CopiesPanel;
+pub(crate) use database::DatabasePanel;
 pub(crate) use designs::DesignsPanel;
 pub(crate) use environments::{EnvironmentsEvent, EnvironmentsPanel, ServiceLaunch};
 #[cfg(not(windows))]
@@ -300,6 +302,11 @@ pub(crate) fn render(
     archive: Option<Box<dyn Element>>,
     copies: Option<Box<dyn Element>>,
     tasks: Option<Box<dyn Element>>,
+    .with_group(bindings::BindingGroup::Navigation.as_str())
+    .with_context_predicate(id!("Workspace"))]);
+
+    app.register_editable_bindings([EditableBinding::new(
+    database: Option<Box<dyn Element>>,
     // Takes the place of the project's content and side panel.
     workbench: Option<Box<dyn Element>>,
     environment_signal: impl Fn(ProjectId) -> Option<ColorU>,
@@ -355,6 +362,11 @@ pub(crate) fn render(
                 usage.is_some(),
                 archive.is_some(),
                 tasks.is_some(),
+    .with_group(bindings::BindingGroup::Navigation.as_str())
+    .with_context_predicate(id!("Workspace"))]);
+
+    app.register_editable_bindings([EditableBinding::new(
+                database.is_some(),
                 tabs_in_sidebar,
                 rename_editor,
                 git_status.map_or(0, |status| status.changed_path_count()),
@@ -415,6 +427,11 @@ pub(crate) fn render(
                     .or(archive)
                     .or(copies)
                     .or(tasks),
+    .with_group(bindings::BindingGroup::Navigation.as_str())
+    .with_context_predicate(id!("Workspace"))]);
+
+    app.register_editable_bindings([EditableBinding::new(
+                    .or(database),
             }
             .filter(|_| !has_workbench);
             let body = match side_panel {
