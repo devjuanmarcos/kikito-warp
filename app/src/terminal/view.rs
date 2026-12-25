@@ -14388,9 +14388,7 @@ impl TerminalView {
 
         let CLIAgentSessionsModelEvent::StatusChanged {
             terminal_view_id,
-            agent,
             status,
-            session_context,
             ..
         } = event
         else {
@@ -14449,39 +14447,25 @@ impl TerminalView {
                 }
             }
         }
+    }
 
-        // Desktop notifications — only when navigated away and not in-progress.
-        if !self.is_navigated_away_from_window(ctx)
-            || matches!(status, CLIAgentSessionStatus::InProgress)
-        {
+    /// Notifies through the system, unless the window of this terminal is in use.
+    pub(crate) fn send_cli_agent_desktop_notification(
+        &mut self,
+        agent: CLIAgent,
+        trigger: NotificationsTrigger,
+        title: String,
+        description: String,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if !self.is_navigated_away_from_window(ctx) {
             return;
         }
-
-        let title = session_context
-            .query
-            .as_deref()
-            .filter(|q| !q.is_empty())
-            .or(session_context.summary.as_deref().filter(|s| !s.is_empty()))
-            .unwrap_or(agent.command_prefix())
-            .to_owned();
-        let description = if let CLIAgentSessionStatus::Blocked { message, .. } = status {
-            message.clone().unwrap_or_default()
-        } else {
-            session_context.response.clone().unwrap_or_default()
-        };
-
-        let trigger = if matches!(status, CLIAgentSessionStatus::Blocked { .. }) {
-            NotificationsTrigger::NeedsAttention
-        } else if matches!(status, CLIAgentSessionStatus::Failed { .. }) {
-            NotificationsTrigger::AgentTaskCompleted(false)
-        } else {
-            NotificationsTrigger::AgentTaskCompleted(true)
-        };
         self.send_agent_desktop_notification_or_show_banner(
             trigger,
             title,
             description,
-            Some(NotificationAgentVariant::CLIAgent(*agent)),
+            Some(NotificationAgentVariant::CLIAgent(agent)),
             ctx,
         );
     }

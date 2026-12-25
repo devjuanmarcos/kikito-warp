@@ -1,5 +1,7 @@
 mod agent_management_model;
 pub(crate) mod agent_type_selector;
+mod attention;
+mod claude_watch;
 pub(crate) mod details_action_buttons;
 pub(crate) mod notifications;
 

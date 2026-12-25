@@ -103,7 +103,8 @@ Esforço: **P** cabe em uma sessão curta, **M** pede tela e testes próprios, *
 - **Valor:** médio · **Esforço:** M
 
 ### 13. Avisos de agente com menos alarme falso
-- **Situação:** parcial: já avisa bloqueio, erro e cancelamento (`agent_management_model.rs`).
+- **Situação:** feito, falta usar no dia a dia: avisa permissão, pergunta, fim e erro só depois de a parada se confirmar, cala quando o terminal está à vista, junta repetições por 60 s e o clique acha o painel mesmo se ele mudou de aba (`app/src/ai/agent_management/attention.rs`). O Claude local não precisa de plugin: o estado vem dos arquivos da sessão (`crates/kikito_conversation/src/watch.rs`).
+- **Falta:** outros agentes sem plugin; o Windows ainda guarda cada aviso como um cartão separado.
 - **Quem faz melhor:** zellij, `zellij-server/src/attention/tracker.rs` · MIT.
 - **Valor:** médio · **Esforço:** M
 

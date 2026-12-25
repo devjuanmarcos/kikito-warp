@@ -144,6 +144,18 @@ impl NotificationItems {
         self.items.truncate(100);
     }
 
+    /// Brings the notification of the same origin up to date under its own id, or adds it.
+    pub(crate) fn merge(&mut self, mut item: NotificationItem) {
+        if let Some(current) = self
+            .items
+            .iter()
+            .find(|current| current.origin == item.origin)
+        {
+            item.id = current.id;
+        }
+        self.push(item);
+    }
+
     pub(crate) fn remove_by_origin(&mut self, key: NotificationOrigin) -> bool {
         let before = self.items.len();
         self.items.retain(|item| item.origin != key);

@@ -1977,6 +1977,17 @@ impl Workspace {
             .filter(|panel| panel.as_ref(app).has_screen())
     }
 
+    /// Whether the panes of the active tab are on screen, rather than Home or a screen of the
+    /// project.
+    pub(crate) fn shows_active_tab(&self, app: &AppContext) -> bool {
+        self.local_workspace
+            .as_ref(app)
+            .selected_project()
+            .is_some()
+            && self.environment_screen(app).is_none()
+            && !self.shows_local_project_empty_state(app)
+    }
+
     fn send_to_local_project_agent(
         &mut self,
         text: &str,
