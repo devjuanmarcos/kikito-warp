@@ -211,6 +211,13 @@ pub enum WorkspaceAction {
         /// Starts Claude Code with the text in a new terminal when no agent is running.
         launch: bool,
     },
+    /// Types a reference to something in the project browser into the coding agent, without
+    /// submitting it.
+    ShowToLocalProjectAgent {
+        text: String,
+        /// Terminal of the agent the browser tab belongs to; `None` for the user's own tabs.
+        terminal_session: Option<uuid::Uuid>,
+    },
     StageLocalGitPath(String),
     UnstageLocalGitPath(String),
     StageAllLocalGit,
@@ -1488,6 +1495,7 @@ impl WorkspaceAction {
             | ReopenClaudeConversation { .. }
             | OpenLocalEnvironmentService(_)
             | SendToLocalProjectAgent { .. }
+            | ShowToLocalProjectAgent { .. }
             | StageLocalGitPath(_)
             | UnstageLocalGitPath(_)
             | StageAllLocalGit

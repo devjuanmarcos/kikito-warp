@@ -54,6 +54,12 @@ pub(crate) fn init(app: &mut AppContext) {
             BrowserAction::ResponsiveQuick(responsive::DESKTOP_PRESET),
         )
         .with_context_predicate(id!("BrowserView")),
+        EditableBinding::new(
+            "browser:show_element_to_agent",
+            "Mostrar um elemento da página ao Claude",
+            BrowserAction::TogglePicker,
+        )
+        .with_context_predicate(id!("BrowserView")),
     ]);
 }
 
@@ -153,6 +159,8 @@ impl BrowserView {
             | BrowserAction::SubmitAddress
             | BrowserAction::PagePressed
             | BrowserAction::FocusAddress
+            | BrowserAction::TogglePicker
+            | BrowserAction::ShowTabToAgent(_)
             | BrowserAction::ToggleExtension(_)
             | BrowserAction::SplitWith(_)
             | BrowserAction::Unsplit(_)
@@ -514,6 +522,8 @@ impl BrowserView {
             | BrowserAction::SubmitAddress
             | BrowserAction::PagePressed
             | BrowserAction::FocusAddress
+            | BrowserAction::TogglePicker
+            | BrowserAction::ShowTabToAgent(_)
             | BrowserAction::ToggleExtension(_)
             | BrowserAction::ToggleResponsive
             | BrowserAction::ToggleResponsiveMenu
