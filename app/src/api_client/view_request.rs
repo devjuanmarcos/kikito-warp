@@ -542,6 +542,11 @@ impl ApiClientView {
             let substituted = self
                 .preview_scope(&self.active_environment)
                 .substitute(&url);
+            let address = if self.is_socket() && substituted.text.starts_with("http") {
+                substituted.text.replacen("http", "ws", 1)
+            } else {
+                substituted.text
+            };
             line.add_child(label(
                 appearance,
                 "→",
@@ -553,7 +558,7 @@ impl ApiClientView {
                     1.,
                     mono(
                         appearance,
-                        substituted.text,
+                        address,
                         11.,
                         theme.sub_text_color(theme.background()),
                     ),
