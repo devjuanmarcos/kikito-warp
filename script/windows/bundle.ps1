@@ -378,14 +378,16 @@ if ($IS_CLI) {
 }
 
 Write-Output 'Building Warp installer'
+# No quotes inside the arguments: PowerShell adds the ones that spaces need, and PowerShell 7 would
+# pass ours on as part of the value.
 $ISCC_ARGS = @(
     "$INSTALLER_SCRIPT",
     "/DReleaseChannel=$CHANNEL",
     "/DMyAppExeName=$BINARY_NAME",
     "/DTargetProfileDir=$CARGO_TARGET_OUTPUT_DIR",
     "/DMyAppName=$APP_NAME",
-    "/DMyAppDisplayName=`"$APP_DISPLAY_NAME`"",
-    "/DMyAppURL=`"$PRODUCT_SITE_URL`"",
+    "/DMyAppDisplayName=$APP_DISPLAY_NAME",
+    "/DMyAppURL=$PRODUCT_SITE_URL",
     "/DMyAppVersion=$env:GIT_RELEASE_TAG",
     "/DArch=$ARCH",
     "/DOutputName=$INSTALLER_NAME"
