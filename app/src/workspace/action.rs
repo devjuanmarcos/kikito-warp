@@ -199,6 +199,8 @@ pub enum WorkspaceAction {
     },
     /// Shows the terminal where the conversation is open, or resumes it in a new one.
     ReopenClaudeConversation {
+        /// The settings folder that has it.
+        claude: PathBuf,
         session: String,
         folder: PathBuf,
     },

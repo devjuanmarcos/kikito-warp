@@ -1,8 +1,11 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SessionStatus {
@@ -16,6 +19,8 @@ pub enum SessionStatus {
 /// A Claude Code session that is open right now.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Session {
+    /// The settings folder of its process, which differs between accounts.
+    pub claude: PathBuf,
     pub pid: u32,
     pub id: String,
     pub status: SessionStatus,
@@ -32,9 +37,16 @@ struct Record {
     updated_at: u64,
 }
 
-impl From<Record> for Session {
-    fn from(record: Record) -> Self {
-        Self {
+impl Record {
+    fn read(claude: &Path, pid: u32) -> Option<Self> {
+        let bytes = std::fs::read(claude.join("sessions").join(format!("{pid}.json"))).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn into_session(self, claude: PathBuf) -> Session {
+        let record = self;
+        Session {
+            claude,
             pid: record.pid,
             id: record.session_id,
             status: match record.status.as_str() {
@@ -48,18 +60,15 @@ impl From<Record> for Session {
 
 /// `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
 pub fn claude_folder() -> Option<PathBuf> {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
+    std::env::var_os(CONFIG_DIR)
         .filter(|folder| !folder.is_empty())
         .map(PathBuf::from)
         .or_else(|| dirs::home_dir().map(|home| home.join(".claude")))
 }
 
-/// The session started inside the shell `shell_pid`, found through the process tree.
-pub fn session_for_shell(claude: &Path, shell_pid: u32) -> Option<Session> {
-    let records = open_sessions(claude);
-    if records.is_empty() {
-        return None;
-    }
+/// The session started inside the shell `shell_pid`, found through the process tree. `default` is
+/// the settings folder of a Claude that was not told another one.
+pub fn session_for_shell(default: &Path, shell_pid: u32) -> Option<Session> {
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let parent = |pid: u32| {
@@ -68,16 +77,39 @@ pub fn session_for_shell(claude: &Path, shell_pid: u32) -> Option<Session> {
             .and_then(|process| process.parent())
             .map(Pid::as_u32)
     };
-    newest_descendant(records, shell_pid, parent)
+    let below: Vec<Pid> = system
+        .processes()
+        .keys()
+        .copied()
+        .filter(|pid| descends_from(pid.as_u32(), shell_pid, &parent))
+        .collect();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&below),
+        false,
+        ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
+    );
+    newest_session(below.into_iter().map(|pid| {
+        let claude = system
+            .process(pid)
+            .and_then(|process| config_folder(process.environ()))
+            .unwrap_or_else(|| default.to_owned());
+        (pid.as_u32(), claude)
+    }))
+}
+
+fn config_folder(environment: &[OsString]) -> Option<PathBuf> {
+    environment
+        .iter()
+        .filter_map(|variable| variable.to_str()?.split_once('='))
+        .find(|(name, _)| name.eq_ignore_ascii_case(CONFIG_DIR))
+        .map(|(_, folder)| PathBuf::from(folder))
+        .filter(|folder| folder.is_absolute())
 }
 
 /// The current state of a session found before. The same process gets another transcript after
 /// `/clear`.
 pub fn session_by_pid(claude: &Path, pid: u32) -> Option<Session> {
-    let bytes = std::fs::read(claude.join("sessions").join(format!("{pid}.json"))).ok()?;
-    serde_json::from_slice::<Record>(&bytes)
-        .ok()
-        .map(Session::from)
+    Record::read(claude, pid).map(|record| record.into_session(claude.to_owned()))
 }
 
 fn open_sessions(claude: &Path) -> Vec<Record> {
@@ -96,16 +128,12 @@ fn open_sessions(claude: &Path) -> Vec<Record> {
         .collect()
 }
 
-fn newest_descendant(
-    records: Vec<Record>,
-    shell_pid: u32,
-    parent: impl Fn(u32) -> Option<u32>,
-) -> Option<Session> {
-    records
-        .into_iter()
-        .filter(|record| descends_from(record.pid, shell_pid, &parent))
-        .max_by_key(|record| record.updated_at)
-        .map(Session::from)
+/// The last used session among processes, each with its settings folder.
+fn newest_session(processes: impl Iterator<Item = (u32, PathBuf)>) -> Option<Session> {
+    processes
+        .filter_map(|(pid, claude)| Some((Record::read(&claude, pid)?, claude)))
+        .max_by_key(|(record, _)| record.updated_at)
+        .map(|(record, claude)| record.into_session(claude))
 }
 
 fn descends_from(pid: u32, ancestor: u32, parent: &impl Fn(u32) -> Option<u32>) -> bool {

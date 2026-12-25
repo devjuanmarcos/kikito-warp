@@ -1600,9 +1600,12 @@ impl Workspace {
             Some(folder),
             ctx,
         );
-        if commands.is_empty() {
-            return;
+        if !commands.is_empty() {
+            self.queue_in_active_terminal(commands, ctx);
         }
+    }
+
+    fn queue_in_active_terminal(&mut self, commands: Vec<String>, ctx: &mut ViewContext<Self>) {
         let terminal = self
             .active_tab_pane_group()
             .as_ref(ctx)
@@ -1616,13 +1619,11 @@ impl Workspace {
 
     fn reopen_claude_conversation(
         &mut self,
+        claude: &Path,
         session: &str,
         folder: &Path,
         ctx: &mut ViewContext<Self>,
     ) {
-        let Some(claude) = kikito_conversation::claude_folder() else {
-            return;
-        };
         // The id goes to a command line and comes from the name of a file.
         if !kikito_conversation::is_session_id(session) {
             return;
@@ -1639,15 +1640,16 @@ impl Workspace {
                     .map(|shell| (tab.workspace_tab_id.clone(), shell))
             })
             .collect();
+        let claude = claude.to_path_buf();
         let session = session.to_owned();
         let folder = folder.to_path_buf();
         ctx.spawn(
             async move {
                 let place = kikito_conversation::find_open_session(&claude, &session, shells);
                 let folder_exists = folder.is_dir();
-                (session, folder, place, folder_exists)
+                (claude, session, folder, place, folder_exists)
             },
-            |me, (session, folder, place, folder_exists), ctx| {
+            |me, (claude, session, folder, place, folder_exists), ctx| {
                 use kikito_conversation::OpenIn;
 
                 let notice = match place {
@@ -1666,7 +1668,7 @@ impl Workspace {
                         folder.display()
                     )),
                     OpenIn::Nowhere => {
-                        me.resume_claude_conversation(&session, folder, ctx);
+                        me.resume_claude_conversation(claude, &session, folder, ctx);
                         None
                     }
                 };
@@ -1707,6 +1709,7 @@ impl Workspace {
 
     fn resume_claude_conversation(
         &mut self,
+        claude: PathBuf,
         session: &str,
         folder: PathBuf,
         ctx: &mut ViewContext<Self>,
@@ -1714,7 +1717,24 @@ impl Workspace {
         let project = local_workspace::project_of_folder(self.local_workspace.as_ref(ctx), &folder);
         self.select_project_if_needed(project, ctx);
         // Claude Code only finds a conversation from the folder where it started.
-        self.open_local_terminal_in_folder(folder, vec![format!("claude --resume {session}")], ctx);
+        let commands = vec![format!("claude --resume {session}")];
+        if kikito_conversation::claude_folder().as_ref() == Some(&claude) {
+            self.open_local_terminal_in_folder(folder, commands, ctx);
+        } else {
+            // Another account: Claude Code has to look in the folder that has the conversation.
+            let options = NewTerminalOptions {
+                initial_directory: Some(folder),
+                env_vars: HashMap::from([("CLAUDE_CONFIG_DIR".into(), claude.into())]),
+                ..Default::default()
+            };
+            self.add_tab_with_pane_layout(
+                PanesLayout::SingleTerminal(Box::new(options)),
+                Arc::new(HashMap::new()),
+                None,
+                ctx,
+            );
+            self.queue_in_active_terminal(commands, ctx);
+        }
         ctx.notify();
     }
 
@@ -29571,8 +29591,12 @@ impl TypedActionView for Workspace {
             OpenLocalTerminalInFolder { folder, commands } => {
                 self.open_local_terminal_in_folder(folder.clone(), commands.clone(), ctx);
             }
-            ReopenClaudeConversation { session, folder } => {
-                self.reopen_claude_conversation(session, folder, ctx);
+            ReopenClaudeConversation {
+                claude,
+                session,
+                folder,
+            } => {
+                self.reopen_claude_conversation(claude, session, folder, ctx);
             }
             ToggleLocalWorkspaceUsage => {
                 self.set_local_workspace_usage_open(!self.local_workspace_usage_open, ctx);

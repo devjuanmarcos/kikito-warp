@@ -231,7 +231,11 @@ impl TypedActionView for ArchivePanel {
                 }
             }
             ArchiveAction::Reopen { session, folder } => {
+                let Some(claude) = claude_folder() else {
+                    return;
+                };
                 ctx.dispatch_typed_action_deferred(WorkspaceAction::ReopenClaudeConversation {
+                    claude,
                     session: session.clone(),
                     folder: folder.clone(),
                 })

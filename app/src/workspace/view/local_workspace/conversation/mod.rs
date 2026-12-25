@@ -375,7 +375,7 @@ impl ConversationView {
     }
 
     fn continue_from(&mut self, answer: String, ctx: &mut ViewContext<Self>) {
-        let (Some(claude), Some(session)) = (claude_folder(), &self.content.session) else {
+        let Some(session) = &self.content.session else {
             return;
         };
         if self.copying {
@@ -383,15 +383,18 @@ impl ConversationView {
         }
         self.copying = true;
         self.notice = Some("Copiando a conversa…".to_owned());
+        let claude = session.claude.clone();
         let session = session.id.clone();
+        let source = claude.clone();
         ctx.spawn(
-            async move { fork(&claude, &session, &answer) },
-            |me, result, ctx| {
+            async move { fork(&source, &session, &answer) },
+            move |me, result, ctx| {
                 me.copying = false;
                 me.notice = Some(match result {
                     Ok(copy) => {
                         ctx.dispatch_typed_action_deferred(
                             WorkspaceAction::ReopenClaudeConversation {
+                                claude,
                                 session: copy.session,
                                 folder: copy.folder,
                             },
@@ -408,21 +411,30 @@ impl ConversationView {
     }
 
     fn set_limits(&mut self, on: bool, ctx: &mut ViewContext<Self>) {
-        ctx.spawn(async move { change_limits(on) }, move |me, result, ctx| {
-            me.notice = match result {
-                Ok(()) if on => {
-                    Some("Pronto. Os limites aparecem depois da próxima resposta.".to_owned())
-                }
-                Ok(()) => None,
-                Err(error) => Some(format!("Não mudei nada: {error:#}.")),
-            };
-            ctx.notify();
-        });
+        let claude = self
+            .content
+            .session
+            .as_ref()
+            .map(|session| session.claude.clone())
+            .or_else(claude_folder);
+        ctx.spawn(
+            async move { change_limits(claude, on) },
+            move |me, result, ctx| {
+                me.notice = match result {
+                    Ok(()) if on => {
+                        Some("Pronto. Os limites aparecem depois da próxima resposta.".to_owned())
+                    }
+                    Ok(()) => None,
+                    Err(error) => Some(format!("Não mudei nada: {error:#}.")),
+                };
+                ctx.notify();
+            },
+        );
     }
 }
 
-fn change_limits(on: bool) -> Result<()> {
-    let claude = claude_folder().context("pasta do Claude Code não encontrada")?;
+fn change_limits(claude: Option<PathBuf>, on: bool) -> Result<()> {
+    let claude = claude.context("pasta do Claude Code não encontrada")?;
     if on {
         enable_limits(&claude, &companion()?)
     } else {

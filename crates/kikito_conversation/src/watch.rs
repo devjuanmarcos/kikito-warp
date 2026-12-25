@@ -38,7 +38,7 @@ pub struct Observation {
 /// Follows the state of the Claude session of one shell. Reads files, so it belongs outside the
 /// main thread.
 pub struct SessionWatch {
-    claude: PathBuf,
+    default: PathBuf,
     shell: u32,
     session: Option<Session>,
     transcript: Option<Transcript>,
@@ -47,9 +47,10 @@ pub struct SessionWatch {
 }
 
 impl SessionWatch {
-    pub fn new(claude: PathBuf, shell: u32) -> Self {
+    /// `default` is the settings folder of a Claude that was not told another one.
+    pub fn new(default: PathBuf, shell: u32) -> Self {
         Self {
-            claude,
+            default,
             shell,
             session: None,
             transcript: None,
@@ -63,7 +64,7 @@ impl SessionWatch {
         let session = self
             .session
             .as_ref()
-            .and_then(|session| session_by_pid(&self.claude, session.pid))
+            .and_then(|session| session_by_pid(&session.claude, session.pid))
             .or_else(|| self.search())?;
         if self.session.as_ref().map(|known| &known.id) != Some(&session.id) {
             self.transcript = None;
@@ -71,6 +72,7 @@ impl SessionWatch {
         }
         let status = session.status;
         let id = session.id.clone();
+        let claude = session.claude.clone();
         self.session = Some(session);
         if status == SessionStatus::Working {
             self.worked = true;
@@ -86,7 +88,7 @@ impl SessionWatch {
             });
         }
         if self.transcript.is_none() {
-            self.transcript = transcript_path(&self.claude, &id).map(Transcript::new);
+            self.transcript = transcript_path(&claude, &id).map(Transcript::new);
         }
         let Some(transcript) = &mut self.transcript else {
             return Some(observe(status, &[]));
@@ -102,7 +104,7 @@ impl SessionWatch {
         if self.searches > EAGER_SEARCHES && !self.searches.is_multiple_of(EAGER_SEARCHES) {
             return None;
         }
-        let session = session_for_shell(&self.claude, self.shell)?;
+        let session = session_for_shell(&self.default, self.shell)?;
         self.searches = 0;
         Some(session)
     }

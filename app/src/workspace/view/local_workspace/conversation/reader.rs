@@ -55,7 +55,8 @@ impl Content {
 
 /// Follows the Claude session of one shell. Used outside the main thread.
 pub(super) struct Reader {
-    claude: Option<PathBuf>,
+    /// The settings folder of a Claude that was not told another one.
+    default: Option<PathBuf>,
     shell: u32,
     session: Option<Session>,
     transcript: Option<Transcript>,
@@ -66,7 +67,7 @@ pub(super) struct Reader {
 impl Reader {
     pub fn new(shell: u32) -> Self {
         Self {
-            claude: claude_folder(),
+            default: claude_folder(),
             shell,
             session: None,
             transcript: None,
@@ -75,14 +76,14 @@ impl Reader {
     }
 
     pub fn read(&mut self) -> Result<Content> {
-        let Some(claude) = self.claude.as_deref() else {
+        let Some(default) = self.default.as_deref() else {
             return Ok(Content::default());
         };
         let session = self
             .session
             .as_ref()
-            .and_then(|session| session_by_pid(claude, session.pid))
-            .or_else(|| session_for_shell(claude, self.shell));
+            .and_then(|session| session_by_pid(&session.claude, session.pid))
+            .or_else(|| session_for_shell(default, self.shell));
         let changed = session.as_ref().map(|session| &session.id)
             != self.session.as_ref().map(|session| &session.id);
         if changed {
@@ -94,7 +95,7 @@ impl Reader {
             return Ok(Content::default());
         };
         if self.transcript.is_none() {
-            self.transcript = transcript_path(claude, &session.id).map(Transcript::new);
+            self.transcript = transcript_path(&session.claude, &session.id).map(Transcript::new);
         }
         let limits = limits_folder()
             .and_then(|folder| read_limits(&folder, &session.id))
@@ -103,7 +104,7 @@ impl Reader {
             session: Some(session.clone()),
             model: limits.model.clone(),
             limits,
-            limits_enabled: limits_enabled(claude),
+            limits_enabled: limits_enabled(&session.claude),
             ..Default::default()
         };
         let Some(transcript) = &mut self.transcript else {
