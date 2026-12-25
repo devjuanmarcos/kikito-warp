@@ -68,7 +68,7 @@ enviar fica como está. api_import só preenche o que está vazio.
 ## WebSocket
 Uma requisição com method "WS" abre um WebSocket (http vira ws, https vira wss) com o mesmo login,
 headers e cookies; o body é a mensagem que o usuário envia pela aba. api_run conecta, envia
-messages em ordem (texto ou JSON; padrão: o body), espera wait_messages respostas (padrão: 1),
+messages em ordem (JSON vai como texto; padrão: o body), espera wait_messages respostas (padrão: 1),
 desliga e devolve a conversa: ↑ enviada, ↓ recebida. Com messages: [] só escuta.
 
 ## Cookies
