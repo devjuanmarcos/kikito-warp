@@ -16,6 +16,7 @@ pub(crate) mod launch_modal;
 pub(crate) mod left_panel;
 mod local_workspace;
 pub(crate) use local_workspace::ServiceLaunch as EnvironmentServiceLaunch;
+pub(crate) use local_workspace::TaskLaunch;
 pub(crate) use local_workspace::{ConversationEvent, ConversationView};
 pub(crate) use local_workspace::{
     GIT_GRAPH_CURRENT_BRANCH_ONLY_FLAG, GitConfirmation as LocalGitConfirmation,
@@ -1210,6 +1211,8 @@ pub struct Workspace {
     local_workspace_archive_open: bool,
     local_workspace_copies: Option<ViewHandle<local_workspace::CopiesPanel>>,
     local_workspace_copies_open: bool,
+    local_workspace_tasks: Option<ViewHandle<local_workspace::TasksPanel>>,
+    local_workspace_tasks_open: bool,
     local_workspace_git_amend_confirmation: bool,
     local_workspace_git_undo_confirmation: bool,
     local_workspace_git_revert_confirmation: bool,
@@ -1519,6 +1522,8 @@ impl Workspace {
 
     /// Shows or hides the working copies of the project, in place of the open panel.
     fn set_local_workspace_copies_open(&mut self, open: bool, ctx: &mut ViewContext<Self>) {
+        // Every panel that opens closes this one, and the tasks go with it.
+        self.hide_local_workspace_tasks(ctx);
         let open = open && FeatureFlag::KikitoCopies.is_enabled();
         if open {
             self.set_local_workspace_source_control_open(false, ctx);
@@ -1944,6 +1949,9 @@ impl Workspace {
         pane_group_id: EntityId,
         ctx: &mut ViewContext<Self>,
     ) -> bool {
+        if self.show_local_task_terminal(pane_group_id, ctx) {
+            return true;
+        }
         let Some(panel) = self.local_workspace_environments.clone() else {
             return false;
         };
@@ -1964,8 +1972,11 @@ impl Workspace {
     fn environment_terminals(&self, app: &AppContext) -> Vec<ViewHandle<PaneGroup>> {
         self.local_workspace_environments
             .as_ref()
-            .map(|panel| panel.as_ref(app).terminals().cloned().collect())
+            .map(|panel| panel.as_ref(app).terminals().cloned().collect::<Vec<_>>())
             .unwrap_or_default()
+            .into_iter()
+            .chain(self.local_task_terminals(app))
+            .collect()
     }
 
     fn environment_screen(
@@ -8012,6 +8023,8 @@ impl Workspace {
             local_workspace_archive_open: false,
             local_workspace_copies: None,
             local_workspace_copies_open: false,
+            local_workspace_tasks: None,
+            local_workspace_tasks_open: false,
             local_workspace_git_amend_confirmation: false,
             local_workspace_git_undo_confirmation: false,
             local_workspace_git_revert_confirmation: false,
@@ -29425,6 +29438,8 @@ impl TypedActionView for Workspace {
             ToggleLocalWorkspaceCopies => {
                 self.set_local_workspace_copies_open(!self.local_workspace_copies_open, ctx);
             }
+            ToggleLocalWorkspaceTasks => self.toggle_local_workspace_tasks(ctx),
+            OpenLocalTaskTerminal(launch) => self.open_local_task_terminal(launch, ctx),
             OpenLocalTerminalInFolder { folder, commands } => {
                 self.open_local_terminal_in_folder(folder.clone(), commands.clone(), ctx);
             }
@@ -33608,6 +33623,10 @@ impl View for Workspace {
                 self.local_workspace_copies
                     .as_ref()
                     .filter(|_| self.local_workspace_copies_open)
+                    .map(|panel| ChildView::new(panel).finish()),
+                self.local_workspace_tasks
+                    .as_ref()
+                    .filter(|_| self.local_workspace_tasks_open)
                     .map(|panel| ChildView::new(panel).finish()),
                 self.environment_screen(app)
                     .map(|panel| ChildView::new(panel).finish()),

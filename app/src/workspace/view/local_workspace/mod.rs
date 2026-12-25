@@ -17,6 +17,7 @@ pub(super) mod project_switcher;
 mod project_tabs;
 mod source_control;
 pub(super) mod tab_cycle;
+mod tasks;
 mod usage;
 mod ws_style;
 pub(crate) use archive::ArchivePanel;
@@ -39,6 +40,7 @@ pub(crate) use source_control::{
     history_items as git_history_menu_items, ref_items as git_ref_menu_items,
     repository_items as git_repository_menu_items, save_git_panel_preferences,
 };
+pub(crate) use tasks::{TaskLaunch, TasksPanel};
 pub(crate) use usage::UsagePanel;
 
 /// Window border (both sides), organization rail and project sidebar, in pixels.
@@ -297,6 +299,7 @@ pub(crate) fn render(
     usage: Option<Box<dyn Element>>,
     archive: Option<Box<dyn Element>>,
     copies: Option<Box<dyn Element>>,
+    tasks: Option<Box<dyn Element>>,
     // Takes the place of the project's content and side panel.
     workbench: Option<Box<dyn Element>>,
     environment_signal: impl Fn(ProjectId) -> Option<ColorU>,
@@ -351,6 +354,7 @@ pub(crate) fn render(
                 environment_signal(project_id),
                 usage.is_some(),
                 archive.is_some(),
+                tasks.is_some(),
                 tabs_in_sidebar,
                 rename_editor,
                 git_status.map_or(0, |status| status.changed_path_count()),
@@ -409,7 +413,8 @@ pub(crate) fn render(
                     .or(environments)
                     .or(usage)
                     .or(archive)
-                    .or(copies),
+                    .or(copies)
+                    .or(tasks),
             }
             .filter(|_| !has_workbench);
             let body = match side_panel {

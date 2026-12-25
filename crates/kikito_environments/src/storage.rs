@@ -15,7 +15,7 @@ const FILE_NOTE: &str = "# Ambientes do Kikito Terminal. Não guarde senhas aqui
 de cada pasta.\n";
 
 /// Fingerprints of the environments the user agreed to run, by project folder and name.
-type Trusted = BTreeMap<String, BTreeMap<String, String>>;
+pub(crate) type Trusted = BTreeMap<String, BTreeMap<String, String>>;
 
 pub fn project_file(project: &Path) -> PathBuf {
     project.join(KIKITO_DIR).join(PROJECT_FILE)
@@ -72,7 +72,7 @@ pub fn update_project<T>(
 }
 
 /// Writes through a sibling file so a reader never sees half a document.
-fn write(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write(path: &Path, text: &str) -> Result<()> {
     let describe = || format!("não foi possível salvar {}", path.display());
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).with_context(describe)?;
@@ -86,12 +86,17 @@ fn write(path: &Path, text: &str) -> Result<()> {
         .with_context(describe)
 }
 
-fn trust_path() -> Result<PathBuf> {
+/// A file of the Kikito folder in the user's home.
+pub(crate) fn user_file(name: &str) -> Result<PathBuf> {
     let home = dirs::home_dir().context("pasta do usuário não encontrada")?;
-    Ok(home.join(KIKITO_DIR).join(TRUST_FILE))
+    Ok(home.join(KIKITO_DIR).join(name))
 }
 
-fn load_trusted(path: &Path) -> Result<Trusted> {
+fn trust_path() -> Result<PathBuf> {
+    user_file(TRUST_FILE)
+}
+
+pub(crate) fn load_trusted(path: &Path) -> Result<Trusted> {
     match fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text)
             .with_context(|| format!("{} não é um JSON válido", path.display())),
@@ -121,7 +126,7 @@ fn fingerprint(environment: &Environment) -> String {
     hex::encode(Sha256::digest(text))
 }
 
-fn project_key(project: &Path) -> String {
+pub(crate) fn project_key(project: &Path) -> String {
     fs::canonicalize(project)
         .unwrap_or_else(|_| project.to_path_buf())
         .to_string_lossy()

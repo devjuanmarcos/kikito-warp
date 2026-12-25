@@ -190,6 +190,7 @@ pub enum WorkspaceAction {
     ToggleLocalWorkspaceUsage,
     ToggleLocalWorkspaceArchive,
     ToggleLocalWorkspaceCopies,
+    ToggleLocalWorkspaceTasks,
     OpenLocalTerminalInFolder {
         folder: PathBuf,
         /// Run in order once the shell is ready.
@@ -202,6 +203,8 @@ pub enum WorkspaceAction {
     },
     /// Runs a service of an environment in a terminal of its own.
     OpenLocalEnvironmentService(crate::workspace::view::EnvironmentServiceLaunch),
+    /// Runs a task of the project in a terminal of the tasks panel.
+    OpenLocalTaskTerminal(crate::workspace::view::TaskLaunch),
     /// Types text into the coding agent running in the selected project, without submitting it.
     SendToLocalProjectAgent {
         text: String,
@@ -1479,6 +1482,8 @@ impl WorkspaceAction {
             | ToggleLocalWorkspaceUsage
             | ToggleLocalWorkspaceArchive
             | ToggleLocalWorkspaceCopies
+            | ToggleLocalWorkspaceTasks
+            | OpenLocalTaskTerminal(_)
             | OpenLocalTerminalInFolder { .. }
             | ReopenClaudeConversation { .. }
             | OpenLocalEnvironmentService(_)

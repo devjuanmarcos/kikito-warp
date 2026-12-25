@@ -25,13 +25,13 @@ use crate::ui_components::click_menu::with_click_menu;
 const HEADER_HEIGHT: f32 = 40.;
 const MINIMUM_WIDTH: f32 = 360.;
 const ROW_MENU_WIDTH: f32 = 200.;
-pub(super) const RED_DOT: ColorU = ColorU {
+pub(in crate::workspace::view::local_workspace) const RED_DOT: ColorU = ColorU {
     r: 0xD0,
     g: 0x4A,
     b: 0x3C,
     a: 0xFF,
 };
-pub(super) const GRAY_DOT: ColorU = ColorU {
+pub(in crate::workspace::view::local_workspace) const GRAY_DOT: ColorU = ColorU {
     r: 0x80,
     g: 0x80,
     b: 0x80,

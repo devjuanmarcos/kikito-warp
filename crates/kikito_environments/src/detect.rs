@@ -11,7 +11,7 @@ use serde_yaml::Value as Yaml;
 use crate::{Environment, Ready, Service, ServiceKind, port_free};
 
 /// Projects keep the front and the API one or two folders down.
-const MAX_DEPTH: usize = 2;
+pub(crate) const MAX_DEPTH: usize = 2;
 const MAX_FOLDERS: usize = 400;
 const IGNORED_FOLDERS: &[&str] = &[
     "node_modules",
@@ -63,7 +63,7 @@ impl PackageManager {
         }
     }
 
-    fn run(self, script: &str, arguments: &str) -> String {
+    pub(crate) fn run(self, script: &str, arguments: &str) -> String {
         let program = self.program();
         match (self, arguments) {
             (_, "") => format!("{program} run {script}"),
@@ -192,7 +192,7 @@ pub fn environment_from(name: &str, detected: &[Detected]) -> Environment {
     }
 }
 
-fn folders(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn folders(root: &Path) -> Vec<PathBuf> {
     let mut found = vec![root.to_path_buf()];
     let mut level = vec![root.to_path_buf()];
     for _ in 0..MAX_DEPTH {
@@ -220,7 +220,7 @@ fn folders(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Uses `/`, which every shell and system accepts, and `..` for neighbor folders.
-fn relative_folder(project: &Path, folder: &Path) -> String {
+pub(crate) fn relative_folder(project: &Path, folder: &Path) -> String {
     let parts = |path: &Path| -> Vec<String> {
         path.components()
             .map(|part| part.as_os_str().to_string_lossy().into_owned())
@@ -284,7 +284,7 @@ fn capture_port(text: &str, pattern: &str) -> Option<u16> {
 }
 
 /// Names that go into a command line must not carry shell syntax.
-fn is_plain_word(text: &str) -> bool {
+pub(crate) fn is_plain_word(text: &str) -> bool {
     !text.is_empty()
         && !text.starts_with('-')
         && text
