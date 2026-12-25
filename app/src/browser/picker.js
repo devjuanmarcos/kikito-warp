@@ -1,4 +1,5 @@
 // Lets the user point at elements of the page. Resolves to what was chosen, or null when cancelled.
+// Runs in an isolated world and only obeys trusted events, so the page cannot choose by itself.
 new Promise((resolve) => {
   const ACCENT = '#19AAD8';
   const LIMIT = 10;
@@ -6,7 +7,7 @@ new Promise((resolve) => {
     'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'auxclick', 'dblclick',
     'contextmenu', 'touchstart', 'touchend',
   ];
-  if (typeof window.__kikitoPick === 'function') window.__kikitoPick();
+  document.dispatchEvent(new Event('kikito-pick-cancel'));
 
   const host = document.createElement('div');
   host.style.cssText =
@@ -43,11 +44,17 @@ new Promise((resolve) => {
       return null;
     }
   };
-  const isUnique = (selector) =>
-    attempt(() => document.querySelectorAll(selector).length === 1) === true;
   const plain = (name) => /^[A-Za-z_][\w-]{0,40}$/.test(name);
 
+  // `>>>` steps into an open shadow root.
   const selectorOf = (element) => {
+    const root = element.getRootNode();
+    const own = selectorIn(root, element);
+    return root instanceof ShadowRoot ? `${selectorOf(root.host)} >>> ${own}` : own;
+  };
+  const selectorIn = (root, element) => {
+    const isUnique = (selector) =>
+      attempt(() => root.querySelectorAll(selector).length === 1) === true;
     let path = '';
     for (let node = element; node instanceof Element; node = node.parentElement) {
       const tag = CSS.escape(node.localName);
@@ -65,7 +72,7 @@ new Promise((resolve) => {
       const classes = [...node.classList].filter(plain).slice(0, 2);
       let part = tag + classes.map((name) => `.${CSS.escape(name)}`).join('');
       if (isUnique(join(part))) return join(part);
-      const twins = [...(node.parentElement?.children ?? [])].filter(
+      const twins = [...(node.parentNode?.children ?? [])].filter(
         (sibling) => sibling.localName === node.localName,
       );
       if (twins.length > 1) part = `${tag}:nth-of-type(${twins.indexOf(node) + 1})`;
@@ -87,35 +94,6 @@ new Promise((resolve) => {
     return text.replace(/\s+/g, ' ').trim().slice(0, 80);
   };
 
-  const reactOrigin = (element) => {
-    const key = Object.keys(element).find((name) => name.startsWith('__reactFiber$'));
-    if (!key) return null;
-    const own = element[key];
-    let component = null;
-    for (let fiber = own.return; fiber && !component; fiber = fiber.return) {
-      const type = fiber.type?.render ?? fiber.type?.type ?? fiber.type;
-      if (typeof type === 'function') component = type.displayName || type.name || null;
-    }
-    let source = null;
-    if (own._debugSource) {
-      source = `${own._debugSource.fileName}:${own._debugSource.lineNumber}`;
-    } else {
-      const frame = String(own._debugStack?.stack ?? '')
-        .match(/https?:\/\/[^\s)]+/g)
-        ?.find((url) => !/node_modules|\/\.vite\/|\/_next\//.test(url));
-      if (frame) source = new URL(frame.replace(/(:\d+){1,2}$/, '')).pathname;
-    }
-    return { component, source };
-  };
-  const originOf = (element) => {
-    const react = attempt(() => reactOrigin(element));
-    if (react) return react;
-    const vue = attempt(() => element.__vueParentComponent.type);
-    if (vue) return { component: vue.name || vue.__name || null, source: vue.__file || null };
-    const svelte = attempt(() => element.__svelte_meta.loc);
-    if (svelte) return { component: null, source: `${svelte.file}:${svelte.line}` };
-    return { component: null, source: null };
-  };
   const describe = (element) => {
     const area = element.getBoundingClientRect();
     return {
@@ -124,15 +102,23 @@ new Promise((resolve) => {
       name: attempt(() => nameOf(element)) ?? '',
       width: Math.round(area.width),
       height: Math.round(area.height),
-      ...originOf(element),
     };
   };
 
   let under = null;
   let frame = 0;
   const chosen = new Map();
-  const elementAt = (x, y) =>
-    document.elementsFromPoint(x, y).find((element) => element !== host) ?? null;
+  const elementAt = (x, y) => {
+    let found = null;
+    for (let root = document; root; root = found?.shadowRoot) {
+      const inner = root
+        .elementsFromPoint(x, y)
+        .find((element) => element !== host && element.getRootNode() === root);
+      if (!inner) break;
+      found = inner;
+    }
+    return found;
+  };
   const place = (box, element) => {
     const area = element.getBoundingClientRect();
     box.style.display = 'block';
@@ -174,7 +160,7 @@ new Promise((resolve) => {
     const picked = elements && elements.length ? elements.map(describe) : null;
     cancelAnimationFrame(frame);
     host.remove();
-    delete window.__kikitoPick;
+    document.removeEventListener('kikito-pick-cancel', cancel);
     removeEventListener('pointermove', move, true);
     removeEventListener('keydown', key, true);
     removeEventListener('wheel', wheel, true);
@@ -184,7 +170,9 @@ new Promise((resolve) => {
     }, 100);
     resolve(picked);
   };
+  const cancel = () => finish(null);
   const block = (event) => {
+    if (!event.isTrusted) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (!host.isConnected) return;
@@ -202,10 +190,12 @@ new Promise((resolve) => {
     }
   };
   const move = (event) => {
+    if (!event.isTrusted) return;
     event.stopImmediatePropagation();
     aim(event);
   };
   const key = (event) => {
+    if (!event.isTrusted) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.key === 'Escape') finish(null);
@@ -228,9 +218,6 @@ new Promise((resolve) => {
   addEventListener('keydown', key, true);
   addEventListener('wheel', wheel, { capture: true, passive: false });
   for (const type of BLOCKED) addEventListener(type, block, { capture: true, passive: false });
-  Object.defineProperty(window, '__kikitoPick', {
-    configurable: true,
-    value: () => finish(null),
-  });
+  document.addEventListener('kikito-pick-cancel', cancel);
   draw();
 })

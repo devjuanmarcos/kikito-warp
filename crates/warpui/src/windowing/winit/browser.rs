@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use futures::channel::oneshot;
-use futures::future::BoxFuture;
 use pathfinder_color::ColorU;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL, COREWEBVIEW2_COLOR,
@@ -910,27 +909,35 @@ impl BrowserPage {
         Ok(())
     }
 
-    /// Sends a DevTools Protocol command at once. The answer does not borrow the page, so it can be
-    /// awaited on any thread.
-    pub fn devtools_command(
-        &self,
-        method: &str,
-        params: &str,
-    ) -> BoxFuture<'static, Result<String>> {
-        let answer = self.start_devtools_command(method, params);
-        let method = method.to_owned();
-        Box::pin(async move {
-            Ok(answer?
-                .await
-                .with_context(|| format!("browser {method} callback dropped"))??)
-        })
+    /// Evaluates `expression` with the DOM of the page but in a JavaScript world of its own, whose
+    /// functions the page cannot replace. Waits for a promise it returns.
+    pub async fn evaluate_isolated(&self, expression: &str) -> Result<String> {
+        let tree: serde_json::Value =
+            serde_json::from_str(&self.devtools_command("Page.getFrameTree", "{}").await?)?;
+        let world = serde_json::json!({
+            "frameId": tree["frameTree"]["frame"]["id"],
+            "worldName": "kikito",
+        });
+        let world: serde_json::Value = serde_json::from_str(
+            &self
+                .devtools_command("Page.createIsolatedWorld", &world.to_string())
+                .await?,
+        )?;
+        let context = world["executionContextId"]
+            .as_i64()
+            .context("the page did not create an isolated world")?;
+        let params = serde_json::json!({
+            "expression": expression,
+            "contextId": context,
+            "awaitPromise": true,
+            "returnByValue": true,
+        });
+        self.devtools_command("Runtime.evaluate", &params.to_string())
+            .await
     }
 
-    fn start_devtools_command(
-        &self,
-        method: &str,
-        params: &str,
-    ) -> Result<oneshot::Receiver<windows::core::Result<String>>> {
+    /// Sends a DevTools Protocol command and waits for its answer.
+    pub async fn devtools_command(&self, method: &str, params: &str) -> Result<String> {
         anyhow::ensure!(!self.closed.get(), "browser page is closed");
         let (tx, rx) = oneshot::channel();
         let handler =
@@ -938,16 +945,18 @@ impl BrowserPage {
                 let _ = tx.send(result.map(|()| json));
                 Ok(())
             }));
-        let method = HSTRING::from(method);
+        let name = HSTRING::from(method);
         let params = HSTRING::from(params);
         unsafe {
             self.webview.CallDevToolsProtocolMethod(
-                PCWSTR(method.as_ptr()),
+                PCWSTR(name.as_ptr()),
                 PCWSTR(params.as_ptr()),
                 &handler,
             )?
         };
-        Ok(rx)
+        Ok(rx
+            .await
+            .with_context(|| format!("browser {method} callback dropped"))??)
     }
 }
 
