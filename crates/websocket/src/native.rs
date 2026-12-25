@@ -1,6 +1,6 @@
 //! A WebSocket+TLS client based on `async-tungstenite`.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use async_tungstenite::WebSocketStream;
 use async_tungstenite::tokio::{
@@ -9,7 +9,9 @@ use async_tungstenite::tokio::{
 use async_tungstenite::tungstenite::client::IntoClientRequest;
 use futures::{Sink, Stream};
 use futures_util::StreamExt as _;
-use rustls_platform_verifier::ConfigVerifierExt;
+use rustls::ClientConfig;
+use rustls::crypto::aws_lc_rs;
+use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
@@ -21,8 +23,14 @@ pub use async_tungstenite::tungstenite::Message;
 
 pub struct WebSocket(WebSocketStream<ClientStream<TcpStream>>);
 
-static CLIENT_CONFIG: std::sync::LazyLock<Result<Arc<rustls::ClientConfig>, rustls::Error>> =
-    std::sync::LazyLock::new(|| Ok(Arc::new(rustls::ClientConfig::with_platform_verifier()?)));
+/// Names its crypto provider: rustls panics when it has to choose and more than one is compiled in.
+static CLIENT_CONFIG: LazyLock<Result<Arc<ClientConfig>, rustls::Error>> = LazyLock::new(|| {
+    let config = ClientConfig::builder_with_provider(aws_lc_rs::default_provider().into())
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()?
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+});
 
 /// Connects to a WebSocket address (optionally secured by TLS).
 ///
