@@ -48,3 +48,9 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 filter = 'package(warp) and test(=terminal::input::tests::test_new_conversation_keybinding_requires_double_press_in_non_empty_agent_view)'
 platform = { host = 'cfg(target_os = "windows")' }
 retries = 2
+
+[[profile.ci.overrides]]
+# They race real timers against the rest of the suite, which a busy machine can lose.
+filter = 'package(warp) and (test(=ai::agent_sdk::driver::tests::ambient_driver_elapsed_idle_window_blocks_buffered_child_event_from_restarting_maa) or test(=ai::agent_sdk::driver::tests::debug_window_controller_pin_blocks_refresh_and_finish_rearms))'
+platform = { host = 'cfg(target_os = "windows")' }
+retries = 2

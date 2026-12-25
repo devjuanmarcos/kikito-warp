@@ -72,6 +72,7 @@ fn the_folder_comes_from_the_environment_of_the_process() {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
+#[allow(clippy::disallowed_types)]
 #[test]
 fn finds_a_running_claude_of_another_account() {
     let (default, account) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

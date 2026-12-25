@@ -73,7 +73,7 @@ jobs:
           tool: nextest
 
       - name: Test the Kikito crates
-        run: cargo test $KIKITO_PACKAGES
+        run: cargo test --no-fail-fast $KIKITO_PACKAGES
 
       - name: Test the app
         if: ${{ !cancelled() }}

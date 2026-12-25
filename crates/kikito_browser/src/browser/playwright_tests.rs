@@ -280,6 +280,54 @@ fn commands_to_the_whole_browser_are_refused_by_default() {
     );
 }
 
+/// A browser that only has an address from the third time it is asked.
+struct LateTabs {
+    address: String,
+    asked: Mutex<u32>,
+}
+
+impl Tabs for LateTabs {
+    fn own(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn wake(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn open(&self, _url: &str) -> Result<String, String> {
+        Err("sem abas".to_owned())
+    }
+
+    fn close(&self, _target: &str) -> Result<(), String> {
+        Err("sem abas".to_owned())
+    }
+
+    fn is_mine(&self, _target: &str) -> bool {
+        false
+    }
+
+    fn browser_address(&self) -> Result<String, String> {
+        let mut asked = self.asked.lock().unwrap();
+        *asked += 1;
+        if *asked < 3 {
+            return Err("ainda abrindo".to_owned());
+        }
+        Ok(self.address.clone())
+    }
+}
+
+#[test]
+fn a_browser_that_is_still_starting_gets_another_chance() {
+    let (address, _) = fake_browser();
+    let tabs = Arc::new(LateTabs {
+        address,
+        asked: Mutex::default(),
+    });
+    let script = Script::connect(&serve(tabs).unwrap());
+    assert!(script.ask("Browser.getVersion", json!({}), None).is_ok());
+}
+
 /// Tabs of a browser started for the test.
 struct RealTabs {
     endpoint: String,

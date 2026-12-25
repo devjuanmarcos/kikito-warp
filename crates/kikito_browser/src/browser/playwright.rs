@@ -26,6 +26,8 @@ use crate::tools::ToolResult;
 /// takes only 32-bit ids.
 const FIRST_OWN_ID: u64 = 1_500_000_000;
 /// Kikito stops a page nobody asks about for a few minutes.
+const DIAL_ATTEMPTS: u32 = 3;
+const DIAL_PAUSE: Duration = Duration::from_millis(500);
 const KEEP_AWAKE: Duration = Duration::from_secs(30);
 
 /// Where the agent's tabs come from.
@@ -150,13 +152,26 @@ fn serve(tabs: Arc<dyn Tabs>) -> Result<String, String> {
     Ok(address)
 }
 
+/// A browser that has just started on a busy machine may miss the first attempts. Trying again is
+/// safe because no command was sent yet.
+fn dial_browser(tabs: &dyn Tabs) -> Result<(wire::Incoming, wire::Outgoing), String> {
+    let mut attempt = 1;
+    loop {
+        let dialed = tabs
+            .browser_address()
+            .and_then(|address| wire::dial(&address));
+        if dialed.is_ok() || attempt == DIAL_ATTEMPTS {
+            return dialed;
+        }
+        attempt += 1;
+        thread::sleep(DIAL_PAUSE);
+    }
+}
+
 /// Carries one client's conversation with the browser until either side leaves.
 fn relay(stream: TcpStream, path: &str, tabs: Arc<dyn Tabs>) -> Result<(), String> {
     let (mut from_client, client, _) = wire::welcome(stream, |asked| asked == path)?;
-    let dialed = tabs
-        .browser_address()
-        .and_then(|address| wire::dial(&address));
-    let (mut from_browser, browser) = match dialed {
+    let (mut from_browser, browser) = match dial_browser(tabs.as_ref()) {
         Ok(dialed) => dialed,
         Err(error) => {
             client.hang_up();
