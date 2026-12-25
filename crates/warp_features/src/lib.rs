@@ -1022,6 +1022,9 @@ pub enum FeatureFlag {
     /// Gates the Kikito "Cópias do projeto" panel: git worktrees and their cleanup.
     KikitoCopies,
 
+    /// Gates the Kikito "Banco de dados" panel: tables and read-only queries of the project.
+    KikitoDatabase,
+
     /// Gates the Kikito API client ("modo Postman"): requests versioned under `.kikito/api/` in
     /// the project.
     KikitoApiClient,
@@ -1113,6 +1116,7 @@ pub const DOGFOOD_FLAGS: &[FeatureFlag] = &[
     FeatureFlag::KikitoUsage,
     FeatureFlag::KikitoArchive,
     FeatureFlag::KikitoCopies,
+    FeatureFlag::KikitoDatabase,
     FeatureFlag::KikitoApiClient,
 ];
 

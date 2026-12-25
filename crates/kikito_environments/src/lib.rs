@@ -6,7 +6,7 @@ mod model;
 mod ports;
 mod storage;
 
-pub use detect::{Detected, detect, environment_from};
+pub use detect::{Detected, detect, environment_from, folders as project_folders};
 pub use model::{
     Environment, Ports, Project, Ready, Service, ServiceKind, compose_services,
     compose_stop_arguments,

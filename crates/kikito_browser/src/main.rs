@@ -12,6 +12,7 @@ mod api_edit;
 mod api_run;
 mod arguments;
 mod browser;
+mod database;
 mod designs;
 mod docker;
 mod environments;

@@ -384,6 +384,15 @@ pub fn init(app: &mut AppContext) {
     .with_context_predicate(id!("Workspace"))]);
 
     app.register_editable_bindings([EditableBinding::new(
+        "workspace:toggle_database_panel",
+        "Alternar painel de banco de dados",
+        WorkspaceAction::ToggleLocalWorkspaceDatabase,
+    )
+    .with_enabled(|| FeatureFlag::KikitoDatabase.is_enabled())
+    .with_group(bindings::BindingGroup::Navigation.as_str())
+    .with_context_predicate(id!("Workspace"))]);
+
+    app.register_editable_bindings([EditableBinding::new(
         "workspace:toggle_usage_panel",
         "Alternar painel de uso do Claude",
         WorkspaceAction::ToggleLocalWorkspaceUsage,

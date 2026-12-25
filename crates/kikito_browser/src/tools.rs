@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use crate::{
-    api, api_edit, api_run, arguments, browser, designs, docker, environments, guide, kikito,
-    update,
+    api, api_edit, api_run, arguments, browser, database, designs, docker, environments, guide,
+    kikito, update,
 };
 
 pub const INSTRUCTIONS: &str = "Kikito Terminal: navegador, ambientes, API, Docker e designs do \
@@ -14,7 +14,7 @@ segundo plano, sem tirar o usuário de onde está) e depois browser_read; subir 
 API, front), ambientes_list e ambientes_start, em vez de rodar cada serviço à mão; pôr as rotas do \
 projeto na aba API (o Postman ou Insomnia do Kikito), api_save com todas de uma vez, ou api_import, e \
 testar, api_run, sem escrever arquivos em .kikito/api à mão; criar ou mudar \
-uma tela, designs_list, que diz qual design system seguir; containers, docker_ps; abas, painéis e \
+uma tela, designs_list, que diz qual design system seguir; dados do banco, banco_list; containers, docker_ps; abas, painéis e \
 arquivos do Kikito, kikito_actions. O que apaga ou fecha algo pede confirm: true: confirme com o \
 usuário antes. Git, arquivos e comandos comuns ficam no seu próprio shell.";
 
@@ -415,6 +415,29 @@ const TOOLS: &[Tool] = &[
         run: Runner::Text(environments::remove),
     },
     Tool {
+        name: "banco_list",
+        description: "Lista as conexões de Postgres e MySQL dos arquivos .env do projeto e quais o \
+                      usuário liberou para agentes. A senha nunca aparece. Exemplo: {}. Guia: \
+                      kikito_guia({\"topico\":\"banco\"}).",
+        input_schema: database::list_schema,
+        run: Runner::Text(database::list),
+    },
+    Tool {
+        name: "banco_tables",
+        description: "Lista as tabelas e visões do banco, ou as colunas de uma tabela. Use antes \
+                      de escrever uma consulta. Exemplo: {\"tabela\":\"public.pedidos\"}",
+        input_schema: database::tables_schema,
+        run: Runner::Text(database::tables),
+    },
+    Tool {
+        name: "banco_query",
+        description: "Consulta o banco do projeto, só leitura: um SELECT, SHOW ou EXPLAIN por \
+                      vez, com limite de linhas e de tempo. O que grava é recusado. Exemplo: \
+                      {\"sql\":\"SELECT id, total FROM pedidos ORDER BY id DESC\",\"limit\":20}",
+        input_schema: database::query_schema,
+        run: Runner::Text(database::query),
+    },
+    Tool {
         name: "docker_ps",
         description: "Lista os containers: nome, imagem, estado, portas e projeto do Compose. \
                       Use para achar o nome certo. Exemplo: {\"filter\":\"api\"}. Guia: \
@@ -508,6 +531,9 @@ const READ_ONLY: &[&str] = &[
     "ambientes_detect",
     "ambientes_status",
     "ambientes_logs",
+    "banco_list",
+    "banco_tables",
+    "banco_query",
     "docker_ps",
     "docker_logs",
     "docker_inspect",

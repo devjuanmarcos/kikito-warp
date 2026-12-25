@@ -1210,6 +1210,8 @@ pub struct Workspace {
     local_workspace_archive_open: bool,
     local_workspace_copies: Option<ViewHandle<local_workspace::CopiesPanel>>,
     local_workspace_copies_open: bool,
+    local_workspace_database: Option<ViewHandle<local_workspace::DatabasePanel>>,
+    local_workspace_database_open: bool,
     local_workspace_git_amend_confirmation: bool,
     local_workspace_git_undo_confirmation: bool,
     local_workspace_git_revert_confirmation: bool,
@@ -1438,6 +1440,9 @@ impl Workspace {
     /// while shown.
     fn set_local_workspace_containers_open(&mut self, open: bool, ctx: &mut ViewContext<Self>) {
         let open = open && FeatureFlag::KikitoContainers.is_enabled();
+        if open {
+            self.set_local_workspace_database_open(false, ctx);
+        }
         if open && self.local_workspace_containers.is_none() {
             let model = self.local_workspace.clone();
             self.local_workspace_containers =
@@ -1455,6 +1460,9 @@ impl Workspace {
     /// Shows or hides the Designs panel, creating it on first use.
     fn set_local_workspace_designs_open(&mut self, open: bool, ctx: &mut ViewContext<Self>) {
         let open = open && FeatureFlag::KikitoDesigns.is_enabled();
+        if open {
+            self.set_local_workspace_database_open(false, ctx);
+        }
         if open && self.local_workspace_designs.is_none() {
             let model = self.local_workspace.clone();
             self.local_workspace_designs = Some(
@@ -1478,6 +1486,7 @@ impl Workspace {
             self.set_local_workspace_environments_open(false, ctx);
             self.set_local_workspace_archive_open(false, ctx);
             self.set_local_workspace_copies_open(false, ctx);
+            self.set_local_workspace_database_open(false, ctx);
             if self.local_workspace_usage.is_none() {
                 let model = self.local_workspace.clone();
                 self.local_workspace_usage = Some(
@@ -1502,6 +1511,7 @@ impl Workspace {
             self.set_local_workspace_environments_open(false, ctx);
             self.set_local_workspace_usage_open(false, ctx);
             self.set_local_workspace_copies_open(false, ctx);
+            self.set_local_workspace_database_open(false, ctx);
             if self.local_workspace_archive.is_none() {
                 let model = self.local_workspace.clone();
                 self.local_workspace_archive =
@@ -1527,6 +1537,7 @@ impl Workspace {
             self.set_local_workspace_environments_open(false, ctx);
             self.set_local_workspace_usage_open(false, ctx);
             self.set_local_workspace_archive_open(false, ctx);
+            self.set_local_workspace_database_open(false, ctx);
             if self.local_workspace_copies.is_none() {
                 let model = self.local_workspace.clone();
                 self.local_workspace_copies =
@@ -1537,6 +1548,32 @@ impl Workspace {
         }
         self.local_workspace_copies_open = open;
         if let Some(panel) = &self.local_workspace_copies {
+            panel.update(ctx, |panel, ctx| panel.set_visible(open, ctx));
+        }
+        ctx.notify();
+    }
+
+    /// Shows or hides the databases of the project, in place of the open panel.
+    fn set_local_workspace_database_open(&mut self, open: bool, ctx: &mut ViewContext<Self>) {
+        let open = open && FeatureFlag::KikitoDatabase.is_enabled();
+        if open {
+            self.set_local_workspace_source_control_open(false, ctx);
+            self.set_local_workspace_containers_open(false, ctx);
+            self.set_local_workspace_designs_open(false, ctx);
+            self.set_local_workspace_environments_open(false, ctx);
+            self.set_local_workspace_usage_open(false, ctx);
+            self.set_local_workspace_archive_open(false, ctx);
+            self.set_local_workspace_copies_open(false, ctx);
+            if self.local_workspace_database.is_none() {
+                let model = self.local_workspace.clone();
+                self.local_workspace_database =
+                    Some(ctx.add_typed_action_view(|ctx| {
+                        local_workspace::DatabasePanel::new(model, ctx)
+                    }));
+            }
+        }
+        self.local_workspace_database_open = open;
+        if let Some(panel) = &self.local_workspace_database {
             panel.update(ctx, |panel, ctx| panel.set_visible(open, ctx));
         }
         ctx.notify();
@@ -1714,6 +1751,7 @@ impl Workspace {
             self.set_local_workspace_usage_open(false, ctx);
             self.set_local_workspace_archive_open(false, ctx);
             self.set_local_workspace_copies_open(false, ctx);
+            self.set_local_workspace_database_open(false, ctx);
             self.local_workspace_environments_panel(ctx);
         }
         self.local_workspace_environments_open = open;
@@ -3409,6 +3447,7 @@ impl Workspace {
             self.set_local_workspace_usage_open(false, ctx);
             self.set_local_workspace_archive_open(false, ctx);
             self.set_local_workspace_copies_open(false, ctx);
+            self.set_local_workspace_database_open(false, ctx);
             #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
             self.refresh_selected_local_workspace_git(ctx);
         } else {
@@ -8012,6 +8051,8 @@ impl Workspace {
             local_workspace_archive_open: false,
             local_workspace_copies: None,
             local_workspace_copies_open: false,
+            local_workspace_database: None,
+            local_workspace_database_open: false,
             local_workspace_git_amend_confirmation: false,
             local_workspace_git_undo_confirmation: false,
             local_workspace_git_revert_confirmation: false,
@@ -29425,6 +29466,9 @@ impl TypedActionView for Workspace {
             ToggleLocalWorkspaceCopies => {
                 self.set_local_workspace_copies_open(!self.local_workspace_copies_open, ctx);
             }
+            ToggleLocalWorkspaceDatabase => {
+                self.set_local_workspace_database_open(!self.local_workspace_database_open, ctx);
+            }
             OpenLocalTerminalInFolder { folder, commands } => {
                 self.open_local_terminal_in_folder(folder.clone(), commands.clone(), ctx);
             }
@@ -33608,6 +33652,10 @@ impl View for Workspace {
                 self.local_workspace_copies
                     .as_ref()
                     .filter(|_| self.local_workspace_copies_open)
+                    .map(|panel| ChildView::new(panel).finish()),
+                self.local_workspace_database
+                    .as_ref()
+                    .filter(|_| self.local_workspace_database_open)
                     .map(|panel| ChildView::new(panel).finish()),
                 self.environment_screen(app)
                     .map(|panel| ChildView::new(panel).finish()),

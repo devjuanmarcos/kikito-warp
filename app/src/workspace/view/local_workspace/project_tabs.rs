@@ -59,6 +59,7 @@ pub(super) fn render(
     environment_signal: Option<ColorU>,
     usage_open: bool,
     archive_open: bool,
+    database_open: bool,
     tabs_in_sidebar: bool,
     mut rename_editor: Option<(i32, Box<dyn Element>)>,
     git_changes: usize,
@@ -79,6 +80,7 @@ pub(super) fn render(
         environment_signal,
         usage_open,
         archive_open,
+        database_open,
         git_changes,
     );
 
@@ -364,6 +366,7 @@ fn panel_buttons(
     environment_signal: Option<ColorU>,
     usage_open: bool,
     archive_open: bool,
+    database_open: bool,
     git_changes: usize,
 ) -> Vec<Box<dyn Element>> {
     let theme = appearance.theme();
@@ -443,6 +446,17 @@ fn panel_buttons(
             WorkspaceAction::ToggleLocalWorkspaceUsage,
             ("tab-usage", 0),
             Some(("Uso do Claude", TooltipSide::BelowRight)),
+        ));
+    }
+    if FeatureFlag::KikitoDatabase.is_enabled() {
+        buttons.push(naked_icon_button(
+            appearance,
+            Icon::CoinsStacked,
+            theme.foreground(),
+            database_open.then(|| fg_overlay(theme, 10)),
+            WorkspaceAction::ToggleLocalWorkspaceDatabase,
+            ("tab-database", 0),
+            Some(("Banco de dados", TooltipSide::BelowRight)),
         ));
     }
     if FeatureFlag::KikitoContainers.is_enabled() {

@@ -4,6 +4,7 @@ mod context_menu;
 mod conversation;
 mod copies;
 pub(super) mod create_dialog;
+mod database;
 mod designs;
 mod dialog_ui;
 mod environments;
@@ -23,6 +24,7 @@ pub(crate) use archive::ArchivePanel;
 pub(crate) use containers::ContainersPanel;
 pub(crate) use conversation::{ConversationEvent, ConversationView};
 pub(crate) use copies::CopiesPanel;
+pub(crate) use database::DatabasePanel;
 pub(crate) use designs::DesignsPanel;
 pub(crate) use environments::{EnvironmentsEvent, EnvironmentsPanel, ServiceLaunch};
 #[cfg(not(windows))]
@@ -297,6 +299,7 @@ pub(crate) fn render(
     usage: Option<Box<dyn Element>>,
     archive: Option<Box<dyn Element>>,
     copies: Option<Box<dyn Element>>,
+    database: Option<Box<dyn Element>>,
     // Takes the place of the project's content and side panel.
     workbench: Option<Box<dyn Element>>,
     environment_signal: impl Fn(ProjectId) -> Option<ColorU>,
@@ -351,6 +354,7 @@ pub(crate) fn render(
                 environment_signal(project_id),
                 usage.is_some(),
                 archive.is_some(),
+                database.is_some(),
                 tabs_in_sidebar,
                 rename_editor,
                 git_status.map_or(0, |status| status.changed_path_count()),
@@ -409,7 +413,8 @@ pub(crate) fn render(
                     .or(environments)
                     .or(usage)
                     .or(archive)
-                    .or(copies),
+                    .or(copies)
+                    .or(database),
             }
             .filter(|_| !has_workbench);
             let body = match side_panel {

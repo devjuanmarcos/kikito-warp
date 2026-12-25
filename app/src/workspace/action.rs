@@ -190,6 +190,7 @@ pub enum WorkspaceAction {
     ToggleLocalWorkspaceUsage,
     ToggleLocalWorkspaceArchive,
     ToggleLocalWorkspaceCopies,
+    ToggleLocalWorkspaceDatabase,
     OpenLocalTerminalInFolder {
         folder: PathBuf,
         /// Run in order once the shell is ready.
@@ -1479,6 +1480,7 @@ impl WorkspaceAction {
             | ToggleLocalWorkspaceUsage
             | ToggleLocalWorkspaceArchive
             | ToggleLocalWorkspaceCopies
+            | ToggleLocalWorkspaceDatabase
             | OpenLocalTerminalInFolder { .. }
             | ReopenClaudeConversation { .. }
             | OpenLocalEnvironmentService(_)

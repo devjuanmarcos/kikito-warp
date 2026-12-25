@@ -7,6 +7,7 @@ Comece pela área da tarefa e leia o guia dela com `kikito_guia({"topico":"naveg
 | Ver, testar ou operar uma página | `navegador` | `browser_open` ou `browser_status` |
 | Subir ou parar os serviços do projeto | `ambientes` | `ambientes_list` |
 | Pôr as rotas na aba API (como no Postman ou Insomnia) e testar | `api` | `api_list` |
+| Ver tabelas e consultar o banco do projeto | `banco` | `banco_list` |
 | Olhar um container | `docker` | `docker_ps` |
 | Criar ou mudar uma tela | `designs` | `designs_list` |
 | Mexer no próprio Kikito (abas, painéis, tema) | `kikito` | `kikito_actions` |
