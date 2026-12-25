@@ -136,3 +136,42 @@ fn an_oauth2_token_is_asked_for_and_stays_hidden() {
     let history = std::fs::read_to_string(project.path().join(".kikito/api/.local/history.json"));
     assert!(!history.unwrap().contains("token-da-maquina"));
 }
+
+#[test]
+fn cookies_are_kept_between_runs_without_showing_up() {
+    let project = tempfile::tempdir().unwrap();
+    let folder = json!(project.path());
+    let (address, received) = server(vec!["{}", "{}", "{}"]);
+    save(&json!({
+        "project": folder,
+        "requests": [{ "name": "Painel", "url": format!("{address}/painel") }],
+    }))
+    .unwrap();
+    let call = |extra: Value| {
+        let mut arguments = json!({ "project": folder, "request": "Painel" });
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        run(&arguments).unwrap()
+    };
+    call(json!({}));
+    let collection = edit::open(project.path(), None).unwrap();
+    let environment = &collection.default_environment().unwrap().id;
+    storage::update_cookies(project.path(), |cookies| {
+        let place = kikito_api::session::place(&collection.slug, environment);
+        cookies.entry(place).or_default().receive(
+            "sid=sessao-secreta-1; Path=/",
+            &address.parse().unwrap(),
+            0,
+        );
+    })
+    .unwrap();
+    let shown = call(json!({}));
+    assert!(shown.contains("\"sid\""), "{shown}");
+    assert!(!shown.contains("sessao-secreta-1"), "{shown}");
+    call(json!({ "clear_cookies": true }));
+    let received = received.join().unwrap();
+    assert!(received[1].contains("sid=sessao-secreta-1"));
+    assert!(!received[2].contains("sid="));
+}

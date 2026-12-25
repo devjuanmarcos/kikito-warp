@@ -346,9 +346,20 @@ fn nothing_leaves_the_pane_at_any_width() {
         wait_until(&mut app, &view, |view| view.collection.is_some()).await;
         assert_fits(&mut app, window_id, &view);
 
+        view.update(&mut app, |view, ctx| {
+            let place = view.place().unwrap();
+            view.cookies.entry(place).or_default().receive(
+                "nome-comprido-de-sessao=abc; Domain=painel.exemplo.com; Path=/um/caminho; Secure",
+                &"https://painel.exemplo.com/".parse().unwrap(),
+                now(),
+            );
+            assert_eq!(view.cookie_count(), 1);
+            ctx.notify();
+        });
         for action in [
             ApiClientAction::SelectRequestTab(RequestTab::Auth),
             ApiClientAction::SetAuthKind(AuthKind::OAuth2),
+            ApiClientAction::SelectRequestTab(RequestTab::Cookies),
             ApiClientAction::ToggleTree,
             ApiClientAction::OpenEnvironments,
         ] {

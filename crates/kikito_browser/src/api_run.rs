@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kikito_api::format::{redact_json_keys, size};
+use kikito_api::format::{redact_json_keys, response_header, size};
 use kikito_api::http::{self, ApiResponse};
 use kikito_api::model::{
     Collection, Environment, HistoryEntry, HistorySource, StoredRequest, VariableKind,
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::api::{collection_property, failure, project_property};
 use crate::designs::project_folder;
-use crate::tools::{MAX_OUTPUT_CHARS, ToolResult, required_string, string_arg};
+use crate::tools::{MAX_OUTPUT_CHARS, ToolResult, flag, required_string, string_arg};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
 const MAX_TIMEOUT_SECS: u64 = 3600;
@@ -35,6 +35,7 @@ pub(crate) fn schema() -> Value {
                 "additionalProperties": { "type": ["string", "number", "boolean"] },
                 "description": "Valores só para esta execução, como {\"id\": 42}. Não são gravados.",
             },
+            "clear_cookies": { "type": "boolean", "description": "true apaga antes os cookies guardados deste ambiente, para começar sem sessão." },
             "timeout_secs": { "type": "integer", "description": "Padrão: 60." },
             "max_body_chars": { "type": "integer", "description": "Quanto do corpo da resposta devolver. Padrão: 20000." },
             "collection": collection_property(),
@@ -135,6 +136,9 @@ pub(crate) fn run(arguments: &Value) -> ToolResult {
         scope.redact(&prepared.url)
     );
     let session = Session::new(project.clone(), &collection.slug, &environment.id);
+    if flag(arguments, "clear_cookies") {
+        session.clear_cookies()?;
+    }
     let exchange = futures::executor::block_on(session.send(
         &stored.request.auth,
         &scope,
@@ -142,6 +146,7 @@ pub(crate) fn run(arguments: &Value) -> ToolResult {
         Duration::from_secs(timeout),
     ));
     exchange.hidden.iter().for_each(|value| scope.hide(value));
+    let cookies_sent = cookie_names(exchange.prepared.header("cookie").unwrap_or_default());
     let result = exchange.result;
     let mut notes = Vec::new();
     if let Err(error) =
@@ -171,7 +176,7 @@ pub(crate) fn run(arguments: &Value) -> ToolResult {
     let headers: Vec<String> = response
         .headers
         .iter()
-        .map(|(name, value)| format!("{name}: {}", scope.redact(value)))
+        .map(|(name, value)| format!("{name}: {}", response_header(name, value, &scope)))
         .collect();
     let summary = json!({
         "request": sent,
@@ -179,6 +184,7 @@ pub(crate) fn run(arguments: &Value) -> ToolResult {
         "status": response.status_line(),
         "elapsed_ms": response.elapsed_ms,
         "redirects": response.redirects.len(),
+        "cookies_sent": cookies_sent,
         "tests": checks,
         "captured_variables": captured,
         "notes": notes,
@@ -189,6 +195,14 @@ pub(crate) fn run(arguments: &Value) -> ToolResult {
         "{summary}\n\n{}",
         body_text(&response, &scope, body_chars)
     ))
+}
+
+fn cookie_names(header: &str) -> Vec<&str> {
+    header
+        .split(';')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, _)| name.trim())
+        .collect()
 }
 
 fn history_entry(

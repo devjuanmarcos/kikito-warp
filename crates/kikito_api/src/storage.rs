@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+use super::cookies::CookieStore;
 use super::model::{
     ApiRequest, BASE_ENVIRONMENT_ID, Collection, Environment, Folder, HistoryEntry, RequestRef,
     StoredRequest, Variable,
@@ -31,6 +32,7 @@ const HISTORY_FILE: &str = "history.json";
 const VALUES_FILE: &str = "values.json";
 const SECRETS_FILE: &str = "secrets.json";
 const TOKENS_FILE: &str = "tokens.json";
+const COOKIES_FILE: &str = "cookies.json";
 const LOCK_FILE: &str = "lock";
 const TRASH_DIR: &str = "lixeira";
 const MAX_FILE_STEM: usize = 80;
@@ -641,6 +643,27 @@ pub fn update_tokens(project: &Path, change: impl FnOnce(&mut TokenStore)) -> Re
     Ok(tokens)
 }
 
+/// Cookies kept between requests.
+pub fn load_cookies(project: &Path) -> CookieStore {
+    read_json(&api_root(project).join(LOCAL_DIR).join(COOKIES_FILE)).unwrap_or_default()
+}
+
+/// Changes the cookies of [`load_cookies`] and returns them.
+pub fn update_cookies(
+    project: &Path,
+    change: impl FnOnce(&mut CookieStore),
+) -> Result<CookieStore> {
+    let _guard = updating(project);
+    let mut cookies = load_cookies(project);
+    let before = cookies.clone();
+    change(&mut cookies);
+    cookies.retain(|_, jar| !jar.is_empty());
+    if cookies != before {
+        write_local(project, COOKIES_FILE, &cookies)?;
+    }
+    Ok(cookies)
+}
+
 /// Ends the sessions of an environment, or of the whole collection.
 pub(crate) fn forget_sessions(project: &Path, slug: &str, environment: Option<&str>) -> Result<()> {
     let is_gone = |place: &str| match environment {
@@ -652,6 +675,12 @@ pub(crate) fn forget_sessions(project: &Path, slug: &str, environment: Option<&s
     tokens.retain(|place, _| !is_gone(place));
     if tokens.len() != before {
         write_local(project, TOKENS_FILE, &tokens)?;
+    }
+    let mut cookies = load_cookies(project);
+    let before = cookies.len();
+    cookies.retain(|place, _| !is_gone(place));
+    if cookies.len() != before {
+        write_local(project, COOKIES_FILE, &cookies)?;
     }
     Ok(())
 }

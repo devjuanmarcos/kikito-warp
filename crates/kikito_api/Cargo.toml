@@ -14,6 +14,7 @@ base64.workspace = true
 futures.workspace = true
 instant.workspace = true
 log.workspace = true
+psl = "2.1.4"
 rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true

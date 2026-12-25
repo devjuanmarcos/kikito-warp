@@ -567,7 +567,8 @@ impl ApiClientView {
         };
         let tests = code_text(&self.tests_editor, app);
         let test_count = assertion_lines(&tests).len();
-        let tabs: [(RequestTab, &str, Option<String>); 5] = [
+        let cookies = self.cookie_count();
+        let tabs: [(RequestTab, &str, Option<String>); 6] = [
             (
                 RequestTab::Params,
                 "Params",
@@ -592,6 +593,11 @@ impl ApiClientView {
                     AuthKind::Basic => Some("Básica".to_owned()),
                     AuthKind::OAuth2 => Some("OAuth 2.0".to_owned()),
                 },
+            ),
+            (
+                RequestTab::Cookies,
+                "Cookies",
+                (cookies > 0).then(|| cookies.to_string()),
             ),
             (
                 RequestTab::Headers,
@@ -645,6 +651,7 @@ impl ApiClientView {
             ),
             RequestTab::Body => self.body_tab(appearance),
             RequestTab::Auth => self.auth_tab(appearance, app),
+            RequestTab::Cookies => self.cookies_tab(appearance, app),
         }
     }
 

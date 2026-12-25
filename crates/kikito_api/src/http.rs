@@ -12,6 +12,7 @@ use base64::engine::general_purpose;
 use instant::Instant;
 use serde_json::Value;
 
+use super::cookies::CookieJar;
 use super::model::{ApiRequest, BodyKind, HttpMethod, RequestAuth};
 use super::variables::Scope;
 
@@ -271,6 +272,24 @@ impl ApiResponse {
         }
     }
 
+    /// Each address that set cookies, in order, with its `Set-Cookie` headers.
+    pub(crate) fn cookie_steps(&self) -> Vec<(&str, Vec<&str>)> {
+        let own = self
+            .headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case("set-cookie"))
+            .map(|(_, value)| value.as_str());
+        self.redirects
+            .iter()
+            .map(|redirect| {
+                let headers = redirect.set_cookies.iter().map(String::as_str).collect();
+                (redirect.url.as_str(), headers)
+            })
+            .chain([(self.final_url.as_str(), own.collect())])
+            .filter(|(_, headers): &(&str, Vec<&str>)| !headers.is_empty())
+            .collect()
+    }
+
     /// Cookies set by this response and by the redirects before it.
     pub fn cookies(&self) -> Vec<Cookie> {
         let own = self
@@ -412,6 +431,7 @@ pub(crate) fn append_up_to(body: &mut Vec<u8>, chunk: &[u8], limit: usize) -> bo
 
 async fn send_once(
     request: &PreparedRequest,
+    cookies: Option<&str>,
     timeout: Duration,
 ) -> Result<reqwest::Response, reqwest::Error> {
     let mut builder = client()
@@ -419,6 +439,9 @@ async fn send_once(
         .timeout(timeout);
     for (name, value) in &request.headers {
         builder = builder.header(name.as_str(), value.as_str());
+    }
+    if let Some(cookies) = cookies {
+        builder = builder.header("Cookie", cookies);
     }
     if let Some(body) = &request.body {
         builder = builder.body(body.clone());
@@ -437,13 +460,29 @@ pub async fn execute_within(
     prepared: PreparedRequest,
     timeout: Duration,
 ) -> Result<ApiResponse, String> {
+    execute_with_cookies(prepared, timeout, None, 0).await
+}
+
+/// [`execute_within`] sending the cookies of `jar` and keeping there the ones received, at each
+/// step. A `Cookie` header in `prepared` goes instead of them.
+pub(crate) async fn execute_with_cookies(
+    prepared: PreparedRequest,
+    timeout: Duration,
+    mut jar: Option<&mut CookieJar>,
+    now: i64,
+) -> Result<ApiResponse, String> {
     async_compat::Compat::new(async move {
         let started = Instant::now();
         let mut request = prepared;
         let mut redirects = Vec::new();
         let (mut response, headers) = loop {
             let remaining = timeout.saturating_sub(started.elapsed());
-            let response = send_once(&request, remaining)
+            let address = url::Url::parse(&request.url).ok();
+            let cookies = address
+                .as_ref()
+                .filter(|_| request.header("cookie").is_none())
+                .and_then(|address| jar.as_ref()?.header_for(address, now));
+            let response = send_once(&request, cookies.as_deref(), remaining)
                 .await
                 .map_err(|error| describe_error(error, timeout))?;
             let headers: Vec<(String, String)> = response
@@ -456,6 +495,11 @@ pub async fn execute_within(
                     )
                 })
                 .collect();
+            if let (Some(jar), Some(address)) = (jar.as_deref_mut(), &address) {
+                for (_, value) in headers.iter().filter(|(name, _)| name == "set-cookie") {
+                    jar.receive(value, address, now);
+                }
+            }
             let location = headers
                 .iter()
                 .find(|(name, _)| name == "location")

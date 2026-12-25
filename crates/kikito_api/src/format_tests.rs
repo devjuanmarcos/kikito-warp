@@ -206,3 +206,14 @@ fn timeline_lists_both_sides() {
     assert!(text.contains("* Resposta recebida em 84 ms"));
     assert!(!text.contains("chave-super-secreta"));
 }
+
+#[test]
+fn a_received_cookie_shows_only_its_name_and_attributes() {
+    let show = |name: &str, value: &str| response_header(name, value, &Scope::default());
+    assert_eq!(
+        show("Set-Cookie", "sid=abc; Path=/; HttpOnly"),
+        "sid=••••••; Path=/; HttpOnly"
+    );
+    assert_eq!(show("set-cookie", "abc"), REDACTED);
+    assert_eq!(show("etag", "abc"), "abc");
+}

@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use futures::lock::Mutex;
+use url::Url;
 
+use super::cookies::{CookieJar, CookieKey};
 use super::http::{self, ApiResponse, PreparedRequest};
 use super::model::{OAuth2Grant, RequestAuth};
 use super::oauth::{self, Client, Login, Token};
@@ -24,7 +26,7 @@ pub struct Session {
 }
 
 pub struct Sent {
-    /// The request as it went, credentials included.
+    /// The request as it went, credentials and kept cookies included.
     pub prepared: PreparedRequest,
     pub result: Result<ApiResponse, String>,
     /// Values that came from the session and must not be shown.
@@ -39,7 +41,8 @@ impl Session {
         }
     }
 
-    /// Sends `prepared`, getting or renewing the token `auth` asks for.
+    /// Sends `prepared` with the cookies of the environment, getting or renewing the token `auth`
+    /// asks for.
     pub async fn send(
         &self,
         auth: &RequestAuth,
@@ -64,11 +67,74 @@ impl Session {
                 };
             }
         }
+        let now = oauth::now();
+        let mut jar = self.cookies();
+        let mut shown = prepared.clone();
+        if let Ok(url) = Url::parse(&prepared.url)
+            && prepared.header("cookie").is_none()
+            && let Some(cookies) = jar.header_for(&url, now)
+        {
+            shown.headers.push(("Cookie".to_owned(), cookies));
+        }
+        let sensitive = |jar: &CookieJar| -> Vec<String> {
+            jar.alive(now)
+                .filter(|cookie| cookie.is_sensitive())
+                .map(|cookie| cookie.value.clone())
+                .collect()
+        };
+        hidden.extend(sensitive(&jar));
+        let mut result = http::execute_with_cookies(prepared, timeout, Some(&mut jar), now).await;
+        hidden.extend(sensitive(&jar));
+        if let Ok(response) = &result
+            && let Err(error) = self.keep_cookies(response, now)
+        {
+            result = Err(error);
+        }
         Sent {
-            result: http::execute_within(prepared.clone(), timeout).await,
-            prepared,
+            prepared: shown,
+            result,
             hidden,
         }
+    }
+
+    pub fn cookies(&self) -> CookieJar {
+        storage::load_cookies(&self.project)
+            .remove(&self.place)
+            .unwrap_or_default()
+    }
+
+    /// Repeats what `response` set on the jar as it is now: another request may have changed it
+    /// meanwhile.
+    fn keep_cookies(&self, response: &ApiResponse, now: i64) -> Result<(), String> {
+        let steps = response.cookie_steps();
+        if steps.is_empty() {
+            return Ok(());
+        }
+        self.change_cookies(|jar| {
+            for (address, headers) in steps {
+                if let Ok(url) = Url::parse(address) {
+                    headers
+                        .iter()
+                        .for_each(|header| jar.receive(header, &url, now));
+                }
+            }
+        })
+    }
+
+    fn change_cookies(&self, change: impl FnOnce(&mut CookieJar)) -> Result<(), String> {
+        storage::update_cookies(&self.project, |cookies| {
+            change(cookies.entry(self.place.clone()).or_default());
+        })
+        .map(|_| ())
+        .map_err(|error| format!("Os cookies não foram guardados: {error:#}"))
+    }
+
+    pub fn clear_cookies(&self) -> Result<(), String> {
+        self.change_cookies(|jar| *jar = CookieJar::default())
+    }
+
+    pub fn remove_cookie(&self, key: &CookieKey) -> Result<(), String> {
+        self.change_cookies(|jar| jar.remove(key))
     }
 
     async fn token_for(

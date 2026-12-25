@@ -161,7 +161,7 @@ struct LoginStatus {
     actions: Vec<(&'static str, ButtonKind, ApiClientAction)>,
 }
 
-fn time_left(seconds: i64) -> String {
+pub(super) fn time_left(seconds: i64) -> String {
     match seconds {
         ..60 => "menos de 1 min".to_owned(),
         60..3600 => format!("{} min", seconds / 60),
@@ -171,7 +171,7 @@ fn time_left(seconds: i64) -> String {
 }
 
 impl ApiClientView {
-    fn place(&self) -> Option<String> {
+    pub(super) fn place(&self) -> Option<String> {
         let collection = self.collection.as_ref()?;
         Some(place(&collection.slug, &self.active_environment))
     }

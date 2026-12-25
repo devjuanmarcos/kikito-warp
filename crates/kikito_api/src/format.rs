@@ -200,6 +200,21 @@ fn redact_header_value(value: &str) -> String {
     }
 }
 
+/// `value` of a response header, to be shown. Of a cookie, only the name and the attributes stay.
+pub fn response_header(name: &str, value: &str, scope: &Scope) -> String {
+    if !name.eq_ignore_ascii_case("set-cookie") {
+        return scope.redact(value);
+    }
+    let (pair, attributes) = match value.split_once(';') {
+        Some((pair, attributes)) => (pair, format!(";{attributes}")),
+        None => (value, String::new()),
+    };
+    match pair.split_once('=') {
+        Some((name, _)) => format!("{name}={REDACTED}{attributes}"),
+        None => REDACTED.to_owned(),
+    }
+}
+
 /// Masks the values of password-like keys in a JSON document; other text is returned unchanged.
 pub fn redact_json_keys(text: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) else {
@@ -378,7 +393,7 @@ pub fn timeline(
         response.status_line()
     ));
     for (name, value) in &response.headers {
-        lines.push(format!("< {name}: {}", scope.redact(value)));
+        lines.push(format!("< {name}: {}", response_header(name, value, scope)));
     }
     lines.push(format!(
         "* Resposta recebida em {} ({})",

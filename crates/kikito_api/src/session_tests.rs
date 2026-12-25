@@ -170,3 +170,94 @@ fn a_header_written_by_the_user_goes_before_the_login() {
         .unwrap();
     assert!(received.join().unwrap()[0].contains("Bearer meu"));
 }
+
+fn plain(url: String) -> ApiRequest {
+    ApiRequest {
+        name: "A".to_owned(),
+        url,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn cookies_go_back_and_each_environment_has_its_own() {
+    let project = tempfile::tempdir().unwrap();
+    let (server, received) = serve(vec![
+        "302 Found\nLocation: /painel\nSet-Cookie: sid=sessao-secreta-1; Path=/; HttpOnly\n\n"
+            .to_owned(),
+        "200 OK\nSet-Cookie: tema=escuro\n\n{}".to_owned(),
+        ok("{}"),
+        ok("{}"),
+        ok("{}"),
+        ok("{}"),
+    ]);
+    let local = session(project.path(), "local");
+    let login = send(&local, &plain(format!("{server}/login")));
+    let again = send(&local, &plain(format!("{server}/painel")));
+    send(
+        &session(project.path(), "staging"),
+        &plain(format!("{server}/painel")),
+    );
+    let mut written = plain(format!("{server}/painel"));
+    written
+        .headers
+        .push(crate::model::KeyValue::new("Cookie", "meu=1"));
+    send(&local, &written);
+    local.clear_cookies().unwrap();
+    send(&local, &plain(format!("{server}/painel")));
+
+    let received: Vec<Option<String>> = received
+        .join()
+        .unwrap()
+        .iter()
+        .map(|call| {
+            let line = call
+                .lines()
+                .find(|line| line.to_lowercase().starts_with("cookie:"))?;
+            Some(line.split_once(':').unwrap().1.trim().to_owned())
+        })
+        .collect();
+    let both = "sid=sessao-secreta-1; tema=escuro";
+    assert_eq!(received[0], None);
+    assert_eq!(received[1].as_deref(), Some("sid=sessao-secreta-1"));
+    assert_eq!(received[2].as_deref(), Some(both));
+    assert_eq!(received[3], None);
+    assert_eq!(received[4].as_deref(), Some("meu=1"));
+    assert_eq!(received[5], None);
+
+    assert!(login.hidden.contains(&"sessao-secreta-1".to_owned()));
+    assert_eq!(again.prepared.header("cookie"), Some(both));
+    let mut scope = Scope::default();
+    again.hidden.iter().for_each(|value| scope.hide(value));
+    for sent in [&login, &again] {
+        let shown = timeline(
+            &sent.prepared,
+            sent.result.as_ref().unwrap(),
+            "Local",
+            &scope,
+        );
+        assert!(!shown.contains("sessao-secreta-1"), "{shown}");
+    }
+}
+
+#[test]
+fn one_cookie_can_be_removed() {
+    let project = tempfile::tempdir().unwrap();
+    let (server, received) = serve(vec![
+        "200 OK\nSet-Cookie: a=1\nSet-Cookie: b=2\n\n{}".to_owned(),
+    ]);
+    let local = session(project.path(), "local");
+    send(&local, &plain(server)).result.unwrap();
+    received.join().unwrap();
+    let key = local.cookies().alive(oauth::now()).next().unwrap().key();
+    assert_eq!(key.name, "a");
+    local.remove_cookie(&key).unwrap();
+    let names: Vec<String> = local
+        .cookies()
+        .alive(oauth::now())
+        .map(|cookie| cookie.name.clone())
+        .collect();
+    assert_eq!(names, ["b"]);
+    storage::forget_sessions(project.path(), "loja-api", None).unwrap();
+    assert!(local.cookies().is_empty());
+}

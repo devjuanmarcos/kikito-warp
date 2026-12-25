@@ -63,6 +63,13 @@ enviar fica como está. api_import só preenche o que está vazio.
   falta entrar, peça ao usuário; não tente fazer o login por ele.
 - A autenticação é por requisição: não há herança de pasta ou coleção.
 
+## Cookies
+api_run guarda os cookies que recebe e os devolve nas próximas requisições, como um navegador:
+domínio, caminho, validade e Secure valem, e cada ambiente tem os seus. Eles são os mesmos da aba
+API. Um login por cookie funciona sem variável nenhuma. clear_cookies: true começa sem sessão. Os
+valores não aparecem nas respostas; cookies_sent traz só os nomes. Um header Cookie escrito na
+requisição vai no lugar deles.
+
 ## Asserções (tests), uma por linha
 ```
 status == 200 | status < 300 | status 2xx

@@ -2,6 +2,7 @@
 //! tab reads, the edits agents make through MCP, imports, and the requests themselves.
 
 pub mod assertions;
+pub mod cookies;
 pub mod edit;
 pub mod format;
 pub mod http;

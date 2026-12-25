@@ -24,6 +24,7 @@ use warpui::{
 use warpui_extras::secure_storage::{self, AppContextExt};
 
 use super::assertions::{self, AssertionResult};
+use super::cookies::{CookieKey, CookieStore};
 use super::format::{self, ChatContent};
 use super::http::{self, ApiResponse, PreparedRequest, format_key_values, parse_key_values};
 use super::import::Addition;
@@ -36,7 +37,7 @@ use super::oauth::TokenStore;
 use super::postman::ImportedSecret;
 use super::session;
 use super::storage::{self, CollectionInfo};
-use super::variables::{ChainedValues, Scope, ValueSource, capture_chained};
+use super::variables::{ChainedValues, REDACTED, Scope, ValueSource, capture_chained};
 use super::view_auth::{LoginAttempt, OAuth2Form, trimmed};
 use super::view_style::{self, set_rendering_view};
 use super::{agent, import, postman};
@@ -96,6 +97,7 @@ pub(crate) enum RequestTab {
     Params,
     Body,
     Auth,
+    Cookies,
     Headers,
     Tests,
 }
@@ -202,6 +204,9 @@ pub(crate) enum ApiClientAction {
     CancelLogIn,
     RenewLogin,
     LogOut,
+    /// Of the environment in use.
+    ClearCookies,
+    RemoveCookie(CookieKey),
     FormatBody,
     SelectEnvironment(String),
     SelectChatTarget(usize),
@@ -317,6 +322,7 @@ pub(crate) struct ApiClientView {
     /// Secrets stored by agents, used when the secure storage has no value.
     local_secrets: ChainedValues,
     pub(super) tokens: TokenStore,
+    pub(super) cookies: CookieStore,
     pub(super) active_environment: String,
     pub(super) collapsed: HashSet<String>,
     /// Where the tree and the request do not fit side by side, whether the tree is the one shown.
@@ -325,6 +331,7 @@ pub(crate) struct ApiClientView {
     pub(super) tests_scroll: ClippedScrollStateHandle,
     pub(super) variables_scroll: ClippedScrollStateHandle,
     pub(super) auth_scroll: ClippedScrollStateHandle,
+    pub(super) cookies_scroll: ClippedScrollStateHandle,
 
     /// `None` while editing an unsaved request.
     pub(super) selected: Option<RequestRef>,
@@ -486,6 +493,7 @@ impl ApiClientView {
             chained: ChainedValues::default(),
             local_secrets: ChainedValues::default(),
             tokens: TokenStore::default(),
+            cookies: CookieStore::default(),
             active_environment: String::new(),
             collapsed: HashSet::new(),
             shows_tree: false,
@@ -493,6 +501,7 @@ impl ApiClientView {
             tests_scroll: ClippedScrollStateHandle::default(),
             variables_scroll: ClippedScrollStateHandle::default(),
             auth_scroll: ClippedScrollStateHandle::default(),
+            cookies_scroll: ClippedScrollStateHandle::default(),
             selected: None,
             draft_folder: String::new(),
             draft: ApiRequest::new("Nova requisição"),
@@ -944,23 +953,27 @@ impl ApiClientView {
             async move {
                 // Taken before reading, so a change made meanwhile is noticed later.
                 let version = storage::fingerprint(&project);
+                let sessions = (
+                    storage::load_tokens(&project),
+                    storage::load_cookies(&project),
+                );
                 let values = (
                     storage::load_history(&project),
                     storage::load_chained_values(&project),
                     storage::load_local_secrets(&project),
-                    storage::load_tokens(&project),
                 );
                 let collections = storage::list_collections(&project).unwrap_or_default();
                 let collection =
                     storage::load_collection_or_first(&project, &name, slug.as_deref());
-                (version, values, collections, collection)
+                (version, values, sessions, collections, collection)
             },
-            move |view, (version, values, collections, collection), ctx| {
+            move |view, (version, values, sessions, collections, collection), ctx| {
                 if view.wanted_collection != wanted {
                     return;
                 }
                 view.disk_version = Some(version);
-                (view.history, view.chained, view.local_secrets, view.tokens) = values;
+                (view.history, view.chained, view.local_secrets) = values;
+                (view.tokens, view.cookies) = sessions;
                 view.collections = collections;
                 match collection {
                     Ok(collection) => {
@@ -1250,10 +1263,18 @@ impl ApiClientView {
                     .send(&auth, &scope, prepared, http::REQUEST_TIMEOUT)
                     .await;
                 let json = exchange.result.as_ref().ok().and_then(ApiResponse::json);
-                let assertions = match &exchange.result {
+                let mut assertions = match &exchange.result {
                     Ok(response) => assertions::evaluate(&tests, response),
                     Err(_) => Vec::new(),
                 };
+                let mut hidden = Scope::default();
+                exchange.hidden.iter().for_each(|value| hidden.hide(value));
+                for detail in assertions
+                    .iter_mut()
+                    .filter_map(|result| result.detail.as_mut())
+                {
+                    *detail = hidden.redact(detail);
+                }
                 (exchange, json, assertions)
             },
             move |view, (exchange, json, assertions), ctx| {
@@ -1340,13 +1361,20 @@ impl ApiClientView {
         );
         let project = self.project_path.clone();
         ctx.spawn(
-            async move { storage::append_history(&project, entry) },
-            |view, result, ctx| match result {
-                Ok(history) => {
-                    view.history = history;
-                    ctx.notify();
+            async move {
+                let sessions = (
+                    storage::load_tokens(&project),
+                    storage::load_cookies(&project),
+                );
+                (storage::append_history(&project, entry), sessions)
+            },
+            |view, (result, sessions), ctx| {
+                (view.tokens, view.cookies) = sessions;
+                match result {
+                    Ok(history) => view.history = history,
+                    Err(error) => log::warn!("Falha ao gravar o histórico da API: {error:#}"),
                 }
-                Err(error) => log::warn!("Falha ao gravar o histórico da API: {error:#}"),
+                ctx.notify();
             },
         );
         self.refresh_response_view(ctx);
@@ -1418,7 +1446,9 @@ impl ApiClientView {
                 response
                     .headers
                     .iter()
-                    .map(|(name, value)| format!("{name}: {value}"))
+                    .map(|(name, value)| {
+                        format!("{name}: {}", format::response_header(name, value, &scope))
+                    })
                     .collect::<Vec<_>>()
                     .join("\n"),
                 "headers.txt",
@@ -1436,12 +1466,9 @@ impl ApiClientView {
                             .iter()
                             .map(|cookie| {
                                 if cookie.attributes.is_empty() {
-                                    format!("{}={}", cookie.name, cookie.value)
+                                    format!("{}={REDACTED}", cookie.name)
                                 } else {
-                                    format!(
-                                        "{}={}  ({})",
-                                        cookie.name, cookie.value, cookie.attributes
-                                    )
+                                    format!("{}={REDACTED}  ({})", cookie.name, cookie.attributes)
                                 }
                             })
                             .collect::<Vec<_>>()
@@ -2349,6 +2376,8 @@ impl ApiClientView {
             ApiClientAction::CancelLogIn => self.cancel_login(ctx),
             ApiClientAction::RenewLogin => self.renew_login(ctx),
             ApiClientAction::LogOut => self.log_out(ctx),
+            ApiClientAction::ClearCookies => self.clear_cookies(ctx),
+            ApiClientAction::RemoveCookie(key) => self.remove_cookie(key.clone(), ctx),
             ApiClientAction::FormatBody => {
                 let text = code_text(&self.body_editor, ctx);
                 match format::pretty_json(&text) {
