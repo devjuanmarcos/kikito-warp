@@ -29,7 +29,7 @@ fn projects() -> Vec<ProjectFolder> {
         (2, "Painel", "/work/loja/painel"),
     ]
     .map(|(id, name, folder)| ProjectFolder {
-        id: id,
+        id,
         name: name.to_owned(),
         folder: PathBuf::from(folder),
     })

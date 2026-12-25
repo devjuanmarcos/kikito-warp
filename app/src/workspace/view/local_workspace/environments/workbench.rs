@@ -235,13 +235,6 @@ impl EnvironmentWorkbench {
         &self.fields[&field]
     }
 
-    pub(super) fn focused_field(&self, app: &AppContext) -> Option<ViewHandle<EditorView>> {
-        self.fields
-            .values()
-            .find(|field| field.is_focused(app))
-            .cloned()
-    }
-
     pub(super) fn mouse(&self, kind: &'static str, key: &str) -> MouseStateHandle {
         self.mouse_states
             .borrow_mut()

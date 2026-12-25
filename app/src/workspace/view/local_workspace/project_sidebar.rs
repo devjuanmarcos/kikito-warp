@@ -29,6 +29,7 @@ const BRANCH_LINE_HEIGHT: f32 = 11.;
 /// Line box of the 12px search text inside the kit's small `TextInput` (6px padding, 28px tall).
 const SEARCH_TEXT_HEIGHT: f32 = 14.;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render(
     model: &WorkspaceModel,
     appearance: &Appearance,

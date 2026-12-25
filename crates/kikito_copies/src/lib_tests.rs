@@ -199,6 +199,26 @@ fn a_branch_that_moved_on_is_left_alone() {
     assert!(folder.join("novo.txt").exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn the_open_project_is_recognized_through_a_link() {
+    let lab = Lab::new();
+    let folder = lab.copy("tarefa");
+    let link = lab.root.path().join("atalho");
+    let made = command::blocking::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&folder)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+
+    assert!(inspect(&lab.project(), &link).is_ok());
+    let error = clean(&link, &folder).unwrap_err();
+    assert!(format!("{error:#}").contains("pasta do projeto aberto"));
+    assert!(folder.is_dir());
+}
+
 #[test]
 fn refuses_what_it_cannot_keep() {
     let lab = Lab::new();

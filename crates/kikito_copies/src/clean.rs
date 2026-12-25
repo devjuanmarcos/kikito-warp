@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::folders::{is_inside, is_rebuilt, nested_repository, program_inside};
+use crate::folders::{
+    is_really_inside, is_rebuilt, is_same_folder, nested_repository, program_inside,
+};
 use crate::git::Git;
 use crate::list::{WorkingCopy, changed_paths, listed};
 use crate::saved::{Snapshot, discard, save};
@@ -161,7 +163,7 @@ pub(crate) fn main_copy(project: &Path) -> Result<PathBuf> {
 pub(crate) fn registered(project: &Path, folder: &Path) -> Result<WorkingCopy> {
     let copy = listed(project)?
         .into_iter()
-        .find(|copy| is_inside(&copy.folder, folder) && is_inside(folder, &copy.folder))
+        .find(|copy| is_same_folder(&copy.folder, folder))
         .context("Esta cópia não está mais na lista do Git.")?;
     if copy.main {
         bail!("Esta é a pasta principal do projeto, não uma cópia.");
@@ -179,12 +181,12 @@ fn cleanable(project: &Path, folder: &Path) -> Result<WorkingCopy> {
         Some(reason) => bail!("Esta cópia está travada: {reason}"),
         None => {}
     }
-    if is_inside(project, &copy.folder) {
+    if is_really_inside(project, &copy.folder) {
         bail!("Esta cópia é a pasta do projeto aberto.");
     }
     let git = Git::at(&copy.folder);
     let root = PathBuf::from(git.line(&["rev-parse", "--show-toplevel"])?);
-    if !(is_inside(&root, &copy.folder) && is_inside(&copy.folder, &root)) {
+    if !is_same_folder(&root, &copy.folder) {
         bail!("Esta pasta não é mais uma cópia do projeto.");
     }
     if is_halfway(&git)? {

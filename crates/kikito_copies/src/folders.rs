@@ -36,6 +36,24 @@ pub fn is_inside(path: &Path, folder: &Path) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// Whether both paths lead to the same folder, even through a link or a short Windows name.
+pub(crate) fn is_same_folder(left: &Path, right: &Path) -> bool {
+    comparable(&real(left)) == comparable(&real(right))
+}
+
+/// Like [`is_inside`], but follows links and short Windows names.
+pub(crate) fn is_really_inside(path: &Path, folder: &Path) -> bool {
+    is_inside(&real(path), &real(folder))
+}
+
+/// A folder that is gone keeps its name below its real parent.
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .ok()
+        .or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?)))
+        .unwrap_or_else(|| path.to_owned())
+}
+
 fn comparable(path: &Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) {

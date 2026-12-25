@@ -188,7 +188,7 @@ fn run_with(restarts: u32) -> ServiceRun {
         timed_out: false,
         probing: false,
         install_first: None,
-        tab: None,
+        terminal: None,
         ready_since: None,
         restarts: Restarts::default(),
         previous_block: None,

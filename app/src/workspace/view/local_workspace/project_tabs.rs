@@ -354,6 +354,7 @@ fn tab_strip_scroll(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn panel_buttons(
     appearance: &Appearance,
     source_control_open: bool,
