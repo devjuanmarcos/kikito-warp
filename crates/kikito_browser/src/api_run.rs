@@ -43,7 +43,8 @@ pub(crate) fn schema() -> Value {
             "graphql_schema": { "type": "boolean", "description": "true não envia a requisição: lê o esquema GraphQL do endereço dela, com o mesmo login." },
             "messages": {
                 "type": "array",
-                "description": "Só para WS: mensagens a enviar, em ordem, texto ou JSON. Padrão: o body da requisição.",
+                "items": { "type": "string" },
+                "description": "Só para WS: mensagens a enviar, em ordem; JSON vai como texto. Padrão: o body da requisição.",
             },
             "wait_messages": { "type": "integer", "description": "Só para WS: quantas mensagens receber antes de desligar. Padrão: 1." },
             "timeout_secs": { "type": "integer", "description": "Padrão: 60, ou 10 para WS." },
