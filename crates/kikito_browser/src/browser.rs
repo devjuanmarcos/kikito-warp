@@ -22,7 +22,6 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) use capture::screenshot;
 pub(crate) use fields::{type_text, upload};
-use reqwest::Url;
 pub(crate) use schemas::*;
 pub(crate) use screen::resize;
 use serde_json::{Value, json};

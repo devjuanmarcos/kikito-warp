@@ -196,13 +196,16 @@ fn simulated_screen(arguments: &Value) -> Result<Option<(u64, u64, bool)>, Strin
     Ok(Some((width, height, mobile)))
 }
 
+/// Width, height and whether it is a phone; `None` keeps the screen the page has.
+type Screen = Option<(u64, u64, bool)>;
+
 /// Most widths captured in one call; each is an image the agent has to look at.
 const MAX_WIDTHS: usize = 6;
 /// Widths below this are phones, the usual breakpoint for them.
 const PHONE_BELOW: u64 = 640;
 
 /// The screens to capture, one image each.
-fn screens(arguments: &Value) -> Result<Vec<Option<(u64, u64, bool)>>, String> {
+fn screens(arguments: &Value) -> Result<Vec<Screen>, String> {
     let Some(widths) = arguments["widths"].as_array() else {
         return Ok(vec![simulated_screen(arguments)?]);
     };
