@@ -1,0 +1,149 @@
+{
+  "consultadoEm": "2026-12-24",
+  "repositorios": [
+    {
+      "area": "terminais",
+      "repo": "wavetermdev/waveterm",
+      "motivo": "blocos e widgets no terminal, IA integrada",
+      "situacao": "escrito"
+    },
+    {
+      "area": "terminais",
+      "repo": "zellij-org/zellij",
+      "motivo": "sessões que ressuscitam, layouts em arquivo, Rust",
+      "situacao": "escrito"
+    },
+    {
+      "area": "terminais",
+      "repo": "Eugeny/tabby",
+      "motivo": "terminal popular no Windows, SSH e plugins",
+      "situacao": "escrito"
+    },
+    {
+      "area": "agentes",
+      "repo": "BloopAI/vibe-kanban",
+      "motivo": "tarefas em quadro, uma cópia do projeto por agente, revisão, Rust",
+      "situacao": "escrito"
+    },
+    {
+      "area": "agentes",
+      "repo": "ParadevAI/Paradev",
+      "motivo": "vários agentes em paralelo no desktop",
+      "situacao": "escrito"
+    },
+    {
+      "area": "agentes",
+      "repo": "manaflow-ai/cmux",
+      "motivo": "terminal nativo para agentes, avisos e abas verticais",
+      "situacao": "escrito"
+    },
+    {
+      "area": "conversa",
+      "repo": "siteboon/claudecodeui",
+      "motivo": "chat sobre sessões do Claude Code já existentes",
+      "situacao": "escrito"
+    },
+    {
+      "area": "conversa",
+      "repo": "slopus/happy",
+      "motivo": "controle do Claude pelo celular, mesma sessão",
+      "situacao": "escrito"
+    },
+    {
+      "area": "conversa",
+      "repo": "zhukunpenglinyutong/desktop-cc-gui",
+      "motivo": "cliente de mesa em Tauri, projeto chinês",
+      "situacao": "escrito"
+    },
+    {
+      "area": "api",
+      "repo": "usebruno/bruno",
+      "motivo": "coleções em arquivo dentro do projeto, testes e scripts",
+      "situacao": "escrito"
+    },
+    {
+      "area": "api",
+      "repo": "mountain-loop/yaak",
+      "motivo": "cliente leve em Rust, plugins, gRPC e WebSocket",
+      "situacao": "escrito"
+    },
+    {
+      "area": "api",
+      "repo": "Kong/insomnia",
+      "motivo": "referência citada pelo usuário",
+      "situacao": "escrito"
+    },
+    {
+      "area": "ambientes",
+      "repo": "podman-desktop/podman-desktop",
+      "motivo": "contêineres no desktop, extensões",
+      "situacao": "escrito"
+    },
+    {
+      "area": "ambientes",
+      "repo": "F1bonacc1/process-compose",
+      "motivo": "processos com dependência e verificação de saúde",
+      "situacao": "escrito"
+    },
+    {
+      "area": "ambientes",
+      "repo": "louislam/dockge",
+      "motivo": "editor de compose reativo e simples",
+      "situacao": "escrito"
+    },
+    {
+      "area": "bancos",
+      "repo": "t8y2/dbx",
+      "motivo": "cliente de banco em Rust, 100+ bancos",
+      "situacao": "escrito"
+    },
+    {
+      "area": "bancos",
+      "repo": "dbgate/dbgate",
+      "motivo": "cliente de banco amplo em JavaScript",
+      "situacao": "escrito"
+    },
+    {
+      "area": "bancos",
+      "repo": "beekeeper-studio/beekeeper-studio",
+      "motivo": "cliente de banco com foco em simplicidade",
+      "situacao": "escrito"
+    },
+    {
+      "area": "git",
+      "repo": "jesseduffield/lazygit",
+      "motivo": "fluxos rápidos, desfazer, rebase visual",
+      "situacao": "escrito"
+    },
+    {
+      "area": "git",
+      "repo": "gitbutlerapp/gitbutler",
+      "motivo": "ramos simultâneos, integração com agentes, Rust",
+      "situacao": "escrito"
+    },
+    {
+      "area": "git",
+      "repo": "sourcegit-org/sourcegit",
+      "motivo": "cliente completo e leve no Windows",
+      "situacao": "escrito"
+    },
+    {
+      "area": "projeto",
+      "repo": "go-task/task",
+      "motivo": "tarefas do projeto em arquivo",
+      "situacao": "escrito"
+    },
+    {
+      "area": "projeto",
+      "repo": "ccusage/ccusage",
+      "motivo": "custo e uso do Claude Code lidos do disco",
+      "situacao": "escrito"
+    },
+    {
+      "area": "projeto",
+      "repo": "feigeCode/navop",
+      "motivo": "área de trabalho nativa em Rust com bancos, servidores e IA",
+      "situacao": "escrito"
+    }
+  ]
+}
