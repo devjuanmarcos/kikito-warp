@@ -1,6 +1,7 @@
 //! Sends requests with the login of the environment they run in, for the API tab and the agents.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use futures::lock::Mutex;
@@ -191,7 +192,7 @@ impl Session {
     /// A fresh token other than `unwanted`.
     async fn renewed(&self, client: &Client, unwanted: Option<&str>) -> Result<Token, String> {
         // Requests sent together would spend the same refresh token, which works once.
-        static RENEWING: Mutex<()> = Mutex::new(());
+        static RENEWING: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
         let _guard = RENEWING.lock().await;
         let usable = |token: &Token| {
             token.is_fresh(oauth::now()) && Some(token.access_token.as_str()) != unwanted
