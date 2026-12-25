@@ -14,6 +14,8 @@ mod extensions;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
+mod picker;
+#[cfg(windows)]
 mod responsive;
 #[cfg(windows)]
 mod split;
