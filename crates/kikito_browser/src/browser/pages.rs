@@ -12,7 +12,7 @@ use local_control::{ActionKind, TargetSelector};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::screen;
+use super::{idle, screen};
 
 /// Kikito keeps a page running for a few minutes after each request, so asking on every call would
 /// only slow the agent down.
@@ -25,6 +25,8 @@ struct Opened {
     /// How Kikito knows the tab even after it releases the page and creates another.
     request: String,
     target: String,
+    /// Ids of the pages Kikito released, which an agent may still use for the tab.
+    former: Vec<String>,
     instance: Value,
 }
 
@@ -45,7 +47,22 @@ pub(super) fn opened() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The id the tab of page `target` has now.
+pub(super) fn latest(target: &str) -> String {
+    OPENED
+        .lock()
+        .ok()
+        .and_then(|opened| {
+            opened
+                .iter()
+                .find(|page| page.former.iter().any(|former| former == target))
+                .map(|page| page.target.clone())
+        })
+        .unwrap_or_else(|| target.to_owned())
+}
+
 pub(super) fn forget(target: &str) {
+    idle::forget(target);
     if let Ok(mut opened) = OPENED.lock() {
         opened.retain(|page| page.target != target);
     }
@@ -78,6 +95,7 @@ pub(super) fn open(url: &str, instance: &Value) -> Result<String, String> {
         opened.push(Opened {
             request,
             target: target.clone(),
+            former: Vec::new(),
             instance: instance.clone(),
         });
     }
@@ -101,7 +119,7 @@ fn await_page(request: &str, instance: &Value) -> Result<String, String> {
                     .to_owned(),
             );
         }
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -119,7 +137,10 @@ pub(super) fn revive(target: &str) -> Option<String> {
             .iter_mut()
             .find(|opened| opened.request == page.request)
     {
-        page.target = revived.clone();
+        let released = std::mem::replace(&mut page.target, revived.clone());
+        if released != revived {
+            page.former.push(released);
+        }
     }
     screen::carry(target, &revived);
     Some(revived)
@@ -158,6 +179,29 @@ pub(super) fn claim(target: &str) -> Result<(), String> {
             .insert(target.to_owned(), Instant::now());
     }
     Ok(())
+}
+
+/// Whether the tab that has just appeared with page `target` is of this agent's terminal, such as
+/// one a page of it opened.
+pub(super) fn is_mine(target: &str) -> bool {
+    let Some(mine) = terminal_session() else {
+        return false;
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        // The page exists a moment before Kikito ties it to a tab.
+        if let Ok(page) = select(
+            json!({ "target_id": target, "background": true }),
+            &Value::Null,
+        ) {
+            let owner = page["terminal_session"].as_str();
+            return owner.is_some() && !belongs_to_another(owner, Some(&mine));
+        }
+        if Instant::now() > deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Like [`claim`], for a page found asleep although it was woken a moment ago.

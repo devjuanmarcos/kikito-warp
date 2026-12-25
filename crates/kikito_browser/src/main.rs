@@ -17,8 +17,10 @@ mod docker;
 mod environments;
 mod guide;
 mod kikito;
+mod many;
 mod mcp;
 mod tools;
+mod turns;
 mod update;
 
 use std::io;
@@ -27,17 +29,21 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
-        Some("mcp") => {
-            let stdin = io::stdin();
-            let stdout = io::stdout();
-            match mcp::serve(stdin.lock(), stdout.lock()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(err) => {
-                    eprintln!("kikito-browser mcp: {err}");
-                    ExitCode::FAILURE
-                }
+        Some("mcp") => match mcp::serve(io::stdin().lock(), io::stdout()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("kikito-browser mcp: {err}");
+                ExitCode::FAILURE
             }
-        }
+        },
+        // Started by the servers that need it, never by hand.
+        Some(browser::TEST_BROWSER) => match browser::run_test_browser() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                println!("{err}");
+                ExitCode::FAILURE
+            }
+        },
         Some("claude-status") => match claude_status() {
             Ok(line) => {
                 println!("{line}");

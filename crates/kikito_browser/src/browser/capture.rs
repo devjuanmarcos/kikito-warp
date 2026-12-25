@@ -10,7 +10,8 @@ use image::{ImageFormat, RgbaImage, imageops};
 use serde_json::{Value, json};
 
 use super::{
-    Session, has_element, is_external, locate_element, pages, screen, session, target_expression,
+    Session, has_element, heavy, is_apart, locate_element, pages, screen, session,
+    target_expression,
 };
 use crate::tools::{Content, RichResult, flag};
 
@@ -30,7 +31,7 @@ fn ensure_visible(session: &mut Session, arguments: &Value) -> Result<(), String
     if is_visible(session)? {
         return Ok(());
     }
-    let woken = if is_external(arguments) {
+    let woken = if is_apart(arguments, &session.target.id) {
         session.call("Page.bringToFront", json!({})).map(|_| ())
     } else {
         pages::wake_again(&session.target.id)
@@ -40,7 +41,7 @@ fn ensure_visible(session: &mut Session, arguments: &Value) -> Result<(), String
         if is_visible(session)? {
             return Ok(());
         }
-        thread::sleep(Duration::from_millis(150));
+        thread::sleep(Duration::from_millis(50));
     }
     Err(format!(
         "a página está parada em segundo plano e não acordou, então não dá para capturá-la. Tente \
@@ -232,6 +233,7 @@ pub(crate) fn screenshot(arguments: &Value) -> RichResult {
     }
     let mut session = session(arguments)?;
     ensure_visible(&mut session, arguments)?;
+    let _place = heavy::place();
     let mut contents = Vec::new();
     let mut failure = None;
     for screen in &screens {

@@ -28,5 +28,9 @@ sha2.workspace = true
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 uuid.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+command.workspace = true
+windows.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

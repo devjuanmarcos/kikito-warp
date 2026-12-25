@@ -114,6 +114,44 @@ fn unknown_kikito_action_is_rejected_before_connecting() {
 }
 
 #[test]
+fn calls_need_the_pages_they_name() {
+    let pages = |needs: &Needs| needs.pages.iter().cloned().collect::<Vec<_>>();
+    assert!(needs("browser_open", &json!({ "url": "a" })).opens);
+    assert!(needs("browser_read", &json!({})).follows);
+    let named = needs("browser_read", &json!({ "target_id": "a" }));
+    assert!(!named.follows);
+    assert_eq!(pages(&named), ["a"]);
+    assert_eq!(needs("browser_status", &json!({})), Needs::default());
+    assert!(needs("browser_close", &json!({ "all": true })).everything);
+    assert!(needs("docker_ps", &json!({})).other_tools);
+
+    let batch = needs(
+        "browser_batch",
+        &json!({ "target_id": "a", "steps": [
+            { "tool": "browser_read" },
+            { "tool": "browser_click", "arguments": { "target_id": "b", "ref": 1 } },
+        ]}),
+    );
+    assert!(!batch.follows);
+    assert_eq!(pages(&batch), ["a", "b"]);
+    // Many addresses open pages of their own.
+    let many = needs(
+        "browser_batch",
+        &json!({ "urls": ["a"], "steps": [{ "tool": "browser_eval" }] }),
+    );
+    assert_eq!(many, Needs::default());
+    // What comes after an open goes to the page it opened.
+    let opening = needs(
+        "browser_batch",
+        &json!({ "steps": [
+            { "tool": "browser_open", "arguments": { "url": "a" } },
+            { "tool": "browser_read" },
+        ]}),
+    );
+    assert!(opening.opens && !opening.follows);
+}
+
+#[test]
 fn a_batch_checks_every_name_before_running() {
     for tool in ["docker_exec", "browser_batch", "nao_existe"] {
         let steps =
