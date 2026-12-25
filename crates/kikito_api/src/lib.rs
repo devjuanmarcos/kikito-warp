@@ -20,3 +20,4 @@ pub mod storage;
 #[cfg(test)]
 mod test_server;
 pub mod variables;
+pub mod ws;

@@ -74,6 +74,22 @@ pub fn prepare(request: &ApiRequest, scope: &Scope) -> Result<PreparedRequest, S
     };
     let mut url = url::Url::parse(&with_scheme)
         .map_err(|error| format!("URL inválida ({error}): {with_scheme}"))?;
+    let is_socket = request.method == HttpMethod::Ws;
+    let scheme = match (url.scheme(), is_socket) {
+        ("ws" | "wss", false) => {
+            return Err("Para abrir um endereço ws:// ou wss://, escolha o método WS.".to_owned());
+        }
+        ("http", true) => Some("ws"),
+        ("https", true) => Some("wss"),
+        ("ws" | "wss", true) | (_, false) => None,
+        (scheme, true) => {
+            return Err(format!("Um WebSocket não abre em um endereço {scheme}://."));
+        }
+    };
+    if let Some(scheme) = scheme {
+        url.set_scheme(scheme)
+            .map_err(|()| format!("URL inválida: {with_scheme}"))?;
+    }
     let params: Vec<(String, String)> = request
         .params
         .iter()
@@ -135,6 +151,8 @@ pub fn prepare(request: &ApiRequest, scope: &Scope) -> Result<PreparedRequest, S
 
     let body = match request.body.kind {
         BodyKind::None => None,
+        // It goes later, as many times as the user wants.
+        BodyKind::Json | BodyKind::Text | BodyKind::Form | BodyKind::Graphql if is_socket => None,
         BodyKind::Json | BodyKind::Text => Some(resolve(&request.body.content)),
         BodyKind::Form => {
             let mut serializer = url::form_urlencoded::Serializer::new(String::new());
@@ -355,7 +373,8 @@ pub(crate) fn client() -> &'static reqwest::Client {
 
 fn reqwest_method(method: HttpMethod) -> reqwest::Method {
     match method {
-        HttpMethod::Get => reqwest::Method::GET,
+        // A handshake is a GET.
+        HttpMethod::Get | HttpMethod::Ws => reqwest::Method::GET,
         HttpMethod::Post => reqwest::Method::POST,
         HttpMethod::Put => reqwest::Method::PUT,
         HttpMethod::Patch => reqwest::Method::PATCH,
@@ -476,6 +495,9 @@ pub(crate) async fn execute_with_cookies(
     mut jar: Option<&mut CookieJar>,
     now: i64,
 ) -> Result<ApiResponse, String> {
+    if prepared.method == HttpMethod::Ws {
+        return Err("Uma requisição WS abre um WebSocket e não é enviada como HTTP.".to_owned());
+    }
     async_compat::Compat::new(async move {
         let started = Instant::now();
         let mut request = prepared;

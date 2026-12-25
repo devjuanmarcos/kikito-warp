@@ -217,3 +217,17 @@ fn a_received_cookie_shows_only_its_name_and_attributes() {
     assert_eq!(show("set-cookie", "abc"), REDACTED);
     assert_eq!(show("etag", "abc"), "abc");
 }
+
+#[test]
+fn a_message_is_masked_in_one_line() {
+    assert_eq!(
+        redact_message("{ \"b\": 1, \"a\": 2 }"),
+        "{ \"b\": 1, \"a\": 2 }"
+    );
+    assert_eq!(redact_message("texto solto"), "texto solto");
+    let masked = redact_message("{ \"password\": \"abc123\", \"id\": 1 }");
+    assert!(
+        !masked.contains("abc123") && !masked.contains('\n'),
+        "{masked}"
+    );
+}

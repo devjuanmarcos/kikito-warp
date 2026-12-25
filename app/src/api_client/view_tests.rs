@@ -397,6 +397,7 @@ fn nothing_leaves_the_pane_at_any_width() {
             ApiClientAction::SetBodyKind(BodyKind::Graphql),
             ApiClientAction::SelectGraphqlPart(GraphqlPart::Variables),
             ApiClientAction::SelectGraphqlPart(GraphqlPart::Schema),
+            ApiClientAction::SetMethod(HttpMethod::Ws),
             ApiClientAction::ToggleTree,
             ApiClientAction::OpenEnvironments,
         ] {

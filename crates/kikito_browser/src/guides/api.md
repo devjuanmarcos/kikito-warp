@@ -65,6 +65,12 @@ enviar fica como está. api_import só preenche o que está vazio.
   falta entrar, peça ao usuário; não tente fazer o login por ele.
 - A autenticação é por requisição: não há herança de pasta ou coleção.
 
+## WebSocket
+Uma requisição com method "WS" abre um WebSocket (http vira ws, https vira wss) com o mesmo login,
+headers e cookies; o body é a mensagem que o usuário envia pela aba. api_run conecta, envia
+messages em ordem (texto ou JSON; padrão: o body), espera wait_messages respostas (padrão: 1),
+desliga e devolve a conversa: ↑ enviada, ↓ recebida. Com messages: [] só escuta.
+
 ## Cookies
 api_run guarda os cookies que recebe e os devolve nas próximas requisições, como um navegador:
 domínio, caminho, validade e Secure valem, e cada ambiente tem os seus. Eles são os mesmos da aba

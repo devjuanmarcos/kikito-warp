@@ -79,6 +79,7 @@ pub(super) fn method_color(method: HttpMethod) -> ColorU {
         HttpMethod::Post => rgb(0xF0C062),
         HttpMethod::Put | HttpMethod::Patch => rgb(0x19AAD8),
         HttpMethod::Delete => rgb(0xF0705F),
+        HttpMethod::Ws => rgb(0xC9A2F2),
         HttpMethod::Head | HttpMethod::Options => rgb(0xA9A9B3),
     }
 }

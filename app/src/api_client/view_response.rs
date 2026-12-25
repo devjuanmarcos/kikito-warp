@@ -23,6 +23,9 @@ const NARROW_RESPONSE: f32 = 640.;
 
 impl ApiClientView {
     pub(super) fn render_response(&self, app: &AppContext) -> Box<dyn Element> {
+        if self.is_socket() {
+            return self.render_messages(app);
+        }
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let exchange = self.current_exchange();
@@ -358,7 +361,7 @@ impl ApiClientView {
     }
 }
 
-fn centered_message(
+pub(super) fn centered_message(
     appearance: &Appearance,
     glyph: Icon,
     title: &str,

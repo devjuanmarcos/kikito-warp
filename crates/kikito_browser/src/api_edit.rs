@@ -58,7 +58,7 @@ fn requests_schema() -> Value {
             "properties": {
                 "folder": { "type": "string", "description": "Nome da pasta, criada se faltar; use / para subpastas (\"Clientes/Endereços\"). Normalmente o controller ou módulo." },
                 "name": { "type": "string", "description": "Nome mostrado na aba, por exemplo \"Criar cliente\"." },
-                "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], "description": "Padrão: GET." },
+                "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS"], "description": "Padrão: GET. WS abre um WebSocket, e o body é a mensagem a enviar." },
                 "url": { "type": "string", "description": "Rota como está no código (\"/clientes/{id}\", \"/clientes/:id\") ou URL com variáveis (\"{{baseUrl}}/clientes/{{id}}\")." },
                 "params": fields_schema("Query string: [{\"name\": \"pagina\", \"value\": \"1\"}]."),
                 "headers": fields_schema("Cabeçalhos: [{\"name\": \"X-Tenant\", \"value\": \"{{tenant}}\"}]. Content-Type e Authorization saem sozinhos de body e auth."),
@@ -459,8 +459,8 @@ fn parse_request(value: &Value) -> Result<RequestEdit, String> {
     let method = optional_text(map, "method")?
         .map(|method| {
             HttpMethod::parse(&method).ok_or(format!(
-                "método «{method}» não existe na aba API; use GET, POST, PUT, PATCH, DELETE, HEAD \
-                 ou OPTIONS"
+                "método «{method}» não existe na aba API; use GET, POST, PUT, PATCH, DELETE, HEAD, \
+                 OPTIONS ou WS"
             ))
         })
         .transpose()?;

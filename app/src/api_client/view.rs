@@ -40,6 +40,7 @@ use super::storage::{self, CollectionInfo};
 use super::variables::{ChainedValues, REDACTED, Scope, ValueSource, capture_chained};
 use super::view_auth::{LoginAttempt, OAuth2Form, trimmed};
 use super::view_graphql::{GraphqlPart, SchemaRead, SchemaReading};
+use super::view_socket::Socket;
 use super::view_style::{self, set_rendering_view};
 use super::{agent, import, postman};
 use crate::appearance::Appearance;
@@ -211,6 +212,11 @@ pub(crate) enum ApiClientAction {
     FormatBody,
     SelectGraphqlPart(GraphqlPart),
     ReadSchema,
+    Connect,
+    Disconnect,
+    SendMessage,
+    ClearMessages,
+    SelectMessage(u64),
     SelectEnvironment(String),
     SelectChatTarget(usize),
     SelectChatContent(ChatContent),
@@ -386,6 +392,9 @@ pub(crate) struct ApiClientView {
     sending: Option<SpawnedFutureHandle>,
     generation: u64,
     pub(super) exchanges: HashMap<String, Exchange>,
+    /// Same keys as [`Self::exchanges`].
+    pub(super) sockets: HashMap<String, Socket>,
+    pub(super) last_socket: u64,
     pub(super) toast: Option<String>,
     toast_task: Option<SpawnedFutureHandle>,
     pub(super) chat_target: usize,
@@ -453,6 +462,7 @@ impl ApiClientView {
         let variable_request_editor = Self::single_line(ctx, "auth/login", true, false);
         let variable_path_editor = Self::single_line(ctx, "$.token", true, false);
         ctx.subscribe_to_view(&url_editor, |me, _, event, ctx| match event {
+            EditorEvent::Enter if me.is_socket() => me.connect(ctx),
             EditorEvent::Enter | EditorEvent::CtrlEnter | EditorEvent::CmdEnter => me.send(ctx),
             EditorEvent::Edited(_) => ctx.notify(),
             _ => {}
@@ -551,6 +561,8 @@ impl ApiClientView {
             sending: None,
             generation: 0,
             exchanges: HashMap::new(),
+            sockets: HashMap::new(),
+            last_socket: 0,
             toast: None,
             toast_task: None,
             chat_target: 0,
@@ -839,6 +851,7 @@ impl ApiClientView {
         if as_edited(self.saved.as_ref().unwrap_or(&self.pristine)) == request {
             if self.selected.is_none() {
                 self.exchanges.remove(&key);
+                self.sockets.remove(&key);
             }
             return;
         }
@@ -1066,6 +1079,7 @@ impl ApiClientView {
         self.pristine = self.current_request(ctx);
         self.detach(String::new(), ctx);
         self.exchanges.clear();
+        self.sockets.clear();
         self.collapsed.clear();
         self.environments = None;
         self.collection = None;
@@ -1240,6 +1254,10 @@ impl ApiClientView {
     }
 
     pub(super) fn send(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.is_socket() {
+            self.close_menus(ctx);
+            return self.use_socket(ctx);
+        }
         let Some(session) = self.session() else {
             return;
         };
@@ -1405,6 +1423,14 @@ impl ApiClientView {
 
     /// Writes the content of the selected response tab into the read-only response editor.
     pub(super) fn refresh_response_view(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.is_socket() {
+            let (text, hint) = self.selected_message();
+            self.response_editor.update(ctx, |editor, ctx| {
+                editor.set_language_with_local_path(Path::new(hint), ctx);
+                editor.reset(InitialBufferState::plain_text(&text), ctx);
+            });
+            return;
+        }
         let mut scope = self.scope(ctx);
         let Some(exchange) = self.exchanges.get(&self.exchange_key()) else {
             set_code(&self.response_editor, "", ctx);
@@ -1587,6 +1613,9 @@ impl ApiClientView {
                     );
                 }
                 Ok((reference, None)) => {
+                    if let Some(socket) = view.sockets.remove(&key) {
+                        view.sockets.insert(reference.key(), socket);
+                    }
                     if let Some(exchange) = view.exchanges.remove(&key) {
                         view.exchanges.insert(reference.key(), exchange);
                     }
@@ -1636,6 +1665,7 @@ impl ApiClientView {
         let (Some(reference), Some(info)) = (self.selected.clone(), self.collection_info()) else {
             let key = self.exchange_key();
             self.exchanges.remove(&key);
+            self.sockets.remove(&key);
             self.open_blank(self.draft_folder.clone(), ctx);
             return;
         };
@@ -1647,6 +1677,7 @@ impl ApiClientView {
             move |view, result, ctx| match result {
                 Ok(()) => {
                     view.exchanges.remove(&deleted.key());
+                    view.sockets.remove(&deleted.key());
                     view.take_edits(&deleted.key());
                     // The user may have opened another request meanwhile.
                     if view.selected.as_ref() == Some(&deleted) {
@@ -1724,7 +1755,7 @@ impl ApiClientView {
             return;
         };
         let response = exchange.and_then(|exchange| exchange.result.as_ref().ok().cloned());
-        let text = format::agent_message(
+        let mut text = format::agent_message(
             self.chat_content,
             &request.name,
             &environment,
@@ -1732,6 +1763,12 @@ impl ApiClientView {
             response.as_ref(),
             &scope,
         );
+        if self.is_socket()
+            && self.chat_content == ChatContent::RequestAndResponse
+            && let Some(socket) = self.current_socket()
+        {
+            text.push_str(&format!("\nMensagens: {}", socket.transcript()));
+        }
         let targets = agent::agent_targets(ctx.window_id(), ctx);
         let content = self.chat_content.label().to_lowercase();
         match targets.get(self.chat_target).or_else(|| targets.first()) {
@@ -1770,6 +1807,9 @@ impl ApiClientView {
     }
 
     fn copy_curl(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.is_socket() {
+            return self.show_toast("Um WebSocket não vira um comando cURL.", ctx);
+        }
         let request = self.current_request(ctx);
         let scope = self.scope(ctx);
         match http::prepare(&request, &scope) {
@@ -2352,7 +2392,21 @@ impl ApiClientView {
             }
             ApiClientAction::CloseMenus => self.close_menus(ctx),
             ApiClientAction::SetMethod(method) => {
+                if self.is_socket() && *method != HttpMethod::Ws {
+                    self.disconnect(ctx);
+                }
                 self.draft.method = *method;
+                if self.is_socket() {
+                    let is_message = match self.draft.body.kind {
+                        BodyKind::Json | BodyKind::Text => true,
+                        BodyKind::None | BodyKind::Form | BodyKind::Graphql => false,
+                    };
+                    if !is_message {
+                        self.handle(&ApiClientAction::SetBodyKind(BodyKind::Json), ctx);
+                    }
+                    self.request_tab = RequestTab::Body;
+                }
+                self.refresh_response_view(ctx);
                 if method.sends_body() && self.draft.body.kind == BodyKind::None {
                     self.draft.body.kind = BodyKind::Json;
                     self.request_tab = RequestTab::Body;
@@ -2402,6 +2456,11 @@ impl ApiClientView {
             ApiClientAction::RemoveCookie(key) => self.remove_cookie(key.clone(), ctx),
             ApiClientAction::SelectGraphqlPart(part) => self.select_graphql_part(*part, ctx),
             ApiClientAction::ReadSchema => self.read_schema(ctx),
+            ApiClientAction::Connect => self.connect(ctx),
+            ApiClientAction::Disconnect => self.disconnect(ctx),
+            ApiClientAction::SendMessage => self.send_message(ctx),
+            ApiClientAction::ClearMessages => self.clear_messages(ctx),
+            ApiClientAction::SelectMessage(id) => self.select_message(*id, ctx),
             ApiClientAction::FormatBody if self.draft.body.kind == BodyKind::Graphql => {
                 self.format_graphql_variables(ctx)
             }

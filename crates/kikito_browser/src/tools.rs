@@ -294,7 +294,9 @@ const TOOLS: &[Tool] = &[
         description: "Executa uma requisição salva na aba API com o ambiente e as variáveis \
                       resolvidos, avalia as asserções e guarda as variáveis encadeadas (como o token \
                       do login): {\"request\": \"GET /clientes/{id}\", \"environment\": \"Local\", \
-                      \"variables\": {\"id\": 1}}. Envia de verdade: rotas que gravam ou apagam só \
+                      \"variables\": {\"id\": 1}}. Guarda cookies, usa o login OAuth2 da aba e, em \
+                      uma requisição WS, conecta, envia messages e devolve a conversa. Envia de \
+                      verdade: rotas que gravam ou apagam só \
                       com o acordo do usuário.",
         input_schema: api_run::schema,
         run: Runner::Text(api_run::run),

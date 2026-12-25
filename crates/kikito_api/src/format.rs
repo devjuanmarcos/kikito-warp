@@ -246,6 +246,15 @@ pub fn redact_json_keys(text: &str) -> String {
     serde_json::to_string_pretty(&value).unwrap_or_else(|_| text.to_owned())
 }
 
+/// Like [`redact_json_keys`], in one line and as it came when there is nothing to mask.
+pub fn redact_message(text: &str) -> String {
+    let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
+    match (parse(text), parse(&redact_json_keys(text))) {
+        (Some(before), Some(after)) if before != after => after.to_string(),
+        (Some(_), Some(_) | None) | (None, _) => text.to_owned(),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChatContent {
     #[default]

@@ -204,3 +204,43 @@ fn the_graphql_schema_comes_as_text() {
     );
     assert!(received.join().unwrap()[0].contains("IntrospectionQuery"));
 }
+
+#[test]
+fn a_websocket_conversation_comes_as_text() {
+    let project = tempfile::tempdir().unwrap();
+    let folder = json!(project.path());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("ws://{}/avisos", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut socket = tungstenite::accept(stream).unwrap();
+        while let Ok(message) = socket.read() {
+            if let tungstenite::Message::Text(text) = message {
+                let _ = socket.send(tungstenite::Message::Text(format!("eco {text}")));
+            }
+        }
+    });
+    save(&json!({
+        "project": folder,
+        "requests": [{ "name": "Avisos", "method": "WS", "url": address }],
+        "environments": [{
+            "name": "Base",
+            "variables": [{ "name": "senhaDoCanal", "value": "segredo-do-canal", "secret": true }],
+        }],
+    }))
+    .unwrap();
+    let talk = run(&json!({
+        "project": folder,
+        "request": "Avisos",
+        "messages": [{ "canal": "vendas" }, "entrar {{senhaDoCanal}}"],
+        "wait_messages": 2,
+    }))
+    .unwrap();
+    server.join().unwrap();
+    assert!(talk.contains(r#"↑ {"canal":"vendas"}"#), "{talk}");
+    assert!(talk.contains(r#"↓ eco {"canal":"vendas"}"#), "{talk}");
+    assert!(talk.contains("↓ eco entrar"), "{talk}");
+    assert!(!talk.contains("segredo-do-canal"), "{talk}");
+    let history = storage::load_history(project.path());
+    assert_eq!(history[0].status, Some(101));
+}

@@ -386,7 +386,31 @@ impl ApiClientView {
                 Some(url)
             }
         };
-        if self.is_sending() {
+        if self.is_socket() {
+            let is_connected = self.is_connected();
+            bar.add_child(button(
+                appearance,
+                ("url-connect", 0),
+                if is_connected {
+                    "Desconectar"
+                } else {
+                    "Conectar"
+                },
+                Some(if is_connected { Icon::Stop } else { Icon::Play }),
+                if is_connected {
+                    ButtonKind::Outline
+                } else {
+                    ButtonKind::Primary
+                },
+                32.,
+                self.collection.is_some(),
+                if is_connected {
+                    ApiClientAction::Disconnect
+                } else {
+                    ApiClientAction::Connect
+                },
+            ));
+        } else if self.is_sending() {
             bar.add_child(button(
                 appearance,
                 ("url-cancel", 0),
@@ -568,6 +592,7 @@ impl ApiClientView {
         let tests = code_text(&self.tests_editor, app);
         let test_count = assertion_lines(&tests).len();
         let cookies = self.cookie_count();
+        let is_socket = self.is_socket();
         let tabs: [(RequestTab, &str, Option<String>); 6] = [
             (
                 RequestTab::Params,
@@ -576,7 +601,7 @@ impl ApiClientView {
             ),
             (
                 RequestTab::Body,
-                "Body",
+                if is_socket { "Mensagem" } else { "Body" },
                 match self.draft.body.kind {
                     BodyKind::None => None,
                     BodyKind::Json | BodyKind::Text | BodyKind::Form | BodyKind::Graphql => {
@@ -611,7 +636,11 @@ impl ApiClientView {
             ),
         ];
         let mut bar = wrapping_row();
-        for (index, (request_tab, text, badge)) in tabs.into_iter().enumerate() {
+        // The tests check an HTTP response, which a WebSocket does not have.
+        let tabs = tabs
+            .into_iter()
+            .filter(|(tab, _, _)| !is_socket || *tab != RequestTab::Tests);
+        for (index, (request_tab, text, badge)) in tabs.enumerate() {
             bar.add_child(tab(
                 appearance,
                 ("request-tab", index as u64),
@@ -706,7 +735,12 @@ impl ApiClientView {
             ),
             open,
             || {
-                let entries = BodyKind::ALL
+                let kinds = if self.is_socket() {
+                    &[BodyKind::Json, BodyKind::Text][..]
+                } else {
+                    &BodyKind::ALL[..]
+                };
+                let entries = kinds
                     .iter()
                     .map(|candidate| {
                         MenuEntry::Item(
@@ -736,7 +770,8 @@ impl ApiClientView {
         let kind = self.draft.body.kind;
         let mut toolbar = row().with_spacing(8.);
         toolbar.add_child(self.body_kind_menu(appearance));
-        if let Some(content_type) = kind.content_type() {
+        let is_socket = self.is_socket();
+        if let Some(content_type) = kind.content_type().filter(|_| !is_socket) {
             let content_type = mono(
                 appearance,
                 format!("Content-Type: {content_type}"),
@@ -759,9 +794,29 @@ impl ApiClientView {
                 ApiClientAction::FormatBody,
             ));
         }
+        if is_socket {
+            toolbar.add_child(button(
+                appearance,
+                ("message-send", 0),
+                "Enviar mensagem",
+                Some(Icon::Play),
+                ButtonKind::Primary,
+                26.,
+                self.is_connected(),
+                ApiClientAction::SendMessage,
+            ));
+        }
         let toolbar = Container::new(toolbar.finish())
             .with_padding_bottom(6.)
             .finish();
+        if is_socket {
+            return self.editor_with_hint(
+                appearance,
+                ChildView::new(&self.body_editor).finish(),
+                "Ctrl+Enter conecta e, já conectado, envia a mensagem. Use {{variavel}} para usar as variáveis.",
+                Some(toolbar),
+            );
+        }
         match kind {
             BodyKind::None => {
                 let mut content = column();

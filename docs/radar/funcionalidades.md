@@ -98,7 +98,7 @@ Esforço: **P** cabe em uma sessão curta, **M** pede tela e testes próprios, *
 - **Valor:** médio · **Esforço:** M
 
 ### 12. Login OAuth2 e cookies na API
-- **Situação:** OAuth2 só aparece na importação; sessão por cookie entre requisições não encontrada.
+- **Situação:** feito. Código de autorização com PKCE, credenciais de cliente e renovação (`crates/kikito_api/src/oauth.rs`); cookies guardados por ambiente, com botão de limpar (`crates/kikito_api/src/cookies.rs`).
 - **Quem faz melhor:** Yaak, `plugins/auth-oauth2/src/grants/authorizationCode.ts` e `crates/yaak-http/src/cookies.rs` · MIT.
 - **Valor:** médio · **Esforço:** M
 
@@ -108,7 +108,7 @@ Esforço: **P** cabe em uma sessão curta, **M** pede tela e testes próprios, *
 - **Valor:** médio · **Esforço:** M
 
 ### 14. WebSocket e GraphQL na API
-- **Situação:** falta. Os três clientes estudados anunciam suporte, mas o código dessa parte não foi lido.
+- **Situação:** feito. GraphQL com variáveis e leitura do esquema (`crates/kikito_api/src/graphql.rs`); WebSocket com conectar, enviar e lista de mensagens (`crates/kikito_api/src/ws.rs`). Fica de fora: assinaturas GraphQL e envio de mensagem binária.
 - **Valor:** depende dos projetos usarem · **Esforço:** M a G
 
 ## Já temos

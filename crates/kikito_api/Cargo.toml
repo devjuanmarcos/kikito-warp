@@ -24,6 +24,7 @@ serde_yaml.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "time"] }
 url.workspace = true
+websocket.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

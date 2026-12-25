@@ -34,6 +34,13 @@ pub struct Sent {
     pub hidden: Vec<String>,
 }
 
+fn sensitive(jar: &CookieJar, now: i64) -> Vec<String> {
+    jar.alive(now)
+        .filter(|cookie| cookie.is_sensitive())
+        .map(|cookie| cookie.value.clone())
+        .collect()
+}
+
 impl Session {
     pub fn new(project: PathBuf, collection: &str, environment: &str) -> Self {
         Self {
@@ -42,50 +49,63 @@ impl Session {
         }
     }
 
+    /// `prepared` with the token `auth` asks for and the cookies its address gets, and the values
+    /// that must not be shown.
+    pub(crate) async fn authorize(
+        &self,
+        auth: &RequestAuth,
+        scope: &Scope,
+        mut prepared: PreparedRequest,
+    ) -> Result<(PreparedRequest, Vec<String>), String> {
+        let mut hidden = Vec::new();
+        if let Some(token) = self.token_for(auth, scope, &prepared).await? {
+            prepared
+                .headers
+                .push(("Authorization".to_owned(), format!("Bearer {token}")));
+            hidden.push(token);
+        }
+        let (jar, now) = (self.cookies(), oauth::now());
+        if let Ok(url) = Url::parse(&prepared.url)
+            && prepared.header("cookie").is_none()
+            && let Some(cookies) = jar.header_for(&url, now)
+        {
+            prepared.headers.push(("Cookie".to_owned(), cookies));
+        }
+        hidden.extend(sensitive(&jar, now));
+        Ok((prepared, hidden))
+    }
+
     /// Sends `prepared` with the cookies of the environment, getting or renewing the token `auth`
     /// asks for.
     pub async fn send(
         &self,
         auth: &RequestAuth,
         scope: &Scope,
-        mut prepared: PreparedRequest,
+        prepared: PreparedRequest,
         timeout: Duration,
     ) -> Sent {
-        let mut hidden = Vec::new();
-        match self.token_for(auth, scope, &prepared).await {
-            Ok(None) => {}
-            Ok(Some(token)) => {
-                prepared
-                    .headers
-                    .push(("Authorization".to_owned(), format!("Bearer {token}")));
-                hidden.push(token);
-            }
+        let has_own_cookies = prepared.header("cookie").is_some();
+        let (shown, mut hidden) = match self.authorize(auth, scope, prepared.clone()).await {
+            Ok(authorized) => authorized,
             Err(error) => {
                 return Sent {
                     prepared,
                     result: Err(error),
-                    hidden,
+                    hidden: Vec::new(),
                 };
             }
+        };
+        let mut request = shown.clone();
+        if !has_own_cookies {
+            // A redirect may need others, so they are chosen again at each step.
+            request
+                .headers
+                .retain(|(name, _)| !name.eq_ignore_ascii_case("cookie"));
         }
         let now = oauth::now();
         let mut jar = self.cookies();
-        let mut shown = prepared.clone();
-        if let Ok(url) = Url::parse(&prepared.url)
-            && prepared.header("cookie").is_none()
-            && let Some(cookies) = jar.header_for(&url, now)
-        {
-            shown.headers.push(("Cookie".to_owned(), cookies));
-        }
-        let sensitive = |jar: &CookieJar| -> Vec<String> {
-            jar.alive(now)
-                .filter(|cookie| cookie.is_sensitive())
-                .map(|cookie| cookie.value.clone())
-                .collect()
-        };
-        hidden.extend(sensitive(&jar));
-        let mut result = http::execute_with_cookies(prepared, timeout, Some(&mut jar), now).await;
-        hidden.extend(sensitive(&jar));
+        let mut result = http::execute_with_cookies(request, timeout, Some(&mut jar), now).await;
+        hidden.extend(sensitive(&jar, now));
         if let Ok(response) = &result
             && let Err(error) = self.keep_cookies(response, now)
         {

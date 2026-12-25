@@ -53,6 +53,22 @@ pub trait WebsocketMessage {
     fn new_text(text: String) -> Self;
 }
 
+#[cfg(not(target_family = "wasm"))]
+impl Message {
+    /// Code and reason, if this message is the other side closing the connection with them.
+    pub fn close_reason(&self) -> Option<(u16, &str)> {
+        match &self.0 {
+            tungstenite::Message::Close(Some(frame)) => Some((frame.code.into(), &*frame.reason)),
+            tungstenite::Message::Close(None)
+            | tungstenite::Message::Text(_)
+            | tungstenite::Message::Binary(_)
+            | tungstenite::Message::Ping(_)
+            | tungstenite::Message::Pong(_)
+            | tungstenite::Message::Frame(_) => None,
+        }
+    }
+}
+
 impl WebsocketMessage for Message {
     fn new(text: String) -> Self {
         Message(imp::Message::new(text))

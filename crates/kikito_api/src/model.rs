@@ -13,10 +13,12 @@ pub enum HttpMethod {
     Delete,
     Head,
     Options,
+    /// Not a method: opens a WebSocket, and the body is a message to send.
+    Ws,
 }
 
 impl HttpMethod {
-    pub const ALL: [HttpMethod; 7] = [
+    pub const ALL: [HttpMethod; 8] = [
         HttpMethod::Get,
         HttpMethod::Post,
         HttpMethod::Put,
@@ -24,6 +26,7 @@ impl HttpMethod {
         HttpMethod::Delete,
         HttpMethod::Head,
         HttpMethod::Options,
+        HttpMethod::Ws,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -35,6 +38,7 @@ impl HttpMethod {
             HttpMethod::Delete => "DELETE",
             HttpMethod::Head => "HEAD",
             HttpMethod::Options => "OPTIONS",
+            HttpMethod::Ws => "WS",
         }
     }
 
@@ -47,7 +51,11 @@ impl HttpMethod {
     /// Whether the method conventionally carries a request body.
     pub fn sends_body(self) -> bool {
         match self {
-            HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch | HttpMethod::Delete => true,
+            HttpMethod::Post
+            | HttpMethod::Put
+            | HttpMethod::Patch
+            | HttpMethod::Delete
+            | HttpMethod::Ws => true,
             HttpMethod::Get | HttpMethod::Head | HttpMethod::Options => false,
         }
     }
