@@ -134,7 +134,11 @@ async fn repository_discovery_finds_git_worktree_root() {
     let root = super::repository::discover_repository(&nested)
         .await
         .unwrap();
-    assert_eq!(root, temporary.path());
+    // The temporary folder may come with a short Windows name, which Git expands.
+    assert_eq!(
+        root.canonicalize().unwrap(),
+        temporary.path().canonicalize().unwrap()
+    );
 }
 
 #[test]

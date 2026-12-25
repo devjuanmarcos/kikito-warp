@@ -5,7 +5,13 @@ use warpui::platform::WindowStyle;
 use warpui::{App, Presenter, WindowInvalidation};
 
 use super::*;
+use crate::notebooks::editor::keys::NotebookKeybindings;
 use crate::test_util::terminal::initialize_app_for_terminal_view;
+
+fn initialize_app(app: &mut App) {
+    initialize_app_for_terminal_view(app);
+    app.add_singleton_model(NotebookKeybindings::new);
+}
 
 #[test]
 fn secret_keys_are_file_name_safe_and_distinct() {
@@ -61,7 +67,7 @@ fn auth_kind_follows_stored_auth() {
 #[test]
 fn an_open_menu_borrows_the_focus_from_the_field_in_use() {
     App::test((), |mut app| async move {
-        initialize_app_for_terminal_view(&mut app);
+        initialize_app(&mut app);
         let (_, view) = app.add_window(WindowStyle::NotStealFocus, |ctx| {
             ApiClientView::new(PathBuf::from("pasta-que-nao-existe"), "Loja", ctx)
         });
@@ -115,7 +121,7 @@ async fn wait_until(
 #[test]
 fn what_an_agent_writes_shows_up_without_reloading_by_hand() {
     App::test((), |mut app| async move {
-        initialize_app_for_terminal_view(&mut app);
+        initialize_app(&mut app);
         let project = tempfile::tempdir().unwrap();
         let folder = project.path().to_owned();
         let (_, view) = app.add_window(WindowStyle::NotStealFocus, |ctx| {
@@ -197,7 +203,7 @@ environments:
 #[test]
 fn an_insomnia_file_becomes_requests_of_the_tab() {
     App::test((), |mut app| async move {
-        initialize_app_for_terminal_view(&mut app);
+        initialize_app(&mut app);
         let project = tempfile::tempdir().unwrap();
         let file = project.path().join("insomnia.yaml");
         std::fs::write(&file, INSOMNIA).unwrap();
@@ -231,7 +237,7 @@ fn an_insomnia_file_becomes_requests_of_the_tab() {
 #[test]
 fn opening_a_request_puts_it_in_the_place_of_the_tree() {
     App::test((), |mut app| async move {
-        initialize_app_for_terminal_view(&mut app);
+        initialize_app(&mut app);
         let (_, view) = app.add_window(WindowStyle::NotStealFocus, |ctx| {
             ApiClientView::new(PathBuf::from("pasta-que-nao-existe"), "Loja", ctx)
         });
@@ -290,7 +296,7 @@ fn assert_fits(app: &mut App, window_id: WindowId, view: &ViewHandle<ApiClientVi
 #[test]
 fn nothing_leaves_the_pane_at_any_width() {
     App::test((), |mut app| async move {
-        initialize_app_for_terminal_view(&mut app);
+        initialize_app(&mut app);
         let project = tempfile::tempdir().unwrap();
         let (window_id, view) = app.add_window(WindowStyle::NotStealFocus, |ctx| {
             ApiClientView::new(project.path().to_owned(), "Loja com um nome comprido", ctx)

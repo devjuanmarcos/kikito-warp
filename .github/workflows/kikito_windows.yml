@@ -39,7 +39,7 @@ jobs:
     env:
       APP_FEATURES: gui,project-browser,local_fs
       KIKITO_PACKAGES: >-
-        -p kikito_api -p kikito_browser -p kikito_conversation -p kikito_copies -p local_control
+        -p kikito_api -p kikito_browser -p kikito_conversation -p kikito_copies -p kikito_environments -p local_control
       # Full debug information does not fit on the disk of the hosted machine.
       RUSTFLAGS: -C debuginfo=0 -C symbol-mangling-version=v0
     defaults:
@@ -67,12 +67,17 @@ jobs:
           key: kikito-windows-tests
           cache-on-failure: true
 
+      # Some tests of the app change global state, so each one needs its own process.
+      - uses: taiki-e/install-action@37f7c5781271959fb65b6b35224e28652ff2b63d # v2.87.0
+        with:
+          tool: nextest
+
       - name: Test the Kikito crates
         run: cargo test $KIKITO_PACKAGES
 
       - name: Test the app
         if: ${{ !cancelled() }}
-        run: cargo test -p warp --lib --features "$APP_FEATURES" -- --test-threads=2
+        run: cargo nextest run -p warp --lib --features "$APP_FEATURES" --profile ci
 
       - name: Clippy
         if: ${{ !cancelled() }}
