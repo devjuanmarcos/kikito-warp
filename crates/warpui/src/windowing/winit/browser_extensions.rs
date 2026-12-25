@@ -59,7 +59,7 @@ impl BrowserPage {
             "returnByValue": true,
         });
         let response = self
-            .call_devtools("Runtime.evaluate", &params.to_string())
+            .devtools_command("Runtime.evaluate", &params.to_string())
             .await?;
         let response: serde_json::Value = serde_json::from_str(&response)?;
         let url = response["result"]["value"]
@@ -71,7 +71,7 @@ impl BrowserPage {
 
     async fn navigate_devtools(&self, url: &str) -> Result<()> {
         let params = serde_json::json!({ "url": url }).to_string();
-        let response = self.call_devtools("Page.navigate", &params).await?;
+        let response = self.devtools_command("Page.navigate", &params).await?;
         let response: serde_json::Value = serde_json::from_str(&response)?;
         if let Some(error) = response["errorText"]
             .as_str()
