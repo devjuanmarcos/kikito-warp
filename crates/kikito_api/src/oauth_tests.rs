@@ -255,7 +255,7 @@ fn missing_values_are_named_and_only_the_secret_can_wait() {
         value: "http://localhost:1".to_owned(),
         ..Default::default()
     });
-    let scope = Scope::build(None, Some(&base), &NoValues);
+    let scope = Scope::build(Some(&base), None, &NoValues);
     let mut config = config("{{authUrl}}");
     config.client_secret = "{{clientSecret}}".to_owned();
     let waiting = Client::resolve(&config, &scope).unwrap();

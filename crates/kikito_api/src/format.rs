@@ -175,7 +175,7 @@ pub fn curl(prepared: &PreparedRequest, scope: &Scope, redact: bool) -> String {
     parts.push(shell_quote(&mask(&prepared.url)));
     for (name, value) in &prepared.headers {
         let value = if redact && is_sensitive_header(name) {
-            redact_header_value(value)
+            redact_header_value(name, value)
         } else {
             mask(value)
         };
@@ -192,11 +192,25 @@ pub fn curl(prepared: &PreparedRequest, scope: &Scope, redact: bool) -> String {
     parts.join(" \\\n  ")
 }
 
-/// Keeps the scheme of an `Authorization` value (`Bearer`, `Basic`) and masks the credential.
-fn redact_header_value(value: &str) -> String {
+/// Masks the credential, keeping the scheme of an authorization (`Bearer`, `Basic`) and the names
+/// of the cookies.
+fn redact_header_value(name: &str, value: &str) -> String {
+    if name.eq_ignore_ascii_case("cookie") {
+        return value
+            .split(';')
+            .map(|pair| match pair.split_once('=') {
+                Some((name, _)) => format!("{}={REDACTED}", name.trim()),
+                None => REDACTED.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+    }
+    let has_scheme = ["authorization", "proxy-authorization"]
+        .iter()
+        .any(|header| header.eq_ignore_ascii_case(name));
     match value.split_once(' ') {
-        Some((scheme, _)) if !scheme.is_empty() => format!("{scheme} {REDACTED}"),
-        _ => REDACTED.to_owned(),
+        Some((scheme, _)) if has_scheme && !scheme.is_empty() => format!("{scheme} {REDACTED}"),
+        Some(_) | None => REDACTED.to_owned(),
     }
 }
 
@@ -308,7 +322,7 @@ pub fn agent_message(
             ));
             for (header, value) in &prepared.headers {
                 let value = if is_sensitive_header(header) {
-                    redact_header_value(value)
+                    redact_header_value(header, value)
                 } else {
                     scope.redact(value)
                 };
@@ -377,7 +391,7 @@ pub fn timeline(
     ];
     for (name, value) in &prepared.headers {
         let value = if is_sensitive_header(name) {
-            redact_header_value(value)
+            redact_header_value(name, value)
         } else {
             scope.redact(value)
         };

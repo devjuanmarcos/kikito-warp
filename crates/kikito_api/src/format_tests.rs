@@ -231,3 +231,12 @@ fn a_message_is_masked_in_one_line() {
         "{masked}"
     );
 }
+
+#[test]
+fn only_the_scheme_and_the_cookie_names_are_shown() {
+    let masked = redact_header_value("Cookie", "sid=abc123; tema=escuro");
+    assert_eq!(masked, format!("sid={REDACTED}; tema={REDACTED}"));
+    let masked = redact_header_value("authorization", "Bearer abc123");
+    assert_eq!(masked, format!("Bearer {REDACTED}"));
+    assert_eq!(redact_header_value("X-Api-Key", "abc 123"), REDACTED);
+}

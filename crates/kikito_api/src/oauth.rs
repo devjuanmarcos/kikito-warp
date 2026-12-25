@@ -111,7 +111,11 @@ impl Client {
         let mut undefined = Vec::new();
         let mut resolve = |text: &str| {
             let substituted = scope.substitute(text.trim());
-            undefined.extend(substituted.undefined);
+            for name in substituted.undefined {
+                if !undefined.contains(&name) {
+                    undefined.push(name);
+                }
+            }
             substituted.text
         };
         let client = Self {
