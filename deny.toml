@@ -35,6 +35,16 @@ allow = [
     "Zlib",
 ]
 
+# Its manifest has no license field.
+[[licenses.clarify]]
+crate = "webpki"
+expression = "ISC AND BSD-3-Clause AND Apache-2.0"
+license-files = [
+    { path = "LICENSE", hash = 0x56c26398 },
+    { path = "third-party/chromium/LICENSE", hash = 0x4f7ecc4a },
+    { path = "third-party/bettertls/LICENSE", hash = 0xad2fa8be },
+]
+
 [bans]
 # We allow dependencies on multiple versions of crates.
 multiple-versions = "allow"
