@@ -13,6 +13,26 @@
 
 Já sabe os próximos passos? Mande todos de uma vez: `browser_batch({"steps":[{"tool":"browser_type","arguments":{"label":"E-mail","text":"a@b.c"}},{"tool":"browser_click","arguments":{"label":"Entrar"}},{"tool":"browser_wait","arguments":{"text":"Bem-vindo"}}]})`.
 
+## Testar muitas páginas
+
+Para conferir várias páginas, mande tudo numa chamada:
+
+`browser_batch({"urls":["localhost:3000/","localhost:3000/login"],"steps":[{"tool":"browser_wait","arguments":{"text":"Entrar"}}]})`
+
+- Cada endereço abre numa aba própria do **navegador de testes**, roda os passos e fecha. Várias abas rodam ao mesmo tempo.
+- A resposta é curta: quantas passaram, quais falharam, em que passo e por quê. Página que não abre ou responde com erro HTTP conta como falha.
+- Para colher um valor de cada página, use `browser_eval` como passo: ele volta em `values`.
+- Os passos aceitos são os de agir, esperar e conferir. Para ler ou capturar uma página, abra-a sozinha.
+
+O navegador de testes é o Edge do computador, sem janela. Nele não há os logins do usuário, e downloads são recusados.
+
+- `browser_open({"url":"localhost:3000","test":true})` abre uma aba nele. As outras ferramentas funcionam igual, menos `browser_show`.
+- `context` separa usuários: `browser_open({"url":"localhost:3000/login","context":"ana"})`. Faça login ali e depois passe `"context":"ana"` em `browser_batch`.
+- As abas dividem um limite com os outros agentes. Se não houver lugar, a chamada espera até um minuto. Feche as suas com `browser_close({"all":true})`, que também esquece os logins de teste.
+- Depois de 15 minutos sem abas de teste, o navegador fecha e esquece esses logins.
+
+Use a aba comum quando o usuário precisa ver a página ou quando ela depende do login dele.
+
 ## Suas abas e as dos outros
 
 - Todos os projetos e agentes usam o mesmo navegador. Você só age nas suas abas; as de agentes de outros terminais são recusadas.
@@ -70,4 +90,4 @@ await browser.close(); // só desconecta
 - Uma aba que a página abrir aparece em `context.on('page')`, mas não em `page.waitForEvent('popup')`.
 - Downloads vão para a pasta do navegador; o Playwright não os captura.
 - O endereço vale enquanto a sua sessão durar. Quem o tiver controla as suas abas: não o grave no projeto.
-- Para testes que precisam de um navegador limpo, prefira o do próprio Playwright.
+- Este endereço é o do navegador do usuário, não o de testes. Para testes que precisam de um navegador limpo, prefira `browser_batch` com `urls` ou o navegador do próprio Playwright.

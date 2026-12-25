@@ -4,7 +4,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -291,7 +291,7 @@ fn launch_installer(installer: &Path, log: &Path) -> Result<(), String> {
         "/NORESTART",
     ]);
     command.arg(format!("/LOG={}", log.display()));
-    spawn_detached(command).map_err(|error| {
+    spawn_detached(command).map(|_| ()).map_err(|error| {
         format!(
             "Falha ao iniciar o instalador {}: {error}",
             installer.display()
@@ -299,8 +299,9 @@ fn launch_installer(installer: &Path, log: &Path) -> Result<(), String> {
     })
 }
 
+/// Starts a program that goes on after this process and the job it is in end.
 #[cfg(windows)]
-fn spawn_detached(mut command: Command) -> io::Result<()> {
+pub(crate) fn spawn_detached(mut command: Command) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;
 
     const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -309,21 +310,19 @@ fn spawn_detached(mut command: Command) -> io::Result<()> {
     const FLAGS: u32 = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
     command.creation_flags(FLAGS | CREATE_BREAKAWAY_FROM_JOB);
     match command.spawn() {
-        Ok(_) => Ok(()),
+        Ok(child) => Ok(child),
         // A job that forbids breakaway refuses the flag; the installer then shares our job.
         Err(error) if error.raw_os_error() == Some(5) => {
             command.creation_flags(FLAGS);
-            command.spawn().map(|_| ())
+            command.spawn()
         }
         Err(error) => Err(error),
     }
 }
 
 #[cfg(not(windows))]
-fn spawn_detached(_command: Command) -> io::Result<()> {
-    Err(io::Error::other(
-        "a atualização automática só existe no Windows",
-    ))
+pub(crate) fn spawn_detached(_: Command) -> io::Result<Child> {
+    Err(io::Error::other("isto só existe no Windows"))
 }
 
 /// The Kikito installation this server belongs to, or the one registered by the installer.

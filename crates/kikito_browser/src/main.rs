@@ -17,6 +17,7 @@ mod docker;
 mod environments;
 mod guide;
 mod kikito;
+mod many;
 mod mcp;
 mod tools;
 mod turns;
@@ -32,6 +33,14 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("kikito-browser mcp: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        // Started by the servers that need it, never by hand.
+        Some(browser::TEST_BROWSER) => match browser::run_test_browser() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                println!("{err}");
                 ExitCode::FAILURE
             }
         },

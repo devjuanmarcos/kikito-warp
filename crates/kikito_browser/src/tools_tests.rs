@@ -134,6 +134,12 @@ fn calls_need_the_pages_they_name() {
     );
     assert!(!batch.follows);
     assert_eq!(pages(&batch), ["a", "b"]);
+    // Many addresses open pages of their own.
+    let many = needs(
+        "browser_batch",
+        &json!({ "urls": ["a"], "steps": [{ "tool": "browser_eval" }] }),
+    );
+    assert_eq!(many, Needs::default());
     // What comes after an open goes to the page it opened.
     let opening = needs(
         "browser_batch",

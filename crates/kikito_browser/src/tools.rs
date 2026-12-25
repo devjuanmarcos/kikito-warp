@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::turns::Needs;
 use crate::{
-    api, api_edit, api_run, arguments, browser, designs, docker, environments, guide, kikito,
+    api, api_edit, api_run, arguments, browser, designs, docker, environments, guide, kikito, many,
     update,
 };
 
@@ -91,7 +91,8 @@ const TOOLS: &[Tool] = &[
         name: "browser_open",
         description: "Abre uma aba nova no navegador do projeto e a torna a página atual. Comece \
                       por aqui para ver ou testar uma página. A aba fica em segundo plano, sem \
-                      tirar o usuário de onde está. Exemplo: {\"url\":\"localhost:3000\"}. \
+                      tirar o usuário de onde está. Com test, abre num navegador sem janela, para \
+                      testes. Exemplo: {\"url\":\"localhost:3000\"}. \
                       Guia: kikito_guia({\"topico\":\"navegador\"}).",
         input_schema: browser::open_schema,
         run: Runner::Text(browser::open),
@@ -169,7 +170,8 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "browser_batch",
         description: "Executa várias ferramentas browser_* em ordem, numa chamada só, e para no \
-                      primeiro erro. Use quando já sabe os próximos passos. Exemplo: \
+                      primeiro erro. Com urls, roda os mesmos passos em até 200 endereços ao mesmo \
+                      tempo e resume o resultado. Use quando já sabe os próximos passos. Exemplo: \
                       {\"steps\":[{\"tool\":\"browser_type\",\"arguments\":{\"label\":\"E-mail\",\"text\":\"a@b.c\"}},{\"tool\":\"browser_click\",\"arguments\":{\"label\":\"Entrar\"}}]}",
         input_schema: batch_schema,
         run: Runner::Rich(batch),
@@ -561,6 +563,10 @@ pub fn call(name: &str, arguments: &Value) -> Option<RichResult> {
 /// What a call to `name` touches, for running calls side by side.
 pub(crate) fn needs(name: &str, arguments: &Value) -> Needs {
     let mut needs = Needs::default();
+    if name == "browser_batch" && arguments["urls"].is_array() {
+        // Works only on the pages it opens.
+        return needs;
+    }
     if name != "browser_batch" {
         add_needs(
             &mut needs,
@@ -621,7 +627,25 @@ fn batch_schema() -> Value {
                     },
                     "required": ["tool"],
                 },
-                "description": "Passos em ordem, no máximo 30.",
+                "description": "Passos em ordem, no máximo 30. Opcional com urls, para só conferir \
+                                se as páginas abrem.",
+            },
+            "urls": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Endereços, no máximo 200. Cada um abre numa aba do navegador de \
+                                testes, roda os steps e fecha. A resposta diz quantos passaram, \
+                                quais falharam e em que passo.",
+            },
+            "parallel": {
+                "type": "integer",
+                "description": "Com urls, quantas abas ao mesmo tempo, de 1 a 16. Padrão: conforme \
+                                o computador, até 8.",
+            },
+            "context": {
+                "type": "string",
+                "description": "Com urls, o contexto do navegador de testes, como em browser_open. \
+                                Faça login nele antes para conferir páginas fechadas.",
             },
             "target_id": {
                 "type": "string",
@@ -629,13 +653,13 @@ fn batch_schema() -> Value {
                                 ou a que um passo browser_open abrir.",
             },
         },
-        "required": ["steps"],
     })
 }
 
 fn batch(arguments: &Value) -> RichResult {
     let steps = arguments["steps"].as_array().map_or(&[][..], Vec::as_slice);
-    if steps.is_empty() || steps.len() > MAX_STEPS {
+    let urls = arguments["urls"].as_array();
+    if steps.is_empty() && urls.is_none() || steps.len() > MAX_STEPS {
         return Err(format!("steps aceita de 1 a {MAX_STEPS} passos"));
     }
     // A wrong name is found before the first step changes anything.
@@ -648,6 +672,9 @@ fn batch(arguments: &Value) -> RichResult {
                 index + 1
             ));
         }
+    }
+    if let Some(urls) = urls {
+        return many::run(arguments, urls, steps);
     }
     match string_arg(arguments, "target_id") {
         Some(page) => browser::on_page(Some(page.to_owned()), || run_steps(steps)),
@@ -675,7 +702,7 @@ fn run_steps(steps: &[Value]) -> RichResult {
     Ok(contents)
 }
 
-fn texts(contents: &[Content]) -> String {
+pub(crate) fn texts(contents: &[Content]) -> String {
     let texts: Vec<&str> = contents
         .iter()
         .map(|content| match content {

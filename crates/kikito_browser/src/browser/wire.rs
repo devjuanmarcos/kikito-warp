@@ -86,13 +86,19 @@ impl Incoming {
     }
 }
 
+/// Where commands go out.
+pub(super) trait Link: Send + Sync {
+    fn send(&self, text: String) -> Result<(), String>;
+    fn hang_up(&self);
+}
+
 pub(super) struct Outgoing {
     socket: Mutex<WebSocket<Wire>>,
     stream: Arc<TcpStream>,
 }
 
-impl Outgoing {
-    pub(super) fn send(&self, text: String) -> Result<(), String> {
+impl Link for Outgoing {
+    fn send(&self, text: String) -> Result<(), String> {
         self.socket
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -100,7 +106,7 @@ impl Outgoing {
             .map_err(|err| err.to_string())
     }
 
-    pub(super) fn hang_up(&self) {
+    fn hang_up(&self) {
         let _ = self.stream.shutdown(Shutdown::Both);
     }
 }
@@ -119,12 +125,17 @@ pub(super) fn dial(address: &str) -> Result<(Incoming, Outgoing), String> {
         .map_err(|err| failed(err.to_string()))
 }
 
-/// Accepts a client that knows `path`. Web pages can reach this machine too, but they always send
+/// Accepts a client that asks for a path `admits` knows, and returns that path. Web pages can reach this machine too, but they always send
 /// their origin, which scripts do not.
-pub(super) fn welcome(stream: TcpStream, path: &str) -> Result<(Incoming, Outgoing), String> {
+pub(super) fn welcome(
+    stream: TcpStream,
+    admits: impl Fn(&str) -> bool,
+) -> Result<(Incoming, Outgoing, String), String> {
+    let mut path = String::new();
     #[allow(clippy::result_large_err)]
     let admit = |request: &Request, response: Response| {
-        if request.uri().path() == path && !request.headers().contains_key("origin") {
+        if admits(request.uri().path()) && !request.headers().contains_key("origin") {
+            path = request.uri().path().to_owned();
             return Ok(response);
         }
         let mut refusal = ErrorResponse::new(Some("endereço inválido".to_owned()));
@@ -134,15 +145,17 @@ pub(super) fn welcome(stream: TcpStream, path: &str) -> Result<(Incoming, Outgoi
     let wire = Wire::new(stream).map_err(|err| err.to_string())?;
     let socket =
         accept_hdr_with_config(wire.clone(), admit, unlimited()).map_err(|err| err.to_string())?;
-    wire.split(socket, Role::Server)
-        .map_err(|err| err.to_string())
+    let (incoming, outgoing) = wire
+        .split(socket, Role::Server)
+        .map_err(|err| err.to_string())?;
+    Ok((incoming, outgoing, path))
 }
 
 type Answer = Result<Value, String>;
 
 /// Commands sent over a connection whose answers another thread reads.
 pub(super) struct Commands {
-    outgoing: Outgoing,
+    outgoing: Box<dyn Link>,
     first_id: u64,
     /// The next id and who waits for each answer; `None` once the connection ends.
     waiting: Mutex<Option<(u64, HashMap<u64, Sender<Answer>>)>>,
@@ -150,9 +163,9 @@ pub(super) struct Commands {
 
 impl Commands {
     /// Ids below `first_id` are left for whoever shares the connection.
-    pub(super) fn new(outgoing: Outgoing, first_id: u64) -> Self {
+    pub(super) fn new(outgoing: impl Link + 'static, first_id: u64) -> Self {
         Self {
-            outgoing,
+            outgoing: Box::new(outgoing),
             first_id,
             waiting: Mutex::new(Some((first_id, HashMap::new()))),
         }

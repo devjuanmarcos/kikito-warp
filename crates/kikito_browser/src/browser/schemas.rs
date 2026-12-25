@@ -77,6 +77,17 @@ pub(crate) fn open_schema() -> Value {
                 "description": "Mostra a aba ao usuário, tirando-o de onde está. Só se ele pediu. \
                                 Padrão: false, a aba fica em segundo plano.",
             },
+            "test": {
+                "type": "boolean",
+                "description": "Abre no navegador de testes: sem janela, mais rápido e sem os \
+                                logins do usuário. Padrão: false.",
+            },
+            "context": {
+                "type": "string",
+                "description": "Nome de um contexto do navegador de testes, com cookies próprios, \
+                                para testar dois usuários ao mesmo tempo. Exemplo: ana. Já implica \
+                                test.",
+            },
             "instance_id": crate::kikito::instance_property(),
         }),
         &["url"],

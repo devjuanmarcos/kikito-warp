@@ -10,7 +10,7 @@ use image::{ImageFormat, RgbaImage, imageops};
 use serde_json::{Value, json};
 
 use super::{
-    Session, has_element, is_external, locate_element, pages, screen, session, target_expression,
+    Session, has_element, is_apart, locate_element, pages, screen, session, target_expression,
 };
 use crate::tools::{Content, RichResult, flag};
 
@@ -30,7 +30,7 @@ fn ensure_visible(session: &mut Session, arguments: &Value) -> Result<(), String
     if is_visible(session)? {
         return Ok(());
     }
-    let woken = if is_external(arguments) {
+    let woken = if is_apart(arguments, &session.target.id) {
         session.call("Page.bringToFront", json!({})).map(|_| ())
     } else {
         pages::wake_again(&session.target.id)

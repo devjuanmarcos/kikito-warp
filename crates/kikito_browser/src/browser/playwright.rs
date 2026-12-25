@@ -15,7 +15,7 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::wire::{self, Commands, Outgoing};
+use super::wire::{self, Commands, Link, Outgoing};
 use super::{
     COMMAND_TIMEOUT, LOCAL_FILE, close_page, get_json, is_external, is_local_file, live_pages,
     pages, pretty, resolve_endpoint, watch,
@@ -152,7 +152,7 @@ fn serve(tabs: Arc<dyn Tabs>) -> Result<String, String> {
 
 /// Carries one client's conversation with the browser until either side leaves.
 fn relay(stream: TcpStream, path: &str, tabs: Arc<dyn Tabs>) -> Result<(), String> {
-    let (mut from_client, client) = wire::welcome(stream, path)?;
+    let (mut from_client, client, _) = wire::welcome(stream, |asked| asked == path)?;
     let dialed = tabs
         .browser_address()
         .and_then(|address| wire::dial(&address));
