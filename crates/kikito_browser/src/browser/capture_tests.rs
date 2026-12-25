@@ -28,14 +28,25 @@ fn an_element_is_cropped_to_the_view() {
 
 #[test]
 fn the_simulated_screen_has_defaults_and_limits() {
-    assert_eq!(screen(&json!({})), Ok(None));
+    assert_eq!(simulated_screen(&json!({})), Ok(None));
     assert_eq!(
-        screen(&json!({ "mobile": true })),
+        simulated_screen(&json!({ "mobile": true })),
         Ok(Some((390, 844, true)))
     );
     assert_eq!(
-        screen(&json!({ "width": 768 })),
+        simulated_screen(&json!({ "width": 768 })),
         Ok(Some((768, 800, false)))
     );
-    assert!(screen(&json!({ "width": 9 })).is_err());
+    assert!(simulated_screen(&json!({ "width": 9 })).is_err());
+}
+
+#[test]
+fn each_width_is_its_own_screen() {
+    assert_eq!(
+        screens(&json!({ "widths": [390, 1280] })),
+        Ok(vec![Some((390, 844, true)), Some((1280, 800, false))])
+    );
+    assert_eq!(screens(&json!({})), Ok(vec![None]));
+    assert!(screens(&json!({ "widths": [] })).is_err());
+    assert!(screens(&json!({ "widths": [10] })).is_err());
 }

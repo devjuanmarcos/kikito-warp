@@ -11,6 +11,8 @@ pub(super) const RETIRE_AFTER: Duration = Duration::from_secs(10 * 60);
 pub(super) const RETIRE_UNSELECTED_AFTER: Duration = Duration::from_secs(60);
 /// How often pages that cannot be released right now are looked at again.
 pub(super) const RECHECK_BUSY_AFTER: Duration = Duration::from_secs(60);
+/// How long after an agent's last use a page goes on running while nothing shows it.
+pub(super) const AGENT_LEASE: Duration = Duration::from_secs(5 * 60);
 const MIN_CHECK_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug)]

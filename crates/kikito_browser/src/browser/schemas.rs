@@ -32,6 +32,10 @@ fn on_page(properties: Value, required: &[&str]) -> Value {
 fn on_element(properties: Value, required: &[&str]) -> Value {
     let mut all = properties;
     all["ref"] = json!({ "type": "integer", "description": "Número do elemento devolvido por browser_read." });
+    all["label"] = json!({
+        "type": "string",
+        "description": "Nome visível do elemento (Salvar, E-mail), no lugar de ref.",
+    });
     all["selector"] = json!({ "type": "string", "description": "Seletor CSS, no lugar de ref." });
     on_page(all, required)
 }
@@ -68,9 +72,90 @@ pub(crate) fn open_schema() -> Value {
                 "description": "Endereço (localhost:3000, https://…) ou termo de busca. Arquivos \
                                 locais não abrem: sirva a pasta por HTTP.",
             },
+            "show": {
+                "type": "boolean",
+                "description": "Mostra a aba ao usuário, tirando-o de onde está. Só se ele pediu. \
+                                Padrão: false, a aba fica em segundo plano.",
+            },
             "instance_id": crate::kikito::instance_property(),
         }),
         &["url"],
+    )
+}
+
+pub(crate) fn close_schema() -> Value {
+    on_page(
+        json!({
+            "all": {
+                "type": "boolean",
+                "description": "Fecha todas as abas que você abriu, e só elas. Padrão: false.",
+            },
+        }),
+        &[],
+    )
+}
+
+pub(crate) fn resize_schema() -> Value {
+    on_page(
+        json!({
+            "device": {
+                "type": "string",
+                "enum": super::screen::device_names(),
+                "description": "Tamanho pronto: celular 390 x 844, tablet 820 x 1180, notebook \
+                                1366 x 768, desktop 1920 x 1080.",
+            },
+            "width": {
+                "type": "integer",
+                "minimum": 200,
+                "maximum": 4000,
+                "description": "Largura em pixels CSS.",
+            },
+            "height": {
+                "type": "integer",
+                "minimum": 200,
+                "maximum": 4000,
+                "description": "Altura em pixels CSS.",
+            },
+            "scale": {
+                "type": "number",
+                "description": "Pixels físicos por pixel CSS, de 0.5 a 4 (2 ou 3 em celular).",
+            },
+            "mobile": {
+                "type": "boolean",
+                "description": "Tela de toque, com o comportamento de celular.",
+            },
+            "theme": {
+                "type": "string",
+                "enum": ["light", "dark"],
+                "description": "Tema que a página vê em prefers-color-scheme.",
+            },
+            "user_agent": {
+                "type": "string",
+                "description": "User agent, para sites que decidem o layout por ele.",
+            },
+            "reset": {
+                "type": "boolean",
+                "description": "Volta ao tamanho e ao tema da aba. Padrão: false.",
+            },
+        }),
+        &[],
+    )
+}
+
+pub(crate) fn cdp_schema() -> Value {
+    on_page(
+        json!({
+            "method": {
+                "type": "string",
+                "description": "Comando do Chrome DevTools Protocol (ex.: \
+                                Network.emulateNetworkConditions).",
+            },
+            "params": {
+                "type": "object",
+                "description": "Parâmetros do comando, como na documentação. Padrão: {}.",
+            },
+        }),
+        &["method"],
     )
 }
 
@@ -196,6 +281,12 @@ pub(crate) fn eval_schema() -> Value {
 pub(crate) fn screenshot_schema() -> Value {
     on_element(
         json!({
+            "widths": {
+                "type": "array",
+                "items": { "type": "integer", "description": "Largura em pixels CSS." },
+                "description": "Uma imagem por largura, para comparar breakpoints (ex.: [390, 768, \
+                                1280]). Até 6. Abaixo de 640, simula celular.",
+            },
             "full_page": {
                 "type": "boolean",
                 "description": "Captura a página inteira, não só a parte visível. Padrão: false.",

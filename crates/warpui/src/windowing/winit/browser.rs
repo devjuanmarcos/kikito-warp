@@ -335,6 +335,7 @@ impl BrowserEnvironment {
             composition,
             visible: Cell::new(false),
             applied_visibility: Cell::new(None),
+            off_screen: Cell::new(false),
             wheel_remainder: Cell::new(Vector2F::zero()),
             button_down: Cell::new(false),
             keyboard_focus: Cell::new(false),
@@ -368,6 +369,8 @@ pub struct BrowserPage {
     visible: Cell<bool>,
     /// The visibility last applied to the controller, unknown until the first change.
     applied_visibility: Cell<Option<bool>>,
+    /// The page runs and paints as if shown, but its content stays out of the scene.
+    off_screen: Cell<bool>,
     wheel_remainder: Cell<Vector2F>,
     /// A left-button press forwarded to the page and not yet released.
     button_down: Cell<bool>,
@@ -546,7 +549,7 @@ impl BrowserPage {
     /// Repeating the current state is a no-op, so callers may resync visibility freely.
     pub fn set_visible(&self, visible: bool) -> Result<()> {
         anyhow::ensure!(!self.closed.get(), "browser page is closed");
-        if self.applied_visibility.get() == Some(visible) {
+        if !self.off_screen.replace(false) && self.applied_visibility.get() == Some(visible) {
             return Ok(());
         }
         if visible {
@@ -562,24 +565,55 @@ impl BrowserPage {
             }
             return Ok(());
         }
-        self.pointer_left();
-        self.visible.set(false);
-        if let Some(composition) = &self.composition {
-            self._environment.pointer_owner.leave(composition);
-        }
-        self.wheel_remainder.set(Vector2F::zero());
-        self.button_down.set(false);
         // WebView2 may drop its rendered frame once hidden; the visual leaves the tree first so
         // that blank frame is never composed.
-        if let Some(composition) = &self.composition {
-            composition.visual.set_visible(false)?;
-        }
+        self.leave_scene()?;
         unsafe { self.controller.SetIsVisible(false)? };
         self.applied_visibility.set(Some(false));
         // A hidden page must not keep receiving keystrokes meant for the host. Hiding comes first
         // so a failed focus change cannot leave the content on screen.
         if self.keyboard_focus.replace(false) {
             self.focus_parent()?;
+        }
+        Ok(())
+    }
+
+    /// Takes the page off the screen while it keeps running timers and painting frames, so an agent
+    /// can work on it and capture it without the user seeing it. Lasts until [`Self::set_visible`].
+    pub fn run_off_screen(&self) -> Result<()> {
+        anyhow::ensure!(!self.closed.get(), "browser page is closed");
+        anyhow::ensure!(
+            self.is_composed(),
+            "running off screen requires a composed browser page"
+        );
+        if self.off_screen.get() {
+            return Ok(());
+        }
+        self.leave_scene()?;
+        if let Err(error) = self.resume() {
+            log::debug!("Failed to resume browser page: {error:#}");
+        }
+        unsafe { self.controller.SetIsVisible(true)? };
+        self.applied_visibility.set(Some(true));
+        self.off_screen.set(true);
+        if self.keyboard_focus.replace(false) {
+            self.focus_parent()?;
+        }
+        Ok(())
+    }
+
+    pub fn is_off_screen(&self) -> bool {
+        self.off_screen.get()
+    }
+
+    fn leave_scene(&self) -> Result<()> {
+        self.pointer_left();
+        self.visible.set(false);
+        self.wheel_remainder.set(Vector2F::zero());
+        self.button_down.set(false);
+        if let Some(composition) = &self.composition {
+            self._environment.pointer_owner.leave(composition);
+            composition.visual.set_visible(false)?;
         }
         Ok(())
     }
@@ -657,7 +691,10 @@ impl BrowserPage {
     /// The controller is shown but its content stays off screen until
     /// [`Self::reveal_after_first_frame`] sees a composed frame.
     pub fn awaits_first_frame(&self) -> bool {
-        !self.closed.get() && self.applied_visibility.get() == Some(true) && !self.visible.get()
+        !self.closed.get()
+            && self.applied_visibility.get() == Some(true)
+            && !self.visible.get()
+            && !self.off_screen.get()
     }
 
     /// Waits until the shown page has composed a frame, then puts it on screen. A page that does

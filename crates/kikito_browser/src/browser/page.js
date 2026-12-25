@@ -108,6 +108,28 @@ if (!window.__kikito) {
     throw new Error(`nenhum elemento casa com ${selector}: confira com browser_read`);
   };
 
+  // The visible interactive element with this name; an exact name wins over one that contains it.
+  kikito.named = name => {
+    const wanted = plain(name);
+    const seen = [];
+    for (const root of roots(document)) {
+      for (const el of root.querySelectorAll(INTERACTIVE)) {
+        if (visible(el)) seen.push([el, plain(label(el))]);
+      }
+    }
+    let found = seen.filter(([, text]) => text === wanted);
+    if (!found.length) found = seen.filter(([, text]) => text.includes(wanted));
+    found = found.map(([el]) => el);
+    found = found.filter(el => !found.some(other => other !== el && el.contains(other)));
+    if (!found.length) {
+      throw new Error(`nenhum elemento se chama "${name}": confira com browser_read`);
+    }
+    if (found.length > 1) {
+      throw new Error(`${found.length} elementos se chamam "${name}": use o ref de browser_read`);
+    }
+    return found[0];
+  };
+
   kikito.active = () => {
     let el = document.activeElement;
     for (;;) {

@@ -17,7 +17,7 @@ use super::super::split::{self, Side, SplitPair, drop_zone, ratio_at};
 use super::super::view_menu::SplitMenu;
 use super::super::view_responsive::{self, DeviceBarInputs, FitStage};
 use super::super::view_split;
-use super::{BrowserAction, BrowserView};
+use super::{BrowserAction, BrowserView, RequestedTab};
 use crate::appearance::Appearance;
 use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
 
@@ -406,6 +406,10 @@ impl BrowserView {
         self.panels.retain(|tab, _| open.contains(tab));
         self.tab_menu = self.tab_menu.filter(|tab| open.contains(tab));
         self.responsive.retain(|tab, _| open.contains(tab));
+        self.requested.retain(|_, requested| match requested {
+            RequestedTab::Open(tab) => open.contains(tab),
+            RequestedTab::Opening | RequestedTab::Failed(_) => true,
+        });
         self.emulation
             .borrow_mut()
             .retain(|tab, _| open.contains(tab));

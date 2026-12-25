@@ -9,7 +9,8 @@ use crate::{
 
 pub const INSTRUCTIONS: &str = "Kikito Terminal: navegador, ambientes, API, Docker e designs do \
 projeto aberto. Em dúvida, chame kikito_guia: sem parâmetros, o índice; com topico, o passo a passo \
-da área. Por onde começar: página web, browser_open e depois browser_read; subir o projeto (banco, \
+da área. Por onde começar: página web, browser_open (abre em \
+segundo plano, sem tirar o usuário de onde está) e depois browser_read; subir o projeto (banco, \
 API, front), ambientes_list e ambientes_start, em vez de rodar cada serviço à mão; pôr as rotas do \
 projeto na aba API (o Postman ou Insomnia do Kikito), api_save com todas de uma vez, ou api_import, e \
 testar, api_run, sem escrever arquivos em .kikito/api à mão; criar ou mudar \
@@ -88,7 +89,8 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "browser_open",
         description: "Abre uma aba nova no navegador do projeto e a torna a página atual. Comece \
-                      por aqui para ver ou testar uma página. Exemplo: {\"url\":\"localhost:3000\"}. \
+                      por aqui para ver ou testar uma página. A aba fica em segundo plano, sem \
+                      tirar o usuário de onde está. Exemplo: {\"url\":\"localhost:3000\"}. \
                       Guia: kikito_guia({\"topico\":\"navegador\"}).",
         input_schema: browser::open_schema,
         run: Runner::Text(browser::open),
@@ -147,10 +149,43 @@ const TOOLS: &[Tool] = &[
         run: Runner::Text(browser::eval),
     },
     Tool {
+        name: "browser_resize",
+        description: "Muda o tamanho de tela, o tema ou o user agent da página. Vale para as \
+                      próximas chamadas, até reset. Use para testar o layout responsivo. Exemplo: \
+                      {\"device\":\"celular\",\"theme\":\"dark\"}",
+        input_schema: browser::resize_schema,
+        run: Runner::Text(browser::resize),
+    },
+    Tool {
+        name: "browser_show",
+        description: "Mostra a aba ao usuário, trazendo-a para a frente. Tira-o do que está \
+                      fazendo: use só se ele pediu para ver, ou para ele entrar com a senha. \
+                      Exemplo: {}",
+        input_schema: browser::page_schema,
+        run: Runner::Text(browser::show),
+    },
+    Tool {
+        name: "browser_batch",
+        description: "Executa várias ferramentas browser_* em ordem, numa chamada só, e para no \
+                      primeiro erro. Use quando já sabe os próximos passos. Exemplo: \
+                      {\"steps\":[{\"tool\":\"browser_type\",\"arguments\":{\"label\":\"E-mail\",\"text\":\"a@b.c\"}},{\"tool\":\"browser_click\",\"arguments\":{\"label\":\"Entrar\"}}]}",
+        input_schema: batch_schema,
+        run: Runner::Rich(batch),
+    },
+    Tool {
+        name: "browser_cdp",
+        description: "Envia um comando do Chrome DevTools Protocol à página. Use para o que as \
+                      outras não fazem: rede lenta, localização, fuso, PDF, desempenho. O que \
+                      ele configurar dura entre as chamadas. Exemplo: \
+                      {\"method\":\"Emulation.setTimezoneOverride\",\"params\":{\"timezoneId\":\"America/Sao_Paulo\"}}",
+        input_schema: browser::cdp_schema,
+        run: Runner::Text(browser::cdp),
+    },
+    Tool {
         name: "browser_screenshot",
-        description: "Imagem da página atual (PNG). Traz a aba para a frente se preciso. Pode \
-                      capturar a página inteira, um elemento ou simular outro tamanho de tela. \
-                      Exemplo de celular: {\"width\":390,\"height\":844,\"mobile\":true}",
+        description: "Imagem da página atual (PNG), sem trazer a aba para a frente. Pode capturar \
+                      a página inteira, um elemento ou uma imagem por largura de tela. Exemplo: \
+                      {\"widths\":[390,768,1280]}",
         input_schema: browser::screenshot_schema,
         run: Runner::Rich(browser::screenshot),
     },
@@ -171,9 +206,9 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "browser_close",
-        description: "Fecha a sua aba atual do navegador (ou a de target_id). Use ao terminar. \
-                      Exemplo: {}",
-        input_schema: browser::page_schema,
+        description: "Fecha a sua aba atual do navegador (ou a de target_id). Com all, fecha todas \
+                      as que você abriu. Use ao terminar. Exemplo: {\"all\":true}",
+        input_schema: browser::close_schema,
         run: Runner::Text(browser::close),
     },
     Tool {
@@ -487,6 +522,8 @@ const DESTRUCTIVE: &[&str] = &[
     "docker_control",
     "docker_exec",
     "browser_eval",
+    "browser_cdp",
+    "browser_batch",
     "http_request",
     "api_delete",
     "api_run",
@@ -509,6 +546,81 @@ pub fn call(name: &str, arguments: &Value) -> Option<RichResult> {
             Runner::Rich(run) => run(&arguments),
         }),
     )
+}
+
+const MAX_STEPS: usize = 30;
+
+fn batch_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "steps": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "tool": {
+                            "type": "string",
+                            "description": "Nome da ferramenta, como browser_click.",
+                        },
+                        "arguments": {
+                            "type": "object",
+                            "description": "Parâmetros dela. Padrão: {}.",
+                        },
+                    },
+                    "required": ["tool"],
+                },
+                "description": "Passos em ordem, no máximo 30.",
+            },
+        },
+        "required": ["steps"],
+    })
+}
+
+fn batch(arguments: &Value) -> RichResult {
+    let steps = arguments["steps"].as_array().map_or(&[][..], Vec::as_slice);
+    if steps.is_empty() || steps.len() > MAX_STEPS {
+        return Err(format!("steps aceita de 1 a {MAX_STEPS} passos"));
+    }
+    // A wrong name is found before the first step changes anything.
+    for (index, step) in steps.iter().enumerate() {
+        let name = step["tool"].as_str().unwrap_or_default();
+        let known = TOOLS.iter().any(|tool| tool.name == name);
+        if !known || !name.starts_with("browser_") || name == "browser_batch" {
+            return Err(format!(
+                "passo {}: {name:?} não é uma ferramenta aceita aqui. Use as browser_*.",
+                index + 1
+            ));
+        }
+    }
+    let mut contents = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let name = step["tool"].as_str().unwrap_or_default();
+        let place = format!("Passo {} de {}, {name}", index + 1, steps.len());
+        match call(name, &step["arguments"]) {
+            Some(Ok(result)) => {
+                contents.push(Content::Text(place));
+                contents.extend(result);
+            }
+            Some(Err(error)) => {
+                let done = texts(&contents);
+                return Err(format!("{place}: {error}\n\nAntes dele:\n{done}"));
+            }
+            None => return Err(format!("{place}: ferramenta desconhecida")),
+        }
+    }
+    Ok(contents)
+}
+
+fn texts(contents: &[Content]) -> String {
+    let texts: Vec<&str> = contents
+        .iter()
+        .map(|content| match content {
+            Content::Text(text) => text.as_str(),
+            Content::Image { .. } => "(imagem)",
+        })
+        .collect();
+    texts.join("\n")
 }
 
 fn no_arguments() -> Value {

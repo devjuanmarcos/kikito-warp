@@ -267,6 +267,19 @@ fn browser_open_params_accept_query_only_and_terminal_session() {
     )
     .unwrap();
     assert_eq!(owned.terminal_session.as_deref(), Some(session));
+    assert!(!owned.background);
+
+    let background: BrowserOpenParams = serde_json::from_value(
+        serde_json::json!({ "query": "example.com", "background": true, "request": session }),
+    )
+    .unwrap();
+    assert!(background.background);
+    assert_eq!(background.request.as_deref(), Some(session));
+
+    let select: BrowserSelectParams =
+        serde_json::from_value(serde_json::json!({ "target_id": "a" })).unwrap();
+    assert_eq!(select.target_id.as_deref(), Some("a"));
+    assert!(!select.background);
 
     assert!(
         serde_json::from_value::<BrowserOpenParams>(serde_json::json!({ "url": "x" })).is_err()

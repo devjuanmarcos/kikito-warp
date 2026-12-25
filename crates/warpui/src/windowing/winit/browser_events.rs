@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use anyhow::Result;
@@ -7,12 +8,12 @@ use futures::channel::mpsc;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, COREWEBVIEW2_WEB_ERROR_STATUS,
-    ICoreWebView2,
+    ICoreWebView2, ICoreWebView2NewWindowRequestedEventArgs,
 };
 use webview2_com::{
     DocumentTitleChangedEventHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
-    WindowCloseRequestedEventHandler, take_pwstr,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    SourceChangedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -78,6 +79,32 @@ struct Mailbox {
     latest: Result<BrowserNavigationState, String>,
     wake: mpsc::Sender<()>,
     awaiting_source: bool,
+    /// Addresses the page asked to open in new windows, oldest first.
+    new_windows: VecDeque<String>,
+}
+
+/// The address of a request for a new window that can open as a tab instead. Windows with their own
+/// size are left alone: sign-in pop-ups talk back to the page that opened them.
+fn new_tab_address(
+    args: &ICoreWebView2NewWindowRequestedEventArgs,
+) -> windows::core::Result<Option<String>> {
+    unsafe {
+        let mut has_size = BOOL::default();
+        args.WindowFeatures()?.HasSize(&mut has_size)?;
+        let mut uri = PWSTR::null();
+        args.Uri(&mut uri)?;
+        let uri = take_pwstr(uri);
+        Ok((!has_size.as_bool() && opens_as_tab(&uri)).then_some(uri))
+    }
+}
+
+/// Other schemes, such as `blob:` and `about:blank`, only work in the window the page itself opens.
+fn opens_as_tab(address: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        address
+            .get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
 }
 
 enum DocumentEvent {
@@ -157,6 +184,7 @@ enum Registration {
     Completed(i64),
     Close(i64),
     Failed(i64),
+    NewWindow(i64),
 }
 
 /// Coalesced native state consumed asynchronously on the controller's STA thread.
@@ -171,6 +199,11 @@ impl BrowserNavigationObserver {
     pub async fn next(&mut self) -> Option<Result<BrowserNavigationState, String>> {
         self.wake.next().await?;
         Some(self.mailbox.borrow().latest.clone())
+    }
+
+    /// Addresses the page asked to open in new windows since the last call.
+    pub fn take_new_windows(&mut self) -> Vec<String> {
+        self.mailbox.borrow_mut().new_windows.drain(..).collect()
     }
 }
 
@@ -188,6 +221,7 @@ impl Drop for BrowserNavigationObserver {
                     }
                     Registration::Close(token) => self.webview.remove_WindowCloseRequested(token),
                     Registration::Failed(token) => self.webview.remove_ProcessFailed(token),
+                    Registration::NewWindow(token) => self.webview.remove_NewWindowRequested(token),
                 };
             }
         }
@@ -220,6 +254,7 @@ impl BrowserPage {
             latest: Ok(BrowserNavigationState::default()),
             wake,
             awaiting_source,
+            new_windows: VecDeque::new(),
         }));
         let mut observer = BrowserNavigationObserver {
             webview: self.webview.clone(),
@@ -320,6 +355,21 @@ impl BrowserPage {
             }));
             self.webview.add_ProcessFailed(&handler, &mut token)?;
             observer.registrations.push(Registration::Failed(token));
+
+            let state = mailbox.clone();
+            let handler = NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
+                if let Some(args) = args
+                    && let Some(address) = new_tab_address(&args)?
+                {
+                    args.SetHandled(true)?;
+                    let mut state = state.borrow_mut();
+                    state.new_windows.push_back(address);
+                    let _ = state.wake.try_send(());
+                }
+                Ok(())
+            }));
+            self.webview.add_NewWindowRequested(&handler, &mut token)?;
+            observer.registrations.push(Registration::NewWindow(token));
         }
         mailbox
             .borrow_mut()

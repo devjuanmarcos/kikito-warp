@@ -110,19 +110,12 @@ pub(crate) fn handle(
             let BrowserOpenParams {
                 query,
                 terminal_session,
+                background,
+                request,
             } = decode_params(params)?;
-            let terminal_session = terminal_session
-                .filter(|session| !session.trim().is_empty())
-                .map(|session| {
-                    uuid::Uuid::parse_str(session.trim()).map_err(|_| {
-                        ControlError::new(
-                            ErrorCode::InvalidParams,
-                            format!("terminal_session must be a UUID, got {session:?}"),
-                        )
-                    })
-                })
-                .transpose()?
-                .filter(|session| !session.is_nil());
+            let terminal_session = uuid_param("terminal_session", terminal_session)?;
+            let request = uuid_param("request", request)?;
+            let query = query.filter(|query| !query.trim().is_empty());
             ensure_surface_available(action, SurfaceDestination::Browser, ctx)?;
             let workspace = target_workspace(action, target, ctx)?;
             workspace
@@ -135,12 +128,32 @@ pub(crate) fn handle(
                         "Nenhum projeto para abrir o navegador: selecione um projeto no Kikito ou informe terminal_session de um terminal que pertença a um projeto.",
                     )
                 })?;
+            if background {
+                let address = query.ok_or_else(|| {
+                    ControlError::new(
+                        ErrorCode::InvalidParams,
+                        "background needs a query with the address to open",
+                    )
+                })?;
+                #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+                workspace.update(ctx, |workspace, ctx| {
+                    workspace.open_local_browser_in_background(
+                        &address,
+                        terminal_session,
+                        request,
+                        ctx,
+                    )
+                });
+                #[cfg(not(all(windows, feature = "local_fs", feature = "project-browser")))]
+                let _ = (address, request);
+                return Ok(ack(instance_id, action));
+            }
             surface_workspace_action(
                 instance_id,
                 action,
                 SurfaceDestination::Browser,
                 WorkspaceAction::OpenLocalBrowserAt {
-                    address: query.filter(|query| !query.trim().is_empty()),
+                    address: query,
                     terminal_session,
                 },
                 target,
@@ -347,14 +360,85 @@ fn environment_run(
         .map_err(|message| ControlError::new(ErrorCode::InvalidParams, message))
 }
 
+/// The UUID in an optional parameter; blank and nil ones count as absent.
+fn uuid_param(name: &str, value: Option<String>) -> Result<Option<uuid::Uuid>, ControlError> {
+    value
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            uuid::Uuid::parse_str(value.trim()).map_err(|_| {
+                ControlError::new(
+                    ErrorCode::InvalidParams,
+                    format!("{name} must be a UUID, got {value:?}"),
+                )
+            })
+        })
+        .transpose()
+        .map(|value| value.filter(|value| !value.is_nil()))
+}
+
+/// Keeps a page running off screen and reports where to find it.
+#[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+fn wake_browser_page(
+    instance_id: &Option<InstanceId>,
+    selector: crate::browser::view::PageSelector,
+    ctx: &mut ModelContext<LocalControlBridge>,
+) -> Option<serde_json::Value> {
+    use crate::browser::view::BrowserView;
+
+    let browsers: Vec<_> = ctx
+        .window_ids()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .flat_map(|window| ctx.views_of_type::<BrowserView>(window).unwrap_or_default())
+        .filter(|view| view.as_ref(ctx).locator().is_some())
+        .collect();
+    let page = browsers
+        .into_iter()
+        .find_map(|view| view.update(ctx, |view, ctx| view.wake_page(&selector, ctx)))?;
+    let mut data = ack(instance_id, ActionKind::SurfaceBrowserSelect);
+    data["target_id"] = json!(page.target_id);
+    data["terminal_session"] = json!(page.terminal_session.map(|session| session.to_string()));
+    data["error"] = json!(page.error);
+    Some(data)
+}
+
 fn browser_select(
     instance_id: &Option<InstanceId>,
     params: &serde_json::Value,
     ctx: &mut ModelContext<LocalControlBridge>,
 ) -> Result<serde_json::Value, ControlError> {
     let action = ActionKind::SurfaceBrowserSelect;
-    let BrowserSelectParams { target_id } = decode_params(params)?;
+    let BrowserSelectParams {
+        target_id,
+        request,
+        background,
+    } = decode_params(params)?;
     ensure_surface_available(action, SurfaceDestination::Browser, ctx)?;
+    if background {
+        let request = uuid_param("request", request)?;
+        #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+        let page = {
+            use crate::browser::view::PageSelector;
+
+            request
+                .map(PageSelector::Request)
+                .or(target_id.map(PageSelector::Target))
+                .and_then(|selector| wake_browser_page(instance_id, selector, ctx))
+        };
+        #[cfg(not(all(windows, feature = "local_fs", feature = "project-browser")))]
+        let page = {
+            let _ = request;
+            None
+        };
+        return page.ok_or_else(|| {
+            ControlError::new(
+                ErrorCode::TargetStateConflict,
+                "Nenhuma aba do navegador corresponde a esse pedido: ela pode ter sido fechada.",
+            )
+        });
+    }
+    let target_id = target_id
+        .ok_or_else(|| ControlError::new(ErrorCode::InvalidParams, "target_id is required"))?;
     #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
     let found = ctx
         .window_ids()

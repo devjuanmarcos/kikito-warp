@@ -17,6 +17,14 @@ pub(super) struct BrowserExtension {
     pub(super) panel: String,
 }
 
+impl BrowserExtension {
+    /// Claude in Chrome only runs in the side panel of Chrome, Edge or Brave, which WebView2 lacks,
+    /// and refuses to work in a page.
+    pub(super) fn needs_native_side_panel(&self) -> bool {
+        self.id == "fcoeoabgfenejglbffodgkkbkcdhcgfn"
+    }
+}
+
 /// Extensions in the browser data folder with something to open from the toolbar.
 pub(super) fn installed(data_dir: &Path) -> Vec<BrowserExtension> {
     extension_folders(&data_dir.join(EXTENSIONS_DIR))

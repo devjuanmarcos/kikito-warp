@@ -11,6 +11,7 @@ use pathfinder_geometry::vector::vec2f;
 use project_browser::{
     BrowserTabId, ProjectId, RuntimeBinding, SessionOwner, StoredSession, StoredTab,
 };
+use uuid::Uuid;
 use warp_core::ui::Icon;
 use warp_core::ui::theme::{Fill, WarpTheme};
 use warpui::clipboard::ClipboardContent;
@@ -136,8 +137,43 @@ pub(crate) enum BrowserAction {
 /// Share of the page area kept by the page when an extension panel opens beside it.
 const PANEL_PAGE_RATIO: f32 = 0.68;
 
+/// Size of a page loaded before the pane was ever laid out, a common laptop screen.
+const UNSHOWN_PAGE: (f32, f32) = (1280., 800.);
+
 /// Closed tabs each pane remembers for reopening.
 const CLOSED_TABS: usize = 50;
+
+/// An address on its way to becoming a tab.
+struct NewTab {
+    owner: SessionOwner,
+    url: String,
+    /// Loads the page off screen and leaves the selected tab, group and focus alone.
+    background: bool,
+    /// Name the caller uses to ask for the page later.
+    request: Option<Uuid>,
+}
+
+/// What became of a tab opened with a `request`.
+enum RequestedTab {
+    Opening,
+    Open(BrowserTabId),
+    Failed(String),
+}
+
+/// How an agent names a page.
+pub(crate) enum PageSelector {
+    Target(String),
+    Request(Uuid),
+}
+
+/// The page of a tab, for the agent that works on it.
+pub(crate) struct AgentPage {
+    /// `None` while the page is still being created.
+    pub(crate) target_id: Option<String>,
+    /// The terminal whose group the tab is in; `None` for the user's own tabs.
+    pub(crate) terminal_session: Option<Uuid>,
+    pub(crate) error: Option<String>,
+}
 
 struct ExtensionPanel {
     extension: BrowserExtension,
@@ -176,9 +212,10 @@ pub(crate) struct BrowserView {
     content_focused: bool,
     /// The coordinator accepts one metadata write at a time; the latest user intent waits here.
     queued: Option<BrowserAction>,
-    /// Addresses to open once the coordinator is free. Kept apart from `queued`, so neither a click
-    /// nor another agent discards one.
-    queued_addresses: VecDeque<(SessionOwner, String)>,
+    /// Tabs to open once the coordinator is free. Kept apart from `queued`, so neither a click nor
+    /// another agent discards one.
+    queued_tabs: VecDeque<NewTab>,
+    requested: HashMap<Uuid, RequestedTab>,
     /// Tabs still to close; each close is its own metadata write.
     closing: VecDeque<BrowserTabId>,
     /// Group and address of the tabs the user closed, latest last.
@@ -264,7 +301,8 @@ impl BrowserView {
             on_screen: true,
             content_focused: false,
             queued: None,
-            queued_addresses: VecDeque::new(),
+            queued_tabs: VecDeque::new(),
+            requested: HashMap::new(),
             closing: VecDeque::new(),
             closed: Vec::new(),
             window_id: ctx.window_id(),
@@ -306,7 +344,7 @@ impl BrowserView {
             self.on_coordinator_changed(ctx);
         } else {
             self.queued = None;
-            self.queued_addresses.clear();
+            self.queued_tabs.clear();
             self.closing.clear();
             if !self.other_presenter_attached(ctx) {
                 self.hide_pages(ctx);
@@ -322,11 +360,7 @@ impl BrowserView {
         if self.attached.is_none() {
             return;
         }
-        if on_screen {
-            self.sync_page_visibility(ctx);
-        } else {
-            self.hide_pages(ctx);
-        }
+        self.sync_page_visibility(ctx);
     }
 
     /// Another attached pane, in any window, already presents this project's pages.
@@ -464,10 +498,11 @@ impl BrowserView {
             self.handle_browser_action(&action, ctx);
         }
         self.close_queued_tabs(ctx);
+        self.queue_new_windows(ctx);
         if !self.coordinator.as_ref(ctx).is_saving_metadata()
-            && let Some((owner, url)) = self.queued_addresses.pop_front()
+            && let Some(tab) = self.queued_tabs.pop_front()
         {
-            self.open_tab(owner, &url, ctx);
+            self.create_tab(tab, ctx);
         }
         self.ensure_selected_page(false, ctx);
         self.open_pending_panels(ctx);
@@ -509,7 +544,15 @@ impl BrowserView {
                 Some(bounds) if visible && !page.is_visible() => page.set_bounds(bounds),
                 Some(_) | None => Ok(()),
             };
-            if let Err(error) = resized.and_then(|()| page.set_visible(visible)) {
+            let awake = !visible && self.coordinator.as_ref(ctx).is_tab_awake(tab);
+            let shown = resized.and_then(|()| {
+                if awake {
+                    page.run_off_screen()
+                } else {
+                    page.set_visible(visible)
+                }
+            });
+            if let Err(error) = shown {
                 self.error = Some(error.to_string());
             } else if page.awaits_first_frame() {
                 self.coordinator.update(ctx, |coordinator, ctx| {
@@ -552,20 +595,142 @@ impl BrowserView {
         }
     }
 
-    /// Opens a new tab for omnibox-style input: a URL, or text sent to the search engine. The tab
-    /// goes to `terminal_session`'s tab group (the user's own group when `None`), which is shown.
-    /// Brings the tab of a DevTools target to the front of this browser.
-    pub(crate) fn select_target(&mut self, target_id: &str, ctx: &mut ViewContext<Self>) -> bool {
-        let found = self.sessions(ctx).into_iter().find_map(|session| {
+    fn tab_of_target(
+        &self,
+        target_id: &str,
+        app: &AppContext,
+    ) -> Option<(SessionOwner, BrowserTabId)> {
+        self.sessions(app).into_iter().find_map(|session| {
             let tab = session.tabs.iter().find(|tab| {
                 self.coordinator
-                    .as_ref(ctx)
-                    .native_page(tab.id, ctx)
+                    .as_ref(app)
+                    .native_page(tab.id, app)
                     .is_some_and(|(binding, _)| binding.target_id() == target_id)
             })?;
             Some((session.owner, tab.id))
-        });
-        let Some((owner, tab)) = found else {
+        })
+    }
+
+    /// Keeps the page `selector` names running off screen, creating it again if it was released.
+    /// `None` when this browser has no such tab.
+    pub(crate) fn wake_page(
+        &mut self,
+        selector: &PageSelector,
+        ctx: &mut ViewContext<Self>,
+    ) -> Option<AgentPage> {
+        let (owner, tab) = match selector {
+            PageSelector::Target(target_id) => self.tab_of_target(target_id, ctx)?,
+            PageSelector::Request(request) => match self.requested.get(request)? {
+                RequestedTab::Opening => {
+                    return Some(AgentPage {
+                        target_id: None,
+                        terminal_session: None,
+                        error: None,
+                    });
+                }
+                RequestedTab::Failed(error) => {
+                    return Some(AgentPage {
+                        target_id: None,
+                        terminal_session: None,
+                        error: Some(error.clone()),
+                    });
+                }
+                RequestedTab::Open(tab) => {
+                    let tab = *tab;
+                    (self.find_tab(tab, ctx)?.0, tab)
+                }
+            },
+        };
+        self.coordinator
+            .update(ctx, |coordinator, ctx| coordinator.keep_tab_awake(tab, ctx));
+        self.ensure_native_page(tab, false, ctx);
+        let coordinator = self.coordinator.as_ref(ctx);
+        Some(AgentPage {
+            target_id: coordinator
+                .native_page(tab, ctx)
+                .map(|(binding, _)| binding.target_id().to_owned()),
+            terminal_session: owner.terminal_session_id,
+            error: coordinator.native_page_error(tab).map(str::to_owned),
+        })
+    }
+
+    /// Opens the new windows this project's pages asked for as tabs next to them.
+    fn queue_new_windows(&mut self, ctx: &mut ViewContext<Self>) {
+        let owners: HashMap<_, _> = self
+            .sessions(ctx)
+            .into_iter()
+            .flat_map(|session| {
+                session
+                    .tabs
+                    .into_iter()
+                    .map(move |tab| (tab.id, session.owner))
+            })
+            .collect();
+        let tabs = owners.keys().copied().collect();
+        let asked = self
+            .coordinator
+            .update(ctx, |coordinator, _| coordinator.take_new_windows(&tabs));
+        for (opener, url) in asked {
+            let Some(owner) = owners.get(&opener) else {
+                continue;
+            };
+            // Only a page the user is looking at may change what is on screen.
+            let shown =
+                self.on_screen && *owner == self.owner && self.visible_tabs(ctx).contains(&opener);
+            self.queued_tabs.push_back(NewTab {
+                owner: *owner,
+                url,
+                background: !shown,
+                request: None,
+            });
+        }
+    }
+
+    /// Opens omnibox-style input in a tab of `terminal_session`'s group without showing it.
+    pub(crate) fn open_in_background(
+        &mut self,
+        text: &str,
+        terminal_session: Option<Uuid>,
+        request: Option<Uuid>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let engine = *BrowserSettings::as_ref(ctx).search_engine;
+        let Some(url) = project_browser::omnibox::address(text, engine.omnibox_id()) else {
+            if let Some(request) = request {
+                let error = format!("Endereço inválido: {text}");
+                self.requested.insert(request, RequestedTab::Failed(error));
+            }
+            return;
+        };
+        if let Some(request) = request {
+            self.requested.insert(request, RequestedTab::Opening);
+        }
+        self.queue_tab(
+            NewTab {
+                owner: SessionOwner {
+                    project_id: self.owner.project_id,
+                    terminal_session_id: terminal_session,
+                },
+                url: url.to_string(),
+                background: true,
+                request,
+            },
+            ctx,
+        );
+    }
+
+    /// Opens `tab` now, or after the tabs already waiting for the coordinator.
+    fn queue_tab(&mut self, tab: NewTab, ctx: &mut ViewContext<Self>) {
+        if self.coordinator.as_ref(ctx).is_saving_metadata() || !self.queued_tabs.is_empty() {
+            self.queued_tabs.push_back(tab);
+        } else {
+            self.create_tab(tab, ctx);
+        }
+    }
+
+    /// Brings the tab of a DevTools target to the front of this browser.
+    pub(crate) fn select_target(&mut self, target_id: &str, ctx: &mut ViewContext<Self>) -> bool {
+        let Some((owner, tab)) = self.tab_of_target(target_id, ctx) else {
             return false;
         };
         if owner != self.owner {
@@ -575,10 +740,12 @@ impl BrowserView {
         true
     }
 
+    /// Opens a new tab for omnibox-style input: a URL, or text sent to the search engine. The tab
+    /// goes to `terminal_session`'s tab group (the user's own group when `None`), which is shown.
     pub(crate) fn open_address(
         &mut self,
         text: &str,
-        terminal_session: Option<uuid::Uuid>,
+        terminal_session: Option<Uuid>,
         ctx: &mut ViewContext<Self>,
     ) {
         let owner = SessionOwner {
@@ -592,13 +759,15 @@ impl BrowserView {
         }
         let engine = *BrowserSettings::as_ref(ctx).search_engine;
         match project_browser::omnibox::address(text, engine.omnibox_id()) {
-            Some(url)
-                if self.coordinator.as_ref(ctx).is_saving_metadata()
-                    || !self.queued_addresses.is_empty() =>
-            {
-                self.queued_addresses.push_back((owner, url.to_string()));
-            }
-            Some(url) => self.open_tab(owner, url.as_str(), ctx),
+            Some(url) => self.queue_tab(
+                NewTab {
+                    owner,
+                    url: url.to_string(),
+                    background: false,
+                    request: None,
+                },
+                ctx,
+            ),
             None => {
                 self.error = Some(format!("Endereço inválido: {text}"));
                 ctx.notify();
@@ -608,26 +777,66 @@ impl BrowserView {
 
     /// A tab the user opens becomes the selected one; the model only selects the first tab.
     fn open_tab(&mut self, owner: SessionOwner, url: &str, ctx: &mut ViewContext<Self>) {
+        self.create_tab(
+            NewTab {
+                owner,
+                url: url.to_owned(),
+                background: false,
+                request: None,
+            },
+            ctx,
+        );
+    }
+
+    fn create_tab(&mut self, tab: NewTab, ctx: &mut ViewContext<Self>) {
+        let NewTab {
+            owner,
+            url,
+            background,
+            request,
+        } = tab;
         let pending = self.coordinator.update(ctx, |coordinator, ctx| {
-            coordinator.open_project_tab(owner, url, ctx)
+            coordinator.open_project_tab(owner, &url, ctx)
         });
         match pending {
             Ok(operation) => {
-                ctx.spawn(async move { operation.wait().await }, |me, result, ctx| {
-                    match result {
-                        Ok(tab) => {
-                            me.handle_browser_action(&BrowserAction::SelectTab(tab), ctx);
-                            me.content_focused = false;
-                            ctx.focus(&me.omnibox);
+                ctx.spawn(
+                    async move { operation.wait().await },
+                    move |me, result, ctx| {
+                        match result {
+                            Ok(tab) if background => {
+                                if let Some(request) = request {
+                                    me.requested.insert(request, RequestedTab::Open(tab));
+                                }
+                                me.coordinator.update(ctx, |coordinator, ctx| {
+                                    coordinator.keep_tab_awake(tab, ctx)
+                                });
+                                me.ensure_native_page(tab, true, ctx);
+                            }
+                            Ok(tab) => {
+                                me.handle_browser_action(&BrowserAction::SelectTab(tab), ctx);
+                                me.content_focused = false;
+                                ctx.focus(&me.omnibox);
+                            }
+                            Err(error) => me.tab_failed(request, error),
                         }
-                        Err(error) => me.error = Some(error),
-                    }
-                    ctx.notify();
-                });
+                        ctx.notify();
+                    },
+                );
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => self.tab_failed(request, error),
         }
         ctx.notify();
+    }
+
+    /// Tells whoever asked for the tab: the agent that named it, or the user on screen.
+    fn tab_failed(&mut self, request: Option<Uuid>, error: String) {
+        match request {
+            Some(request) => {
+                self.requested.insert(request, RequestedTab::Failed(error));
+            }
+            None => self.error = Some(error),
+        }
     }
 
     /// The tab showing `extension`'s panel for `tab`, which may be that very tab.
@@ -666,6 +875,15 @@ impl BrowserView {
         };
         if let Some(panel) = self.panel_beside(anchor, &extension) {
             self.handle_browser_action(&BrowserAction::CloseTab(panel), ctx);
+            return;
+        }
+        if extension.needs_native_side_panel() {
+            self.error = Some(format!(
+                "{} só funciona no Chrome, no Edge ou no Brave. Aqui, peça ao Claude no terminal: \
+                 ele controla este navegador pelas ferramentas do Kikito.",
+                extension.name
+            ));
+            ctx.notify();
             return;
         }
         // Another extension's panel is no page to attach to; use the page it belongs to.
@@ -778,7 +996,7 @@ impl BrowserView {
         let area = ctx.element_position_by_id(self.page_area_id.as_str());
         let bounds = self
             .page_bounds(tab, area, ctx)
-            .unwrap_or_else(|| RectF::new(vec2f(0., 0.), vec2f(800., 600.)));
+            .unwrap_or_else(|| RectF::new(vec2f(0., 0.), vec2f(UNSHOWN_PAGE.0, UNSHOWN_PAGE.1)));
         let window = ctx.window_id();
         let result = self.coordinator.update(ctx, |coordinator, ctx| {
             coordinator.request_native_page(tab, window, bounds, ctx)
@@ -789,6 +1007,19 @@ impl BrowserView {
     fn ensure_selected_page(&mut self, retry: bool, ctx: &mut ViewContext<Self>) {
         for tab in self.visible_tabs(ctx) {
             self.ensure_native_page(tab, retry, ctx);
+        }
+        let coordinator = self.coordinator.as_ref(ctx);
+        let awake: Vec<_> = self
+            .sessions(ctx)
+            .into_iter()
+            .flat_map(|session| session.tabs)
+            .map(|tab| tab.id)
+            .filter(|tab| {
+                coordinator.is_tab_awake(*tab) && coordinator.native_page(*tab, ctx).is_none()
+            })
+            .collect();
+        for tab in awake {
+            self.ensure_native_page(tab, false, ctx);
         }
     }
 

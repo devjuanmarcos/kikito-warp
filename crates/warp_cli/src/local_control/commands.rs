@@ -142,7 +142,9 @@ pub(super) fn run_surface_command(
                 args.target,
                 ActionKind::SurfaceBrowserSelect,
                 BrowserSelectParams {
-                    target_id: args.target_id,
+                    target_id: Some(args.target_id),
+                    request: None,
+                    background: false,
                 },
                 output_format,
             ),

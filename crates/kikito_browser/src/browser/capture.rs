@@ -9,44 +9,43 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use image::{ImageFormat, RgbaImage, imageops};
 use serde_json::{Value, json};
 
-use super::{Session, has_element, is_external, locate_element, session, target_expression};
+use super::{
+    Session, has_element, is_external, locate_element, pages, screen, session, target_expression,
+};
 use crate::tools::{Content, RichResult, flag};
 
 /// Tallest full-page capture, in device pixels; longer pages are scaled down to fit.
 const MAX_CAPTURE_HEIGHT: u32 = 8000;
 const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a page takes to lay itself out for another screen size.
-const LAYOUT_WAIT: Duration = Duration::from_millis(400);
+pub(super) const LAYOUT_WAIT: Duration = Duration::from_millis(400);
 
 fn is_visible(session: &mut Session) -> Result<bool, String> {
     Ok(session.eval("document.visibilityState")? == json!("visible"))
 }
 
-/// Chromium paints only the visible tab, so a capture of a hidden one never completes.
+/// Chromium only paints pages that run as visible, so a capture of a sleeping one never completes.
+/// Kikito can run them so without showing them.
 fn ensure_visible(session: &mut Session, arguments: &Value) -> Result<(), String> {
     if is_visible(session)? {
         return Ok(());
     }
-    let selected = if is_external(arguments) {
+    let woken = if is_external(arguments) {
         session.call("Page.bringToFront", json!({})).map(|_| ())
     } else {
-        crate::kikito::action(&json!({
-            "action": "surface.browser.select",
-            "params": { "target_id": session.target.id },
-        }))
-        .map(|_| ())
+        pages::wake_again(&session.target.id)
     };
     let deadline = Instant::now() + Duration::from_secs(3);
-    while selected.is_ok() && Instant::now() < deadline {
+    while woken.is_ok() && Instant::now() < deadline {
         if is_visible(session)? {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(150));
     }
     Err(format!(
-        "a página está em uma aba de fundo e não é desenhada, então não dá para capturá-la. Peça ao \
-         usuário para trazer a aba para a frente, ou use browser_open, que abre uma aba visível.{}",
-        selected
+        "a página está parada em segundo plano e não acordou, então não dá para capturá-la. Tente \
+         de novo, ou mostre a aba ao usuário com browser_show.{}",
+        woken
             .err()
             .map(|error| format!(" Motivo: {error}"))
             .unwrap_or_default()
@@ -182,7 +181,7 @@ fn crop_area(
 }
 
 /// The screen to simulate, or `None` for the tab's own size.
-fn screen(arguments: &Value) -> Result<Option<(u64, u64, bool)>, String> {
+fn simulated_screen(arguments: &Value) -> Result<Option<(u64, u64, bool)>, String> {
     let mobile = flag(arguments, "mobile");
     let (width, height) = (arguments["width"].as_u64(), arguments["height"].as_u64());
     let (width, height) = match (width, height, mobile) {
@@ -197,14 +196,65 @@ fn screen(arguments: &Value) -> Result<Option<(u64, u64, bool)>, String> {
     Ok(Some((width, height, mobile)))
 }
 
+/// Most widths captured in one call; each is an image the agent has to look at.
+const MAX_WIDTHS: usize = 6;
+/// Widths below this are phones, the usual breakpoint for them.
+const PHONE_BELOW: u64 = 640;
+
+/// The screens to capture, one image each.
+fn screens(arguments: &Value) -> Result<Vec<Option<(u64, u64, bool)>>, String> {
+    let Some(widths) = arguments["widths"].as_array() else {
+        return Ok(vec![simulated_screen(arguments)?]);
+    };
+    if widths.is_empty() || widths.len() > MAX_WIDTHS {
+        return Err(format!("widths aceita de 1 a {MAX_WIDTHS} larguras"));
+    }
+    widths
+        .iter()
+        .map(|width| {
+            let mobile = width.as_u64().is_some_and(|width| width < PHONE_BELOW);
+            simulated_screen(&json!({
+                "width": width,
+                "height": arguments["height"],
+                "mobile": mobile,
+            }))
+        })
+        .collect()
+}
+
 pub(crate) fn screenshot(arguments: &Value) -> RichResult {
-    let screen = screen(arguments)?;
-    let full_page = flag(arguments, "full_page");
-    if full_page && has_element(arguments) {
-        return Err("use full_page ou um elemento (ref, selector), não os dois".to_owned());
+    let screens = screens(arguments)?;
+    if flag(arguments, "full_page") && has_element(arguments) {
+        return Err("use full_page ou um elemento (ref, label, selector), não os dois".to_owned());
     }
     let mut session = session(arguments)?;
     ensure_visible(&mut session, arguments)?;
+    let mut contents = Vec::new();
+    let mut failure = None;
+    for screen in &screens {
+        match capture(&mut session, arguments, *screen) {
+            Ok(captured) => contents.extend(captured),
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+    }
+    if screens.iter().any(Option::is_some) {
+        let _ = session.call("Emulation.clearDeviceMetricsOverride", json!({}));
+        screen::restore(&session.target.id);
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(contents),
+    }
+}
+
+fn capture(
+    session: &mut Session,
+    arguments: &Value,
+    screen: Option<(u64, u64, bool)>,
+) -> RichResult {
     if let Some((width, height, mobile)) = screen {
         session.call(
             "Emulation.setDeviceMetricsOverride",
@@ -212,17 +262,13 @@ pub(crate) fn screenshot(arguments: &Value) -> RichResult {
         )?;
         thread::sleep(LAYOUT_WAIT);
     }
-    let captured = if full_page {
-        capture_full_page(&mut session)
+    let (image, cut) = if flag(arguments, "full_page") {
+        capture_full_page(session)?
     } else if has_element(arguments) {
-        target_expression(arguments).and_then(|element| capture_element(&mut session, &element))
+        capture_element(session, &target_expression(arguments)?)?
     } else {
-        capture_viewport(&mut session).map(|image| (image, false))
+        (capture_viewport(session)?, false)
     };
-    if screen.is_some() {
-        let _ = session.call("Emulation.clearDeviceMetricsOverride", json!({}));
-    }
-    let (image, cut) = captured?;
     let mut png = Vec::new();
     image
         .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)

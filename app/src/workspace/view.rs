@@ -4727,30 +4727,16 @@ impl Workspace {
         };
         // One presenter per project: a native page belongs to the window that created it. Panes
         // kept only for undo-close have no locator and do not count.
-        let current_window = ctx.window_id();
-        for window in ctx.window_ids().collect::<Vec<_>>() {
-            let open = ctx
-                .views_of_type::<BrowserView>(window)
-                .into_iter()
-                .flatten()
-                .find_map(|view| {
-                    let browser = view.as_ref(ctx);
-                    (browser.project() == project_id)
-                        .then(|| browser.locator())
-                        .flatten()
-                        .map(|locator| (view.clone(), locator))
-                });
-            if let Some((view, locator)) = open {
-                if window == current_window {
-                    self.focus_pane(locator, ctx);
-                }
-                if let Some(address) = address {
-                    view.update(ctx, |view, ctx| {
-                        view.open_address(address, terminal_session, ctx)
-                    });
-                }
-                return;
+        if let Some((window, view, locator)) = Self::attached_browser(project_id, ctx) {
+            if window == ctx.window_id() {
+                self.focus_pane(locator, ctx);
             }
+            if let Some(address) = address {
+                view.update(ctx, |view, ctx| {
+                    view.open_address(address, terminal_session, ctx)
+                });
+            }
+            return;
         }
         // New tabs join the selected project.
         if self.local_workspace.as_ref(ctx).selected_project() != Some(owner) {
@@ -4768,6 +4754,107 @@ impl Workspace {
         let pane = BrowserPane::from_view(view, ctx);
         let (index, group) = self.new_tab_index_and_group(ctx);
         self.add_tab_from_existing_pane(Box::new(pane), index, group, ctx);
+    }
+
+    /// The attached browser of `project` and the window it is in.
+    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    fn attached_browser(
+        project: project_browser::ProjectId,
+        app: &AppContext,
+    ) -> Option<(
+        WindowId,
+        ViewHandle<crate::browser::view::BrowserView>,
+        PaneViewLocator,
+    )> {
+        app.window_ids().find_map(|window| {
+            app.views_of_type::<crate::browser::view::BrowserView>(window)
+                .into_iter()
+                .flatten()
+                .find_map(|view| {
+                    let browser = view.as_ref(app);
+                    (browser.project() == project)
+                        .then(|| browser.locator())
+                        .flatten()
+                        .map(|locator| (window, view.clone(), locator))
+                })
+        })
+    }
+
+    /// Opens `address` in the browser of the project `terminal_session` belongs to, without
+    /// changing the project, tab or focus the user is on.
+    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    pub(crate) fn open_local_browser_in_background(
+        &mut self,
+        address: &str,
+        terminal_session: Option<uuid::Uuid>,
+        request: Option<uuid::Uuid>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        use crate::browser::view::BrowserView;
+        use crate::pane_group::BrowserPane;
+
+        let Some(owner) = self.local_browser_project(terminal_session, ctx) else {
+            return;
+        };
+        let Some(name) = self
+            .local_workspace
+            .as_ref(ctx)
+            .project(owner)
+            .map(|project| project.name.clone())
+        else {
+            return;
+        };
+        let Some(project_id) = project_browser::ProjectId::new(owner) else {
+            return;
+        };
+        let view = match Self::attached_browser(project_id, ctx) {
+            Some((_, view, _)) => view,
+            None => {
+                let view =
+                    ctx.add_typed_action_view(|ctx| BrowserView::new(project_id, &name, ctx));
+                let pane = BrowserPane::from_view(view.clone(), ctx);
+                self.add_background_tab(Box::new(pane), owner, ctx);
+                view
+            }
+        };
+        view.update(ctx, |view, ctx| {
+            view.open_in_background(address, terminal_session, request, ctx)
+        });
+    }
+
+    /// Adds a tab to `project` at the end of the bar, leaving the active tab as it is.
+    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    fn add_background_tab(
+        &mut self,
+        pane: Box<dyn AnyPaneContent>,
+        project: crate::local_workspace::model::ProjectId,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let pane_group = self.pane_group_from_pane(pane, ctx);
+        self.tab_mru_order.push(pane_group.id());
+        let tab = TabData::new(pane_group);
+        let workspace_tab_id = tab.workspace_tab_id.clone();
+        self.tabs.push(tab);
+        let active_tab = self.local_workspace.update(ctx, |model, ctx| {
+            let assigned = model
+                .ensure_tab_identity(&workspace_tab_id)
+                .and_then(|tab_id| model.assign_tab(project, tab_id));
+            if let Err(error) = assigned {
+                log::error!("Could not add a background tab to its project: {error:?}");
+            }
+            ctx.notify();
+            model
+                .project(project)
+                .and_then(|project| project.active_tab)
+        });
+        self.persist_local_project_tabs(project, active_tab, ctx);
+        if self.tab_count() == 1 {
+            self.activate_tab_internal(0, ctx);
+        } else {
+            self.sync_browsers_on_screen(ctx);
+        }
+        ctx.dispatch_global_action("workspace:save_app", ());
+        ctx.notify();
     }
 
     /// Opens the API client for the selected local project, reusing the one already open for it.
@@ -18076,13 +18163,11 @@ impl Workspace {
         }
     }
 
-    pub fn add_tab_from_existing_pane(
+    fn pane_group_from_pane(
         &mut self,
         pane: Box<dyn AnyPaneContent>,
-        new_idx: usize,
-        group_id: Option<TabGroupId>,
         ctx: &mut ViewContext<Self>,
-    ) {
+    ) -> ViewHandle<PaneGroup> {
         let new_pane_group = ctx.add_typed_action_view(|ctx| {
             PaneGroup::new_from_existing_pane(
                 pane,
@@ -18097,6 +18182,17 @@ impl Workspace {
         ctx.subscribe_to_view(&new_pane_group, move |me, pane_group, event, ctx| {
             me.handle_file_tree_event(pane_group, event, ctx)
         });
+        new_pane_group
+    }
+
+    pub fn add_tab_from_existing_pane(
+        &mut self,
+        pane: Box<dyn AnyPaneContent>,
+        new_idx: usize,
+        group_id: Option<TabGroupId>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let new_pane_group = self.pane_group_from_pane(pane, ctx);
 
         if self.tab_count() == 0 {
             self.tabs.push(TabData::new(new_pane_group));

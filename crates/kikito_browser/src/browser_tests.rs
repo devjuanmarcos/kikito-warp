@@ -55,40 +55,33 @@ fn page(id: &str, url: &str) -> PageTarget {
 }
 
 #[test]
-fn a_vanished_page_is_an_error_instead_of_the_visible_page() {
+fn a_vanished_page_is_an_error_instead_of_another_page() {
     let pages = [page("a", "https://a.dev/"), page("b", "https://b.dev/")];
-    let chosen = |target_id, remembered| {
-        choose_page(&pages, target_id, remembered).map(|page| page.map(|page| page.id.as_str()))
-    };
-    assert_eq!(chosen(None, None), Ok(None));
-    assert_eq!(chosen(None, Some("b")), Ok(Some("b")));
-    assert_eq!(chosen(Some("a"), Some("gone")), Ok(Some("a")));
-    assert!(
-        chosen(None, Some("gone"))
-            .unwrap_err()
-            .contains("browser_open")
-    );
-    assert!(chosen(Some("gone"), Some("a")).is_err());
+    let chosen = |wanted| choose_page(&pages, wanted).map(|page| page.map(|page| page.id.as_str()));
+    assert_eq!(chosen(None), Ok(None));
+    assert_eq!(chosen(Some("b")), Ok(Some("b")));
+    assert!(chosen(Some("gone")).unwrap_err().contains("browser_open"));
 }
 
 #[test]
-fn the_opened_page_is_told_apart_from_other_new_pages() {
-    let id = |pages: &[PageTarget], query| opened_page(pages, query).map(|page| page.id.clone());
-    let restored = page("restored", "https://old.dev/x");
-    let pages = [
-        restored.clone(),
-        page("mine", "http://localhost:3000/login"),
-    ];
-    assert_eq!(id(&pages, "localhost:3000/login").as_deref(), Some("mine"));
-    assert_eq!(id(&pages, "http://localhost:3000").as_deref(), Some("mine"));
-    assert_eq!(id(&pages, "localhost:4000"), None);
-    let search = [
-        restored,
-        page("mine", "https://duckduckgo.com/?q=p%C3%A3o%20doce"),
-    ];
-    assert_eq!(id(&search, "pão doce").as_deref(), Some("mine"));
-    let twins = [page("1", "https://a.dev/"), page("2", "https://a.dev/")];
-    assert_eq!(id(&twins, "a.dev"), None);
+fn commands_that_reach_other_tabs_are_blocked() {
+    for method in [
+        "Target.closeTarget",
+        "Browser.close",
+        "Storage.getCookies",
+        "Network.getAllCookies",
+        "Fetch.enable",
+        "Page.close",
+    ] {
+        assert!(is_blocked_command(method), "{method}");
+    }
+    for method in [
+        "Emulation.setTimezoneOverride",
+        "Page.printToPDF",
+        "Network.setExtraHTTPHeaders",
+    ] {
+        assert!(!is_blocked_command(method), "{method}");
+    }
 }
 
 #[test]
@@ -244,6 +237,10 @@ fn elements_are_named_by_number_or_escaped_selector() {
         expression(json!({ "selector": "a[title=\"x'y\"]" })).unwrap(),
         r#"__kikito.find(null, "a[title=\"x'y\"]")"#
     );
+    assert_eq!(
+        expression(json!({ "label": "Salvar" })).unwrap(),
+        r#"__kikito.named("Salvar")"#
+    );
     assert!(expression(json!({})).is_err());
 }
 
@@ -251,6 +248,7 @@ fn elements_are_named_by_number_or_escaped_selector() {
 fn a_missing_number_is_not_waited_for() {
     assert!(is_final("__kikito.find(7, null)", "não existe"));
     assert!(!is_final("__kikito.find(null, \"a\")", "nenhum elemento"));
+    assert!(!is_final("__kikito.named(\"a\")", "nenhum elemento"));
     assert!(is_final(
         "__kikito.find(null, \"##\")",
         "'##' is not a valid selector."

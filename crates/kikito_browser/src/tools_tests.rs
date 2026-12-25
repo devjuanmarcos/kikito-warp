@@ -112,3 +112,14 @@ fn unknown_kikito_action_is_rejected_before_connecting() {
     .unwrap();
     assert!(result.unwrap_err().contains("ação desconhecida"));
 }
+
+#[test]
+fn a_batch_checks_every_name_before_running() {
+    for tool in ["docker_exec", "browser_batch", "nao_existe"] {
+        let steps =
+            serde_json::json!({ "steps": [{ "tool": "browser_status" }, { "tool": tool }] });
+        let error = batch(&steps).unwrap_err();
+        assert!(error.starts_with("passo 2"), "{error}");
+    }
+    assert!(batch(&serde_json::json!({ "steps": [] })).is_err());
+}

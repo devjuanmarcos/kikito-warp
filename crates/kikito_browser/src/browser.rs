@@ -8,7 +8,9 @@
 mod capture;
 mod fields;
 mod keys;
+mod pages;
 mod schemas;
+mod screen;
 mod watch;
 
 use std::fs;
@@ -22,6 +24,7 @@ pub(crate) use capture::screenshot;
 pub(crate) use fields::{type_text, upload};
 use reqwest::Url;
 pub(crate) use schemas::*;
+pub(crate) use screen::resize;
 use serde_json::{Value, json};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
@@ -494,24 +497,21 @@ fn truncate_chars(text: &str, limit: usize) -> String {
 /// The page named by `target_id` or the last one used; `None` when the agent has used none yet.
 fn choose_page<'a>(
     pages: &'a [PageTarget],
-    target_id: Option<&str>,
-    remembered: Option<&str>,
+    wanted: Option<&str>,
 ) -> Result<Option<&'a PageTarget>, String> {
-    let Some(wanted) = target_id.or(remembered) else {
+    let Some(wanted) = wanted else {
         return Ok(None);
     };
-    if let Some(page) = pages.iter().find(|page| page.id == wanted) {
-        return Ok(Some(page));
-    }
-    Err(if target_id.is_some() {
-        format!("página {wanted} não encontrada. Veja browser_status.")
-    } else {
-        format!(
-            "a página em que você trabalhava ({wanted}) não existe mais: foi fechada, ou o Kikito \
-             a liberou depois de um tempo oculta. Abra-a de novo com browser_open, ou escolha \
-             outra com target_id (veja browser_status)."
-        )
-    })
+    pages
+        .iter()
+        .find(|page| page.id == wanted)
+        .map(Some)
+        .ok_or_else(|| {
+            format!(
+                "a página {wanted} não existe mais: a aba foi fechada. Abra outra com \
+                 browser_open, ou escolha uma com target_id (veja browser_status)."
+            )
+        })
 }
 
 /// A session for tools that act on the page: its dialogs are answered, its file pickers are kept
@@ -554,24 +554,47 @@ fn is_external(arguments: &Value) -> bool {
         || std::env::var(ENDPOINT_ENV).is_ok_and(|value| !value.is_empty())
 }
 
-/// Connects to the page named by `target_id`, the last page used, or the visible page.
+/// Connects to the page named by `target_id` or the last page used. Another Chromium has no other
+/// users, so there the visible page also serves.
 fn find_session(arguments: &Value) -> Result<Session, String> {
+    let external = is_external(arguments);
     let endpoint = resolve_endpoint(arguments)?;
-    let pages = list_pages(&endpoint)?;
-    if pages.is_empty() {
-        return Err(
-            "O navegador do Kikito não tem nenhuma página aberta. Use browser_open.".to_owned(),
-        );
+    let mut pages = list_pages(&endpoint)?;
+    if pages.is_empty() && external {
+        return Err("Esse navegador não tem nenhuma página aberta.".to_owned());
     }
-    let page = choose_page(
-        &pages,
-        string_arg(arguments, "target_id"),
-        remembered().as_deref(),
-    )?;
+    let mut wanted = string_arg(arguments, "target_id")
+        .map(str::to_owned)
+        .or_else(remembered);
+    let mut reloading = false;
+    if !external {
+        let Some(target) = &wanted else {
+            return Err(
+                "você ainda não abriu nenhuma página. Use browser_open. Para agir numa aba do \
+                 usuário, se ele pediu, passe o target_id dela (veja browser_status)."
+                    .to_owned(),
+            );
+        };
+        if pages.iter().all(|page| page.id != *target)
+            && let Some(revived) = pages::revive(target)
+        {
+            pages = list_pages(&endpoint)?;
+            wanted = Some(revived);
+            reloading = true;
+        }
+    }
+    let page = choose_page(&pages, wanted.as_deref())?;
     if let Some(page) = page {
+        if !external {
+            pages::claim(&page.id)?;
+        }
         remember(&page.id);
         watch::watch(page);
-        return Session::connect(page.clone());
+        let mut session = Session::connect(page.clone())?;
+        if reloading {
+            session.wait_until_loaded(DEFAULT_WAIT);
+        }
+        return Ok(session);
     }
     let mut fallback = None;
     for page in pages {
@@ -600,16 +623,22 @@ fn js_string(text: &str) -> String {
 }
 
 fn has_element(arguments: &Value) -> bool {
-    arguments["ref"].is_i64() || string_arg(arguments, "selector").is_some()
+    arguments["ref"].is_i64()
+        || string_arg(arguments, "selector").is_some()
+        || string_arg(arguments, "label").is_some()
 }
 
-/// JavaScript expression, for [`Session::run`], of the element named by `ref` or `selector`.
+/// JavaScript expression, for [`Session::run`], of the element the arguments name.
 fn target_expression(arguments: &Value) -> Result<String, String> {
-    match (arguments["ref"].as_i64(), string_arg(arguments, "selector")) {
-        (Some(reference), _) => Ok(format!("__kikito.find({reference}, null)")),
-        (None, Some(selector)) => Ok(format!("__kikito.find(null, {})", js_string(selector))),
-        (None, None) => Err("informe ref (de browser_read) ou selector".to_owned()),
+    if let Some(reference) = arguments["ref"].as_i64() {
+        return Ok(format!("__kikito.find({reference}, null)"));
     }
+    if let Some(selector) = string_arg(arguments, "selector") {
+        return Ok(format!("__kikito.find(null, {})", js_string(selector)));
+    }
+    string_arg(arguments, "label")
+        .map(|label| format!("__kikito.named({})", js_string(label)))
+        .ok_or_else(|| "informe ref (de browser_read), label ou selector".to_owned())
 }
 
 // --- Tools ----------------------------------------------------------------------------------
@@ -618,6 +647,7 @@ pub(crate) fn status(arguments: &Value) -> ToolResult {
     let endpoint = resolve_endpoint(arguments)?;
     let pages = list_pages(&endpoint)?;
     let current = remembered();
+    let opened = pages::opened();
     let pages: Vec<Value> = pages
         .iter()
         .map(|page| {
@@ -626,6 +656,7 @@ pub(crate) fn status(arguments: &Value) -> ToolResult {
                 "title": page.title,
                 "url": page.url,
                 "current": current.as_deref() == Some(page.id.as_str()),
+                "opened_by_you": opened.contains(&page.id),
             })
         })
         .collect();
@@ -647,58 +678,6 @@ pub(crate) fn is_local_file(query: &str) -> bool {
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
 }
 
-/// The page opened for `query` among the `new` ones, which may include tabs restored with the
-/// browser or opened by someone else. `None` when no page, or more than one, matches.
-fn opened_page<'a>(new: &'a [PageTarget], query: &str) -> Option<&'a PageTarget> {
-    let query = query.trim();
-    let wanted = Url::parse(&normalize_url(query)).ok();
-    let same_site = |page: &Url| {
-        wanted.as_ref().is_some_and(|wanted| {
-            wanted.host_str().is_some()
-                && page.host_str() == wanted.host_str()
-                && page.port() == wanted.port()
-        })
-    };
-    let same_page = |page: &Url| {
-        same_site(page)
-            && wanted.as_ref().is_some_and(|wanted| {
-                page.path() == wanted.path() && page.query() == wanted.query()
-            })
-    };
-    let search_results = |page: &Url| page.query_pairs().any(|(_, value)| value == query);
-    let matching = |matches: &dyn Fn(&Url) -> bool| -> Vec<&'a PageTarget> {
-        new.iter()
-            .filter(|page| Url::parse(&page.url).is_ok_and(|url| matches(&url)))
-            .collect()
-    };
-    let mut candidates = matching(&|page| same_page(page) || search_results(page));
-    if candidates.is_empty() {
-        // The site may have redirected already.
-        candidates = matching(&same_site);
-    }
-    match candidates.as_slice() {
-        [page] => Some(*page),
-        _ => None,
-    }
-}
-
-/// Kikito brings the tab it opens to the front, which tells it from restored ones.
-fn only_visible(pages: &[PageTarget]) -> Option<&PageTarget> {
-    let mut visible = pages.iter().filter(|page| {
-        Session::connect((*page).clone()).is_ok_and(|mut session| {
-            session.probe().is_ok()
-                && session.eval("document.visibilityState").ok() == Some(json!("visible"))
-        })
-    });
-    let page = visible.next()?;
-    visible.next().is_none().then_some(page)
-}
-
-/// How long the only new page may show another address before it is taken as the opened one.
-const REDIRECT_WAIT: Duration = Duration::from_secs(2);
-/// The same when the browser was just started, which also brings back tabs of the last run.
-const RESTORE_WAIT: Duration = Duration::from_secs(5);
-
 pub(crate) fn open(arguments: &Value) -> ToolResult {
     let url = required_string(arguments, "url")?;
     if is_local_file(url) {
@@ -708,81 +687,64 @@ pub(crate) fn open(arguments: &Value) -> ToolResult {
                 .to_owned(),
         );
     }
-    let known: Option<Vec<String>> = resolve_endpoint(&json!({}))
-        .and_then(|endpoint| list_pages(&endpoint))
-        .map(|pages| pages.into_iter().map(|page| page.id).collect())
-        .ok();
-    let settle = if known.is_some() {
-        REDIRECT_WAIT
+    let target = pages::open(url, &arguments["instance_id"])?;
+    remember(&target);
+    let mut session = find_session(&json!({}))?;
+    if flag(arguments, "show") {
+        pages::show(&target)?;
+    }
+    session.wait_until_loaded(DEFAULT_WAIT);
+    pretty(&session.page_info())
+}
+
+pub(crate) fn show(arguments: &Value) -> ToolResult {
+    let mut session = find_session(arguments)?;
+    if is_external(arguments) {
+        session.call("Page.bringToFront", json!({}))?;
     } else {
-        RESTORE_WAIT
-    };
-    let before = known.unwrap_or_default();
-    let mut action = json!({
-        "action": "surface.browser.open",
-        "params": { "query": url },
-    });
-    // Agents run inside a Kikito terminal; their tabs go to that terminal's group.
-    if let Some(session) = std::env::var("WARP_TERMINAL_SESSION_UUID")
-        .ok()
-        .filter(|session| !session.trim().is_empty())
-    {
-        action["params"]["terminal_session"] = json!(session);
+        pages::show(&session.target.id)?;
     }
-    if let Some(instance) = string_arg(arguments, "instance_id") {
-        action["instance_id"] = json!(instance);
-    }
-    crate::kikito::action(&action)?;
-    let deadline = Instant::now() + DEFAULT_WAIT;
-    let mut first_seen = None;
-    let mut new = Vec::new();
-    while Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(400));
-        let Ok(endpoint) = resolve_endpoint(&json!({})) else {
-            continue;
-        };
-        let Ok(pages) = list_pages(&endpoint) else {
-            continue;
-        };
-        new = pages;
-        new.retain(|page| !before.contains(&page.id));
-        if new.is_empty() {
-            continue;
-        }
-        let first_seen = *first_seen.get_or_insert_with(Instant::now);
-        let page = opened_page(&new, url).or_else(|| {
-            if first_seen.elapsed() < settle {
-                return None;
-            }
-            match new.as_slice() {
-                [page] => Some(page),
-                pages => only_visible(pages),
-            }
-        });
-        if let Some(page) = page.cloned() {
-            watch::watch(&page);
-            remember(&page.id);
-            let mut session = Session::connect(page)?;
-            session.wait_until_loaded(DEFAULT_WAIT);
-            return pretty(&session.page_info());
-        }
-    }
-    if new.is_empty() {
-        return Err(
-            "O Kikito abriu o navegador, mas a página não apareceu no DevTools a tempo. Rode \
-             browser_status em instantes."
-                .to_owned(),
-        );
-    }
-    let candidates: Vec<String> = new
+    pretty(&session.page_info())
+}
+
+/// Commands that reach past the agent's own page, such as the sign-ins of the whole browser, or
+/// leave it waiting for an answer nobody gives.
+fn is_blocked_command(method: &str) -> bool {
+    ["Browser.", "Target.", "Fetch.", "Debugger.", "Storage."]
         .iter()
-        .map(|page| format!("- {} — {} ({})", page.id, page.title, page.url))
-        .collect();
-    Err(format!(
-        "O Kikito abriu a aba, mas mais de uma página nova apareceu e não dá para saber qual é a \
-         sua. Escolha uma e passe target_id nas próximas chamadas:\n{}",
-        candidates.join("\n")
-    ))
+        .any(|domain| method.starts_with(domain))
+        || [
+            "Page.close",
+            "Page.crash",
+            "Page.setInterceptFileChooserDialog",
+            "Network.getCookies",
+            "Network.getAllCookies",
+            "Network.setCookie",
+            "Network.setCookies",
+            "Network.deleteCookies",
+            "Network.clearBrowserCookies",
+            "Network.clearBrowserCache",
+        ]
+        .contains(&method)
+}
+
+pub(crate) fn cdp(arguments: &Value) -> ToolResult {
+    let method = required_string(arguments, "method")?;
+    if is_blocked_command(method) {
+        return Err(format!(
+            "{method} não é aceito: alcança outras abas ou os logins do usuário, ou deixa a página \
+             parada. Para abas, use browser_open e browser_close; para dados da própria página, \
+             browser_eval."
+        ));
+    }
+    let params = match &arguments["params"] {
+        Value::Null => json!({}),
+        params => params.clone(),
+    };
+    let session = session(arguments)?;
+    let watcher = watch::watcher(&session.target.id)
+        .ok_or("a página acabou de fechar; abra outra com browser_open")?;
+    pretty(&watcher.ask(method, params)?)
 }
 
 /// Schemes passed through as typed; anything else is a host, given `http://` when local.
@@ -980,7 +942,10 @@ impl ElementPlace {
 /// Whether waiting cannot make the element of `expression` appear: a number read before, or a
 /// selector that is not valid.
 fn is_final(expression: &str, error: &str) -> bool {
-    is_script_error(error) || !expression.starts_with("__kikito.find(null")
+    is_script_error(error)
+        || !["__kikito.find(null", "__kikito.named("]
+            .iter()
+            .any(|lookup| expression.starts_with(lookup))
 }
 
 /// Waits until the element of `expression` exists.
@@ -1043,7 +1008,7 @@ pub(crate) fn click(arguments: &Value) -> ToolResult {
         (false, Some(x), Some(y)) => Some((x, y)),
         (_, _, _) => {
             return Err(
-                "informe onde clicar: ref (de browser_read), ou selector, ou x e y juntos"
+                "informe onde clicar: ref (de browser_read), label, selector, ou x e y juntos"
                     .to_owned(),
             );
         }
@@ -1302,6 +1267,36 @@ pub(crate) fn is_script_error(error: &str) -> bool {
 }
 
 pub(crate) fn close(arguments: &Value) -> ToolResult {
+    if !flag(arguments, "all") {
+        return close_page(arguments);
+    }
+    let endpoint = resolve_endpoint(arguments)?;
+    let live = list_pages(&endpoint)?;
+    let mut closed = 0;
+    let mut failures = Vec::new();
+    for target in pages::opened() {
+        // Kikito may have released the page of a tab that is still there.
+        let target = if live.iter().any(|page| page.id == target) {
+            target
+        } else if let Some(revived) = pages::revive(&target) {
+            revived
+        } else {
+            pages::forget(&target);
+            continue;
+        };
+        match close_page(&json!({ "target_id": target })) {
+            Ok(_) => closed += 1,
+            Err(error) => failures.push(error),
+        }
+    }
+    if failures.is_empty() {
+        Ok(format!("{closed} aba(s) que você abriu foram fechadas."))
+    } else {
+        Err(format!("{closed} fechada(s). {}", failures.join(" ")))
+    }
+}
+
+fn close_page(arguments: &Value) -> ToolResult {
     let endpoint = resolve_endpoint(arguments)?;
     let mut session = find_session(arguments)?;
     let target = session.target.id.clone();
@@ -1322,6 +1317,7 @@ pub(crate) fn close(arguments: &Value) -> ToolResult {
     while Instant::now() < deadline {
         thread::sleep(Duration::from_millis(250));
         if list_pages(&endpoint).is_ok_and(|pages| pages.iter().all(|page| page.id != target)) {
+            pages::forget(&target);
             return Ok(format!("Aba {target} fechada."));
         }
     }
@@ -1381,7 +1377,11 @@ pub(crate) fn wait(arguments: &Value) -> ToolResult {
     let condition = with_helpers(&condition);
     let mut session = session(arguments)?;
     let deadline = Instant::now() + timeout;
+    let external = is_external(arguments);
     while Instant::now() < deadline {
+        if !external {
+            pages::claim(&session.target.id)?;
+        }
         match session.eval_within(&condition, time_left(deadline)) {
             Ok(Value::Bool(true)) => return pretty(&session.page_info()),
             Err(error) if is_script_error(&error) => {

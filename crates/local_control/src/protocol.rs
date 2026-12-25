@@ -141,6 +141,12 @@ pub struct BrowserOpenParams {
     /// the tab, so an agent's tabs stay apart from the user's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_session: Option<String>,
+    /// Opens the tab without showing it, leaving the user's project, tab and focus alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
+    /// UUID chosen by the caller of a `background` tab, to ask for its page later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,7 +182,14 @@ pub struct EnvironmentRunParams {
 #[serde(deny_unknown_fields)]
 pub struct BrowserSelectParams {
     /// DevTools target of a page open in the project browser.
-    pub target_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    /// The `request` a background tab was opened with, in place of `target_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// Keeps the page running for an agent and reports it, without showing its tab.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
 }
 
 /// Panel of the selected project.

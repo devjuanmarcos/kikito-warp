@@ -63,6 +63,8 @@ pub(super) struct NativeState {
     panels: HashMap<BrowserTabId, BrowserTabId>,
     /// Kept by tab because the page itself is released while hidden and forgets it.
     muted: HashSet<BrowserTabId>,
+    /// Until when the pages agents work on keep running off screen.
+    awake: HashMap<BrowserTabId, Instant>,
     /// When each page last lost its process.
     page_crashes: HashMap<BrowserTabId, Instant>,
     browser_crash: Option<Instant>,
@@ -308,7 +310,7 @@ impl BrowserCoordinator {
                 continue;
             }
             live.insert(binding);
-            if page.is_visible() || page.awaits_first_frame() {
+            if page.is_visible() || page.awaits_first_frame() || page.is_off_screen() {
                 native.hidden_since.remove(binding);
                 native.suspensions.remove(binding);
             } else {
@@ -321,6 +323,38 @@ impl BrowserCoordinator {
         native
             .suspensions
             .retain(|binding, _| live.contains(binding));
+    }
+
+    /// Keeps the page of `tab` running for an agent, even while nothing shows it.
+    pub(crate) fn keep_tab_awake(&mut self, tab: BrowserTabId, ctx: &mut ModelContext<Self>) {
+        let now = Instant::now();
+        self.native.awake.insert(tab, now + lifecycle::AGENT_LEASE);
+        self.schedule_page_lifecycle(now, lifecycle::AGENT_LEASE, ctx);
+        ctx.notify();
+    }
+
+    pub(crate) fn is_tab_awake(&self, tab: BrowserTabId) -> bool {
+        self.native
+            .awake
+            .get(&tab)
+            .is_some_and(|until| *until > Instant::now())
+    }
+
+    fn end_agent_leases(&mut self, now: Instant, ctx: &AppContext) {
+        let ended: Vec<_> = self
+            .native
+            .awake
+            .extract_if(|_, until| *until <= now)
+            .map(|(tab, _)| tab)
+            .collect();
+        for tab in ended {
+            if let Some((_, page)) = self.native_page(tab, ctx)
+                && page.is_off_screen()
+                && let Err(error) = page.set_visible(false)
+            {
+                log::warn!("Idle agent page could not be hidden: {error:#}");
+            }
+        }
     }
 
     fn schedule_page_lifecycle(
@@ -378,6 +412,10 @@ impl BrowserCoordinator {
     /// Runs only from a timer, outside any view update, because it reads the browser views.
     fn run_page_lifecycle(&mut self, ctx: &mut ModelContext<Self>) {
         let now = Instant::now();
+        self.end_agent_leases(now, ctx);
+        if let Some(until) = self.native.awake.values().min().copied() {
+            self.schedule_page_lifecycle(now, until.saturating_duration_since(now), ctx);
+        }
         self.observe_page_visibility(now);
         let active = self.active_browser_projects(ctx);
         let (Some(runtime), Ok(model)) = (&self.native.runtime, &self.state) else {

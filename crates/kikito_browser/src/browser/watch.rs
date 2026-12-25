@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Error, Message};
 
-use super::{PageTarget, truncate_chars};
+use super::{PageTarget, screen, truncate_chars};
 
 const MAX_CONSOLE_ENTRIES: usize = 1000;
 const MAX_REQUESTS: usize = 500;
@@ -25,7 +25,7 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// A command to run on the watcher's own connection: the browser only gives a response body to
 /// the connection that saw the response.
 struct Question {
-    method: &'static str,
+    method: String,
     params: Value,
     answer: Sender<Result<Value, String>>,
 }
@@ -96,7 +96,9 @@ fn record(
         ("Runtime.enable", json!({})),
         ("Log.enable", json!({})),
         ("Network.enable", json!({})),
-    ];
+    ]
+    .into_iter()
+    .chain(screen::commands(&page.id));
     let mut next_id = 0;
     for (method, params) in commands {
         next_id += 1;
@@ -177,13 +179,14 @@ impl Watcher {
             .unwrap_or_default()
     }
 
-    fn ask(&self, method: &'static str, params: Value) -> Result<Value, String> {
+    /// Runs a command on the watcher's own connection, so what it sets lasts as long as the watcher.
+    pub(crate) fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
         let (answer, answered) = channel();
         self.questions
             .lock()
             .map_err(|err| err.to_string())?
             .send(Question {
-                method,
+                method: method.to_owned(),
                 params,
                 answer,
             })

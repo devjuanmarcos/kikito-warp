@@ -29,6 +29,7 @@ fn claude_opens_its_undeclared_side_panel_under_its_store_id() {
         &["sidepanel.html", "icon-128.png"],
     );
     let folder = data.path().join(EXTENSIONS_DIR).join("claude");
+    assert!(installed(data.path())[0].needs_native_side_panel());
     assert_eq!(
         installed(data.path()),
         vec![BrowserExtension {
@@ -57,4 +58,5 @@ fn popups_are_offered_and_extensions_without_a_page_are_not() {
     assert_eq!(extensions[0].name, "popup");
     assert_eq!(extensions[0].panel, "popup.html");
     assert_eq!(extensions[0].icon, None);
+    assert!(!extensions[0].needs_native_side_panel());
 }

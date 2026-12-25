@@ -274,9 +274,14 @@ fn params_example(spec: ActionParameterSpec) -> Value {
         }
         ActionParameterSpec::BrowserOpen => json!({
             "query": "opcional: URL ou busca",
-            "terminal_session": "opcional: UUID da sessão de terminal (WARP_TERMINAL_SESSION_UUID)"
+            "terminal_session": "opcional: UUID da sessão de terminal (WARP_TERMINAL_SESSION_UUID)",
+            "background": "opcional: true abre sem mostrar",
+            "request": "opcional: UUID seu, para pedir a página depois"
         }),
-        ActionParameterSpec::BrowserSelect => json!({ "target_id": "id de browser_status" }),
+        ActionParameterSpec::BrowserSelect => json!({
+            "target_id": "id de browser_status",
+            "background": "opcional: true mantém a página ativa sem mostrar"
+        }),
         ActionParameterSpec::EnvironmentRun => json!({
             "operation": "status|start|stop|logs|restart",
             "project": "C:/pasta/do/projeto",

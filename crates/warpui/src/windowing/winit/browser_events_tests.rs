@@ -45,6 +45,7 @@ fn requested_navigation_does_not_treat_old_title_or_loading_as_a_new_document() 
         latest: Ok(BrowserNavigationState::default()),
         wake,
         awaiting_source: true,
+        new_windows: VecDeque::new(),
     };
     mailbox.note_document_event(DocumentEvent::Title);
     mailbox.note_document_event(DocumentEvent::Other);
@@ -70,6 +71,7 @@ fn a_dead_process_is_reported_with_the_last_known_document() {
         latest: Err("lost".into()),
         wake,
         awaiting_source: false,
+        new_windows: VecDeque::new(),
     };
     mailbox.publish_failure(COREWEBVIEW2_PROCESS_FAILED_KIND(6));
     assert!(mailbox.latest.is_err());
@@ -77,4 +79,14 @@ fn a_dead_process_is_reported_with_the_last_known_document() {
     let state = mailbox.latest.unwrap();
     assert_eq!(state.failure, Some(BrowserProcessFailure::Renderer));
     assert_eq!(state.url, "https://saved.example/");
+}
+
+#[test]
+fn only_web_addresses_open_as_tabs() {
+    assert!(opens_as_tab("https://claude.ai/chrome/installed"));
+    assert!(opens_as_tab("HTTP://localhost:3000/"));
+    assert!(!opens_as_tab("about:blank"));
+    assert!(!opens_as_tab("blob:https://site.example/1"));
+    assert!(!opens_as_tab("javascript:alert(1)"));
+    assert!(!opens_as_tab(""));
 }

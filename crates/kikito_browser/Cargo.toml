@@ -26,6 +26,7 @@ reqwest.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

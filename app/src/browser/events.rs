@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use project_browser::{BrowserTabId, RuntimeBinding};
@@ -19,6 +19,8 @@ pub(super) struct NavigationState {
     document_errors: HashMap<RuntimeBinding, String>,
     /// Pages that asked to close while other metadata was being saved.
     close_requests: VecDeque<RuntimeBinding>,
+    /// Tabs and addresses of the new windows pages asked for, until a browser pane opens them.
+    new_windows: Vec<(BrowserTabId, String)>,
 }
 
 impl NavigationState {
@@ -93,9 +95,16 @@ impl BrowserCoordinator {
             while let Some(event) = observer.next().await {
                 let Some(mut app) = app.upgrade() else { break };
                 let binding = identity.clone();
+                let new_windows = observer.take_new_windows();
                 let accepted = app.update(|ctx| {
                     coordinator.upgrade(ctx).is_some_and(|handle| {
                         handle.update(ctx, |coordinator, ctx| {
+                            let tab = binding.tab_id();
+                            coordinator
+                                .native
+                                .navigation
+                                .new_windows
+                                .extend(new_windows.into_iter().map(|address| (tab, address)));
                             coordinator.receive_native_navigation(binding, event, ctx)
                         })
                     })
@@ -157,6 +166,18 @@ impl BrowserCoordinator {
         self.flush_document_updates(ctx);
         ctx.notify();
         true
+    }
+
+    /// The new windows asked for by the pages of `tabs`, with the tab that asked.
+    pub(crate) fn take_new_windows(
+        &mut self,
+        tabs: &HashSet<BrowserTabId>,
+    ) -> Vec<(BrowserTabId, String)> {
+        let (taken, kept) = std::mem::take(&mut self.native.navigation.new_windows)
+            .into_iter()
+            .partition(|(tab, _)| tabs.contains(tab));
+        self.native.navigation.new_windows = kept;
+        taken
     }
 
     fn close_requesting_tab(&mut self, tab: BrowserTabId, ctx: &mut ModelContext<Self>) {
