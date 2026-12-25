@@ -252,6 +252,24 @@ fn the_limit_keeps_the_newest_and_the_total() {
 }
 
 #[test]
+fn the_conversations_of_several_accounts_come_together() {
+    let (usual, work) = (Folder::new(), Folder::new());
+    usual.write("-loja/a.jsonl", &[person("1", 1, "porta")]);
+    usual.write("-loja/b.jsonl", &[person("2", 3, "porta")]);
+    work.write("-loja/c.jsonl", &[person("3", 2, "porta")]);
+    let mut archive = Archive::load(usual.root.path().join("busca"));
+    let results = [&usual, &work].map(|folder| {
+        archive.refresh(&folder.claude()).unwrap();
+        archive.search(&folder.claude(), "porta", 50, |_| true)
+    });
+
+    let joined = Results::join(results, 2);
+    assert_eq!(sessions(&joined), ["b", "c"]);
+    assert_eq!(joined.total, 3);
+    assert_eq!(joined.conversations[1].claude, work.claude());
+}
+
+#[test]
 fn a_deleted_conversation_is_no_longer_found() {
     let folder = Folder::new();
     folder.write("-loja/a.jsonl", &[person("1", 1, "porta")]);

@@ -1,9 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
-use kikito_conversation::{Row, Tokens, Total};
+use kikito_conversation::{Account, Row, Tokens, Total};
 
-use super::{Period, ProjectFolder, amount, cost_label, dollars, summarize};
+use super::{Filter, Period, ProjectFolder, ProjectId, amount, cost_label, dollars, summarize};
 use crate::containers::Scope;
 
 fn day(day: u32) -> NaiveDate {
@@ -12,6 +12,7 @@ fn day(day: u32) -> NaiveDate {
 
 fn row(on: u32, folder: &str, session: &str, cost: f64) -> Row {
     Row {
+        claude: PathBuf::from("/casa/.claude"),
         day: day(on),
         folder: PathBuf::from(folder),
         session: session.to_owned(),
@@ -20,6 +21,15 @@ fn row(on: u32, folder: &str, session: &str, cost: f64) -> Row {
         requests: 1,
         tokens: Tokens::default(),
         cost: Some(cost),
+    }
+}
+
+fn filter(project: Option<ProjectId>, scope: Scope, period: Period) -> Filter<'static> {
+    Filter {
+        account: None,
+        project,
+        scope,
+        period,
     }
 }
 
@@ -47,9 +57,8 @@ fn a_folder_belongs_to_the_innermost_project() {
         summarize(
             &rows,
             &projects(),
-            Some(id),
-            Scope::Project,
-            Period::All,
+            &[],
+            filter(Some(id), Scope::Project, Period::All),
             day(24),
         )
         .total
@@ -66,7 +75,13 @@ fn every_project_is_listed_by_cost() {
         row(24, "/work/loja", "a", 1.),
         row(24, "/tmp/teste", "b", 5.),
     ];
-    let summary = summarize(&rows, &projects(), None, Scope::All, Period::Today, day(24));
+    let summary = summarize(
+        &rows,
+        &projects(),
+        &[],
+        filter(None, Scope::All, Period::Today),
+        day(24),
+    );
     let names: Vec<&str> = summary
         .projects
         .iter()
@@ -83,9 +98,8 @@ fn no_selected_project_shows_nothing_for_this_project() {
     let summary = summarize(
         &rows,
         &projects(),
-        None,
-        Scope::Project,
-        Period::All,
+        &[],
+        filter(None, Scope::Project, Period::All),
         day(24),
     );
 
@@ -99,13 +113,55 @@ fn the_period_limits_the_rows_and_fills_the_empty_days() {
         row(18, "/work/loja", "a", 2.),
         row(24, "/work/loja", "a", 4.),
     ];
-    let summary = summarize(&rows, &projects(), None, Scope::All, Period::Week, day(24));
+    let summary = summarize(
+        &rows,
+        &projects(),
+        &[],
+        filter(None, Scope::All, Period::Week),
+        day(24),
+    );
 
     assert_eq!(summary.total.cost, 6.);
     assert_eq!(summary.days.len(), 7);
     assert_eq!(summary.days[0].1.cost, 2.);
     assert_eq!(summary.days[1].1.cost, 0.);
     assert_eq!(summary.conversations.len(), 1);
+}
+
+#[test]
+fn each_account_has_its_total_and_can_be_shown_alone() {
+    let accounts = ["Padrão", "trabalho"].map(|name| Account {
+        name: name.to_owned(),
+        claude: PathBuf::from("/casa").join(name),
+    });
+    let used = |account: &Account, session, cost| Row {
+        claude: account.claude.clone(),
+        ..row(24, "/work/loja", session, cost)
+    };
+    let rows = [
+        used(&accounts[0], "a", 1.),
+        used(&accounts[1], "b", 2.),
+        used(&accounts[1], "c", 3.),
+    ];
+    let shown = |account: Option<&Path>| {
+        let filter = Filter {
+            account,
+            ..filter(None, Scope::All, Period::Today)
+        };
+        summarize(&rows, &projects(), &accounts, filter, day(24))
+    };
+
+    let all = shown(None);
+    let costs: Vec<(&str, f64)> = all
+        .accounts
+        .iter()
+        .map(|line| (line.name.as_str(), line.total.cost))
+        .collect();
+    assert_eq!(costs, [("trabalho", 5.), ("Padrão", 1.)]);
+
+    let one = shown(Some(&accounts[1].claude));
+    assert_eq!(one.total.cost, 5.);
+    assert!(one.accounts.is_empty());
 }
 
 #[test]

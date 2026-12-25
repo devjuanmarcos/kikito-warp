@@ -5,6 +5,7 @@
 //! The transcript is an internal format of Claude Code, so every reader here tolerates unknown
 //! records and missing fields.
 
+mod account;
 mod archive;
 mod files;
 mod fork;
@@ -16,6 +17,7 @@ mod transcript;
 mod usage;
 mod watch;
 
+pub use account::{Account, accounts};
 pub use archive::{Archive, Author, Excerpt, Found, Results};
 pub use fork::{Fork, fork};
 pub use limits::{

@@ -46,6 +46,8 @@ impl AddAssign for Tokens {
 /// What one conversation used on one day with one model.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
+    /// Settings folder of the account that paid for it.
+    pub claude: PathBuf,
     /// In the time zone of this computer.
     pub day: NaiveDate,
     /// Where Claude Code was started.

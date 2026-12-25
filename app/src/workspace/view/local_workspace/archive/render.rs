@@ -10,6 +10,7 @@ use warpui::elements::{
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
 
+use super::super::claude_accounts::{account_bar, account_name};
 use super::super::panel_widgets::{self as widgets, AMBER_TEXT, RED_TEXT};
 use super::super::project_folders::{ProjectFolder, folder_label, owner, project_folders};
 use super::super::ws_style::{fg_overlay, radius, sized_icon};
@@ -30,17 +31,27 @@ pub(super) fn render(
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_child(header(panel, appearance))
-        .with_child(scope_bar(panel, appearance))
-        .with_child(padded(
-            widgets::text_input(
-                appearance,
-                &panel.search_input,
-                panel.search_input.is_focused(app),
-            ),
-            14.,
-            10.,
-            8.,
-        ));
+        .with_child(scope_bar(panel, appearance));
+    let accounts = account_bar(
+        appearance,
+        &panel.accounts,
+        panel.account.as_deref(),
+        |account| panel.mouse("account", account),
+        ArchiveAction::SetAccount,
+    );
+    if let Some(accounts) = accounts {
+        content.add_child(padded(accounts, 14., 10., 0.));
+    }
+    content.add_child(padded(
+        widgets::text_input(
+            appearance,
+            &panel.search_input,
+            panel.search_input.is_focused(app),
+        ),
+        14.,
+        10.,
+        8.,
+    ));
     for (text, color) in [(&panel.notice, AMBER_TEXT), (&panel.error, RED_TEXT)] {
         if let Some(text) = text {
             content.add_child(padded(
@@ -89,13 +100,21 @@ fn body(panel: &ArchivePanel, appearance: &Appearance, app: &AppContext) -> Box<
         };
     };
     if results.conversations.is_empty() {
-        return centered(match (has_query, panel.scope) {
-            (true, Scope::Project) => {
+        let one_account = panel.account.is_some();
+        return centered(match (has_query, panel.scope, one_account) {
+            (true, Scope::Project, _) => {
                 "Nada encontrado neste projeto. Tente em \"Todos\" ou com menos palavras."
             }
-            (true, Scope::All) => "Nada encontrado. Tente com menos palavras.",
-            (false, Scope::Project) => "Nenhuma conversa do Claude neste projeto.",
-            (false, Scope::All) => "Nenhuma conversa do Claude neste computador.",
+            (true, Scope::All, true) => {
+                "Nada encontrado nesta conta. Tente em \"Todas as contas\" ou com menos palavras."
+            }
+            (true, Scope::All, false) => "Nada encontrado. Tente com menos palavras.",
+            (false, Scope::Project, true) => {
+                "Nenhuma conversa do Claude neste projeto com esta conta."
+            }
+            (false, Scope::Project, false) => "Nenhuma conversa do Claude neste projeto.",
+            (false, Scope::All, true) => "Nenhuma conversa do Claude nesta conta.",
+            (false, Scope::All, false) => "Nenhuma conversa do Claude neste computador.",
         });
     }
 
@@ -143,7 +162,14 @@ fn card(
         || folder_label(&found.folder),
         |project| project.name.clone(),
     );
-    let mut detail = format!("{project} · {}", when(found.time, today));
+    let mut detail = project;
+    if panel.account.is_none()
+        && panel.accounts.len() > 1
+        && let Some(account) = account_name(&panel.accounts, &found.claude)
+    {
+        detail.push_str(&format!(" · {account}"));
+    }
+    detail.push_str(&format!(" · {}", when(found.time, today)));
     if found.matches > found.excerpts.len() {
         detail.push_str(&format!(" · {} mensagens", found.matches));
     }
@@ -170,10 +196,14 @@ fn card(
     let hover = fg_overlay(theme, 5);
     let outline = theme.outline();
     let action = ArchiveAction::Reopen {
+        claude: found.claude.clone(),
         session: found.session.clone(),
         folder: found.folder.clone(),
     };
-    let state = panel.mouse("conversation", &found.session);
+    let state = panel.mouse(
+        "conversation",
+        &found.claude.join(&found.session).to_string_lossy(),
+    );
     let hovered = state.lock().unwrap().is_mouse_over_element();
     Hoverable::new(state, move |_| {
         let mut card = Container::new(content)

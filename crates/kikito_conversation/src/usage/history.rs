@@ -188,6 +188,7 @@ impl History {
                 let row = rows
                     .entry((day, folder.as_path(), session.clone(), model.as_str()))
                     .or_insert_with(|| Row {
+                        claude: claude.to_path_buf(),
                         day,
                         folder: folder.to_path_buf(),
                         session: session.clone(),

@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::{Days, NaiveDate};
-use kikito_conversation::{Row, Total, model_name, total, totals_by};
+use kikito_conversation::{Account, Row, Total, model_name, total, totals_by};
 
+use super::super::claude_accounts::account_name;
 use super::super::project_folders::{ProjectFolder, folder_label, owner};
 use crate::containers::Scope;
 use crate::local_workspace::model::ProjectId;
@@ -49,11 +50,22 @@ pub(super) struct Line {
     pub(super) total: Total,
 }
 
+/// What the panel shows. No account means all of them.
+#[derive(Clone, Copy)]
+pub(super) struct Filter<'a> {
+    pub(super) account: Option<&'a Path>,
+    pub(super) project: Option<ProjectId>,
+    pub(super) scope: Scope,
+    pub(super) period: Period,
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Summary {
     pub(super) total: Total,
     /// One entry for each day of the period, used or not, oldest first.
     pub(super) days: Vec<(NaiveDate, Total)>,
+    /// Empty when only one account was used.
+    pub(super) accounts: Vec<Line>,
     /// Empty when only one project is shown.
     pub(super) projects: Vec<Line>,
     pub(super) models: Vec<Line>,
@@ -63,11 +75,16 @@ pub(super) struct Summary {
 pub(super) fn summarize(
     rows: &[Row],
     projects: &[ProjectFolder],
-    selected: Option<ProjectId>,
-    scope: Scope,
-    period: Period,
+    accounts: &[Account],
+    filter: Filter,
     today: NaiveDate,
 ) -> Summary {
+    let Filter {
+        account,
+        project: selected,
+        scope,
+        period,
+    } = filter;
     let mut owners = HashMap::<&Path, Option<&ProjectFolder>>::new();
     for row in rows {
         owners
@@ -78,6 +95,7 @@ pub(super) fn summarize(
     let first_day = period.first_day(today);
     let shown: Vec<&Row> = rows
         .iter()
+        .filter(|row| account.is_none_or(|account| row.claude == account))
         .filter(|row| first_day.is_none_or(|first_day| row.day >= first_day))
         .filter(|row| match scope {
             Scope::Project => {
@@ -91,6 +109,20 @@ pub(super) fn summarize(
     }
     let rows = || shown.iter().copied();
 
+    let by_account = totals_by(rows(), |row| row.claude.as_path());
+    let accounts = if by_account.len() > 1 {
+        most_expensive_first(by_account.into_iter().map(|(claude, total)| {
+            Line {
+                name: account_name(accounts, claude)
+                    .unwrap_or_default()
+                    .to_owned(),
+                detail: None,
+                total,
+            }
+        }))
+    } else {
+        Vec::new()
+    };
     let projects = match scope {
         Scope::Project => Vec::new(),
         Scope::All => {
@@ -158,6 +190,7 @@ pub(super) fn summarize(
     Summary {
         total: total(rows()),
         days,
+        accounts,
         projects,
         models,
         conversations,

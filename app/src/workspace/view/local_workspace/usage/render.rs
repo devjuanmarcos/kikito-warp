@@ -7,10 +7,11 @@ use warpui::elements::{
     Flex, Hoverable, MainAxisSize, ParentElement, Resizable,
 };
 
+use super::super::claude_accounts::account_bar;
 use super::super::panel_widgets::{self as widgets, AMBER_TEXT, RED_TEXT};
 use super::super::project_folders::project_folders;
 use super::super::ws_style::{fg_overlay, radius, sized_icon};
-use super::summary::{Line, Period, Summary, amount, cost_label, dollars, summarize};
+use super::summary::{Filter, Line, Period, Summary, amount, cost_label, dollars, summarize};
 use super::{UsageAction, UsagePanel};
 use crate::appearance::Appearance;
 use crate::containers::Scope;
@@ -29,17 +30,26 @@ pub(super) fn render(
     app: &AppContext,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
-    let content = Flex::column()
+    let mut content = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_child(header(panel, appearance))
-        .with_child(scope_bar(panel, appearance))
-        .with_child(period_bar(panel, appearance))
-        .with_child(Expanded::new(1., body(panel, appearance, app)).finish())
-        .finish();
+        .with_child(scope_bar(panel, appearance));
+    let accounts = account_bar(
+        appearance,
+        &panel.accounts,
+        panel.account.as_deref(),
+        |account| panel.mouse("account", account),
+        UsageAction::SetAccount,
+    );
+    if let Some(accounts) = accounts {
+        content.add_child(padded(accounts, 14., 10., 0.));
+    }
+    content.add_child(period_bar(panel, appearance));
+    content.add_child(Expanded::new(1., body(panel, appearance, app)).finish());
     Resizable::new(
         panel.width.clone(),
-        Container::new(content)
+        Container::new(content.finish())
             .with_background(theme.surface_1())
             .with_border(Border::left(1.).with_border_fill(theme.outline()))
             .finish(),
@@ -77,15 +87,21 @@ fn body(panel: &UsagePanel, appearance: &Appearance, app: &AppContext) -> Box<dy
     let summary = summarize(
         &panel.rows,
         &project_folders(panel.workspace_model.as_ref(app)),
-        panel.selected_project(app),
-        panel.scope,
-        panel.period,
+        &panel.accounts,
+        Filter {
+            account: panel.account.as_deref(),
+            project: panel.selected_project(app),
+            scope: panel.scope,
+            period: panel.period,
+        },
         Local::now().date_naive(),
     );
     if summary.total.requests == 0 {
-        let text = match panel.scope {
-            Scope::Project => "Nenhum uso do Claude neste projeto no período.",
-            Scope::All => "Nenhum uso do Claude no período.",
+        let text = match (panel.scope, panel.account.is_some()) {
+            (Scope::Project, true) => "Nenhum uso desta conta neste projeto no período.",
+            (Scope::Project, false) => "Nenhum uso do Claude neste projeto no período.",
+            (Scope::All, true) => "Nenhum uso desta conta no período.",
+            (Scope::All, false) => "Nenhum uso do Claude no período.",
         };
         return centered(text, muted);
     }
@@ -106,6 +122,9 @@ fn body(panel: &UsagePanel, appearance: &Appearance, app: &AppContext) -> Box<dy
             summary.total.unpriced
         );
         column.add_child(message(appearance, &text, Fill::Solid(AMBER_TEXT)));
+    }
+    if !summary.accounts.is_empty() {
+        column.add_child(section("Contas", &summary.accounts, &summary, appearance));
     }
     if !summary.projects.is_empty() {
         column.add_child(section("Projetos", &summary.projects, &summary, appearance));

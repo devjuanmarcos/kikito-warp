@@ -6,9 +6,9 @@ pub(super) use render::when;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use kikito_conversation::{Archive, Results, claude_folder, limits_folder};
+use kikito_conversation::{Account, Archive, Results, claude_folder, limits_folder};
 use warpui::elements::{
     ClippedScrollStateHandle, Element, MouseStateHandle, ResizableStateHandle,
     resizable_state_handle,
@@ -18,6 +18,7 @@ use warpui::{
     ViewHandle,
 };
 
+use super::claude_accounts::{find_accounts, read_each};
 use super::project_folders::{owner, project_folders};
 use crate::appearance::Appearance;
 use crate::containers::Scope;
@@ -31,7 +32,12 @@ const MAXIMUM_RESULTS: usize = 50;
 pub(crate) enum ArchiveAction {
     Close,
     SetScope(Scope),
-    Reopen { session: String, folder: PathBuf },
+    SetAccount(Option<PathBuf>),
+    Reopen {
+        claude: PathBuf,
+        session: String,
+        folder: PathBuf,
+    },
 }
 
 pub(crate) struct ArchivePanel {
@@ -40,13 +46,16 @@ pub(crate) struct ArchivePanel {
     /// Out while a search runs in the background.
     archive: Option<Archive>,
     searching: bool,
-    /// The query or the scope changed while a search was running.
+    /// The query or a filter changed while a search was running.
     outdated: bool,
     results: Option<Results>,
     error: Option<String>,
     notice: Option<String>,
     project: Option<ProjectId>,
     scope: Scope,
+    accounts: Vec<Account>,
+    /// Settings folder of the only account shown, if one was chosen.
+    account: Option<PathBuf>,
     search_input: ViewHandle<EditorView>,
     search: String,
     width: ResizableStateHandle,
@@ -72,6 +81,8 @@ impl ArchivePanel {
             notice: None,
             project,
             scope: Scope::All,
+            accounts: Vec::new(),
+            account: None,
             search_input: Self::search_input(ctx),
             search: String::new(),
             width: resizable_state_handle(400.),
@@ -169,27 +180,34 @@ impl ArchivePanel {
         let archive = self.archive.take();
         let query = self.search.clone();
         let scope = self.scope;
+        let chosen = self.account.clone();
         let selected = self.project;
         let projects = project_folders(self.workspace_model.as_ref(ctx));
         ctx.spawn(
             async move {
                 let mut archive = archive.unwrap_or_else(|| Archive::load(folder.join("busca")));
-                let error = archive
-                    .refresh(&claude)
-                    .err()
-                    .map(|error| format!("{error:#}"));
-                let results =
-                    archive.search(&claude, &query, MAXIMUM_RESULTS, |folder| match scope {
-                        Scope::Project => {
-                            selected.is_some()
-                                && owner(folder, &projects).map(|project| project.id) == selected
-                        }
-                        Scope::All => true,
-                    });
-                (archive, results, error)
+                let accounts = find_accounts(&claude);
+                let error = read_each(&accounts, |claude| archive.refresh(claude));
+                let is_wanted = |folder: &Path| match scope {
+                    Scope::Project => {
+                        selected.is_some()
+                            && owner(folder, &projects).map(|project| project.id) == selected
+                    }
+                    Scope::All => true,
+                };
+                let results = Results::join(
+                    accounts
+                        .iter()
+                        .map(|account| &account.claude)
+                        .filter(|claude| chosen.as_ref().is_none_or(|chosen| chosen == *claude))
+                        .map(|claude| archive.search(claude, &query, MAXIMUM_RESULTS, is_wanted)),
+                    MAXIMUM_RESULTS,
+                );
+                (archive, accounts, results, error)
             },
-            |me, (archive, results, error), ctx| {
+            |me, (archive, accounts, results, error), ctx| {
                 me.searching = false;
+                me.accounts = accounts;
                 me.archive = Some(archive);
                 me.results = Some(results);
                 me.error = error;
@@ -230,16 +248,21 @@ impl TypedActionView for ArchivePanel {
                     self.search_again(ctx);
                 }
             }
-            ArchiveAction::Reopen { session, folder } => {
-                let Some(claude) = claude_folder() else {
-                    return;
-                };
-                ctx.dispatch_typed_action_deferred(WorkspaceAction::ReopenClaudeConversation {
-                    claude,
-                    session: session.clone(),
-                    folder: folder.clone(),
-                })
+            ArchiveAction::SetAccount(account) => {
+                if self.account != *account {
+                    self.account = account.clone();
+                    self.search_again(ctx);
+                }
             }
+            ArchiveAction::Reopen {
+                claude,
+                session,
+                folder,
+            } => ctx.dispatch_typed_action_deferred(WorkspaceAction::ReopenClaudeConversation {
+                claude: claude.clone(),
+                session: session.clone(),
+                folder: folder.clone(),
+            }),
         }
     }
 }

@@ -1,4 +1,5 @@
 mod archive;
+mod claude_accounts;
 mod containers;
 mod context_menu;
 mod conversation;

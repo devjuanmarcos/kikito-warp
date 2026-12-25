@@ -70,6 +70,8 @@ pub struct Excerpt {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
+    /// Settings folder of the account that has the conversation.
+    pub claude: PathBuf,
     pub session: String,
     /// Where the conversation has to be reopened.
     pub folder: PathBuf,
@@ -267,6 +269,7 @@ impl Archive {
                 let matches = with_words.clone().count();
                 let shown = if words.is_empty() { 1 } else { EXCERPTS };
                 Some(Found {
+                    claude: claude.to_path_buf(),
                     session,
                     folder,
                     name: talk.name(),
@@ -279,19 +282,36 @@ impl Archive {
                 })
             })
             .collect();
-        conversations.sort_by(|left, right| {
-            right
-                .time
-                .cmp(&left.time)
-                .then_with(|| left.session.cmp(&right.session))
-        });
         let total = conversations.len();
-        conversations.truncate(limit);
+        newest_first(&mut conversations, limit);
         Results {
             conversations,
             total,
         }
     }
+}
+
+impl Results {
+    /// Puts together what was found in several accounts.
+    pub fn join(parts: impl IntoIterator<Item = Self>, limit: usize) -> Self {
+        let mut joined = Self::default();
+        for part in parts {
+            joined.total += part.total;
+            joined.conversations.extend(part.conversations);
+        }
+        newest_first(&mut joined.conversations, limit);
+        joined
+    }
+}
+
+fn newest_first(conversations: &mut Vec<Found>, limit: usize) {
+    conversations.sort_by(|left, right| {
+        right
+            .time
+            .cmp(&left.time)
+            .then_with(|| left.session.cmp(&right.session))
+    });
+    conversations.truncate(limit);
 }
 
 fn remove_copy(folder: &Path, transcript: &Path) -> Result<()> {

@@ -5,9 +5,10 @@ mod summary;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
-use kikito_conversation::{History, Row, claude_folder, limits_folder};
+use kikito_conversation::{Account, History, Row, claude_folder, limits_folder};
 use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::elements::{
     ClippedScrollStateHandle, Element, MouseStateHandle, ResizableStateHandle,
@@ -18,6 +19,7 @@ use warpui::{
 };
 
 use self::summary::Period;
+use super::claude_accounts::{find_accounts, read_each};
 use crate::appearance::Appearance;
 use crate::containers::Scope;
 use crate::local_workspace::model::{ProjectId, WorkspaceModel};
@@ -30,6 +32,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(10);
 pub(crate) enum UsageAction {
     Close,
     SetScope(Scope),
+    SetAccount(Option<PathBuf>),
     SetPeriod(Period),
 }
 
@@ -37,12 +40,15 @@ pub(crate) struct UsagePanel {
     workspace_model: ModelHandle<WorkspaceModel>,
     visible: bool,
     loaded: bool,
+    accounts: Vec<Account>,
     rows: Vec<Row>,
     error: Option<String>,
     /// Out while a refresh runs in the background.
     history: Option<History>,
     reading: bool,
     scope: Scope,
+    /// Settings folder of the only account shown, if one was chosen.
+    account: Option<PathBuf>,
     period: Period,
     poll_task: Option<SpawnedFutureHandle>,
     width: ResizableStateHandle,
@@ -60,11 +66,13 @@ impl UsagePanel {
             workspace_model,
             visible: false,
             loaded: false,
+            accounts: Vec::new(),
             rows: Vec::new(),
             error: None,
             history: None,
             reading: false,
             scope: Scope::Project,
+            account: None,
             period: Period::Week,
             poll_task: None,
             width: resizable_state_handle(400.),
@@ -115,18 +123,20 @@ impl UsagePanel {
         ctx.spawn(
             async move {
                 let mut history = history.unwrap_or_else(|| History::load(folder.join("uso")));
-                let error = history
-                    .refresh(&claude)
-                    .err()
-                    .map(|error| format!("{error:#}"));
-                let rows = history.rows(&claude);
-                (history, rows, error)
+                let accounts = find_accounts(&claude);
+                let error = read_each(&accounts, |claude| history.refresh(claude));
+                let rows: Vec<Row> = accounts
+                    .iter()
+                    .flat_map(|account| history.rows(&account.claude))
+                    .collect();
+                (history, accounts, rows, error)
             },
-            |me, (history, rows, error), ctx| {
+            |me, (history, accounts, rows, error), ctx| {
                 me.reading = false;
                 me.history = Some(history);
-                if !me.loaded || me.rows != rows || me.error != error {
+                if !me.loaded || me.rows != rows || me.accounts != accounts || me.error != error {
                     me.loaded = true;
+                    me.accounts = accounts;
                     me.rows = rows;
                     me.error = error;
                     ctx.notify();
@@ -168,6 +178,10 @@ impl TypedActionView for UsagePanel {
             }
             UsageAction::SetScope(scope) => {
                 self.scope = *scope;
+                self.scroll = ClippedScrollStateHandle::default();
+            }
+            UsageAction::SetAccount(account) => {
+                self.account = account.clone();
                 self.scroll = ClippedScrollStateHandle::default();
             }
             UsageAction::SetPeriod(period) => {
