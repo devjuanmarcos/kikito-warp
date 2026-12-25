@@ -19,6 +19,7 @@ mod guide;
 mod kikito;
 mod mcp;
 mod tools;
+mod turns;
 mod update;
 
 use std::io;
@@ -27,17 +28,13 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
-        Some("mcp") => {
-            let stdin = io::stdin();
-            let stdout = io::stdout();
-            match mcp::serve(stdin.lock(), stdout.lock()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(err) => {
-                    eprintln!("kikito-browser mcp: {err}");
-                    ExitCode::FAILURE
-                }
+        Some("mcp") => match mcp::serve(io::stdin().lock(), io::stdout()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("kikito-browser mcp: {err}");
+                ExitCode::FAILURE
             }
-        }
+        },
         Some("claude-status") => match claude_status() {
             Ok(line) => {
                 println!("{line}");

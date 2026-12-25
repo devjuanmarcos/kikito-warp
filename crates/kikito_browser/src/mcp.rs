@@ -1,10 +1,15 @@
 //! Minimal MCP server: newline-delimited JSON-RPC 2.0 over stdio, tools capability only.
 
 use std::io::{self, BufRead, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
 
 use serde_json::{Value, json};
 
+use crate::browser;
 use crate::tools::{self, Content};
+use crate::turns::{Needs, Queue};
 
 /// Protocol revision answered when the client does not propose one.
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
@@ -14,33 +19,80 @@ const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
+const INTERNAL_ERROR: i64 = -32603;
 
-/// Serves requests until the client closes the input stream.
-pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        // Read as bytes: a line that is not UTF-8 is one bad message, not the end of the stream.
-        if input.read_until(b'\n', &mut line)? == 0 {
-            return Ok(());
+/// Serves requests until the client closes the input stream and the calls in progress end. Tool
+/// calls run side by side, except those that [`Needs`] puts in line.
+pub fn serve(mut input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
+    let output = Mutex::new(output);
+    let queue = Queue::default();
+    thread::scope(|scope| {
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            // Read as bytes: a line that is not UTF-8 is one bad message, not the end of the stream.
+            if input.read_until(b'\n', &mut line)? == 0 {
+                return Ok(());
+            }
+            if line.trim_ascii().is_empty() {
+                continue;
+            }
+            let message = match serde_json::from_slice::<Value>(&line) {
+                Ok(message) => message,
+                Err(err) => {
+                    let error = format!("JSON inválido: {err}");
+                    send(&output, &error_response(Value::Null, PARSE_ERROR, &error))?;
+                    continue;
+                }
+            };
+            let Some(needs) = tool_needs(&message) else {
+                if let Some(reply) = handle_message(&message) {
+                    send(&output, &reply)?;
+                }
+                continue;
+            };
+            let turn = queue.enter(needs, browser::current_page());
+            let output = &output;
+            scope.spawn(move || {
+                turn.wait();
+                let reply = catch_unwind(AssertUnwindSafe(|| {
+                    browser::on_page(turn.page(), || handle_message(&message))
+                }))
+                .unwrap_or_else(|_| {
+                    let id = message.get("id").cloned().unwrap_or(Value::Null);
+                    let error = "a ferramenta falhou por um erro interno do Kikito";
+                    Some(error_response(id, INTERNAL_ERROR, error))
+                });
+                if let Some(reply) = reply {
+                    // A client that no longer reads also closes the input, which ends the server.
+                    let _ = send(output, &reply);
+                }
+            });
         }
-        if line.trim_ascii().is_empty() {
-            continue;
-        }
-        let reply = match serde_json::from_slice::<Value>(&line) {
-            Ok(message) => handle_message(&message),
-            Err(err) => Some(error_response(
-                Value::Null,
-                PARSE_ERROR,
-                &format!("JSON inválido: {err}"),
-            )),
-        };
-        if let Some(reply) = reply {
-            serde_json::to_writer(&mut output, &reply)?;
-            output.write_all(b"\n")?;
-            output.flush()?;
-        }
+    })
+}
+
+fn send(output: &Mutex<impl Write>, reply: &Value) -> io::Result<()> {
+    let mut line = serde_json::to_vec(reply)?;
+    line.push(b'\n');
+    let mut output = output.lock().unwrap_or_else(PoisonError::into_inner);
+    output.write_all(&line)?;
+    output.flush()
+}
+
+/// What the tool call in `message` touches, or `None` when it calls no tool.
+fn tool_needs(message: &Value) -> Option<Needs> {
+    let is_call = |message: &Value| message["method"] == "tools/call";
+    if let Some(batch) = message.as_array() {
+        return batch.iter().any(is_call).then(Needs::everything);
     }
+    let params = &message["params"];
+    is_call(message).then(|| {
+        tools::needs(
+            params["name"].as_str().unwrap_or_default(),
+            &params["arguments"],
+        )
+    })
 }
 
 /// Returns the response to one message, or `None` for notifications.

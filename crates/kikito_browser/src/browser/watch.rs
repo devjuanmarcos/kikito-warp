@@ -1,8 +1,7 @@
 //! Records the console and the requests of the pages the agent works on.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::ErrorKind;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,25 +9,14 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value, json};
-use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Error, Message};
 
+use super::wire::{self, Commands, Incoming};
 use super::{PageTarget, screen, truncate_chars};
 
 const MAX_CONSOLE_ENTRIES: usize = 1000;
 const MAX_REQUESTS: usize = 500;
 const MAX_BODY: usize = 20_000;
-/// How often the watcher looks for a pending question while the page is silent.
-const IDLE: Duration = Duration::from_millis(250);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// A command to run on the watcher's own connection: the browser only gives a response body to
-/// the connection that saw the response.
-struct Question {
-    method: String,
-    params: Value,
-    answer: Sender<Result<Value, String>>,
-}
 
 #[derive(Default)]
 struct Record {
@@ -39,7 +27,8 @@ struct Record {
 #[derive(Clone)]
 pub(crate) struct Watcher {
     record: Arc<Mutex<Record>>,
-    questions: Arc<Mutex<Sender<Question>>>,
+    commands: Arc<Commands>,
+    started: Instant,
 }
 
 /// Watchers keyed by target id.
@@ -52,26 +41,37 @@ static WATCHERS: LazyLock<Mutex<HashMap<String, Watcher>>> = LazyLock::new(Mutex
 /// Only for pages the agent works on: sites treat a page with a debugger attached as automated, so
 /// watching the user's own tabs would lock them out.
 pub(crate) fn watch(page: &PageTarget) {
-    let Ok(mut watchers) = WATCHERS.lock() else {
-        return;
-    };
-    if watchers.contains_key(&page.id) {
+    if watcher(&page.id).is_some() {
         return;
     }
-    let (sender, questions) = channel();
+    let Ok((incoming, outgoing)) = wire::dial(&page.ws_url) else {
+        return;
+    };
     let watcher = Watcher {
         record: Arc::default(),
-        questions: Arc::new(Mutex::new(sender)),
+        commands: Arc::new(Commands::new(outgoing, 1)),
+        started: Instant::now(),
     };
-    watchers.insert(page.id.clone(), watcher.clone());
-    drop(watchers);
-    let page = page.clone();
-    thread::spawn(move || {
-        // The page closed or the connection dropped; the next tool call starts a new watcher.
-        let _ = record(&page, &watcher.record, &questions);
-        if let Ok(mut watchers) = WATCHERS.lock() {
-            watchers.remove(&page.id);
+    if watcher.start(&page.id).is_err() {
+        return;
+    }
+    {
+        let Ok(mut watchers) = WATCHERS.lock() else {
+            return;
+        };
+        if watchers.contains_key(&page.id) {
+            return;
         }
+        watchers.insert(page.id.clone(), watcher.clone());
+    }
+    let page = page.id.clone();
+    thread::spawn(move || {
+        watcher.follow(incoming);
+        // The page closed or the connection dropped; the next tool call starts a new watcher.
+        if let Ok(mut watchers) = WATCHERS.lock() {
+            watchers.remove(&page);
+        }
+        watcher.commands.end();
     });
 }
 
@@ -79,88 +79,55 @@ pub(crate) fn watcher(target: &str) -> Option<Watcher> {
     WATCHERS.lock().ok()?.get(target).cloned()
 }
 
-fn record(
-    page: &PageTarget,
-    record: &Mutex<Record>,
-    questions: &Receiver<Question>,
-) -> Result<(), String> {
-    let (mut socket, _) =
-        tungstenite::connect(page.ws_url.as_str()).map_err(|err| err.to_string())?;
-    // Kikito's browser is the user's, so only the pages an agent drives are declared automated.
-    let commands = [
-        (
-            "Emulation.setAutomationOverride",
-            json!({ "enabled": true }),
-        ),
-        ("Inspector.enable", json!({})),
-        ("Runtime.enable", json!({})),
-        ("Log.enable", json!({})),
-        ("Network.enable", json!({})),
-    ]
-    .into_iter()
-    .chain(screen::commands(&page.id));
-    let mut next_id = 0;
-    for (method, params) in commands {
-        next_id += 1;
-        socket
-            .send(Message::text(
-                json!({ "id": next_id, "method": method, "params": params }).to_string(),
-            ))
-            .map_err(|err| err.to_string())?;
-    }
-    if let MaybeTlsStream::Plain(stream) = socket.get_ref() {
-        stream
-            .set_read_timeout(Some(IDLE))
-            .map_err(|err| err.to_string())?;
-    }
-    let mut pending: HashMap<u64, Sender<Result<Value, String>>> = HashMap::new();
-    loop {
-        while let Ok(question) = questions.try_recv() {
-            next_id += 1;
-            pending.insert(next_id, question.answer);
-            socket
-                .send(Message::text(
-                    json!({ "id": next_id, "method": question.method, "params": question.params })
-                        .to_string(),
-                ))
-                .map_err(|err| err.to_string())?;
+impl Watcher {
+    fn start(&self, page: &str) -> Result<(), String> {
+        // Kikito's browser is the user's, so only the pages an agent drives are declared automated.
+        let commands = [
+            (
+                "Emulation.setAutomationOverride",
+                json!({ "enabled": true }),
+            ),
+            ("Inspector.enable", json!({})),
+            ("Runtime.enable", json!({})),
+            ("Log.enable", json!({})),
+            ("Network.enable", json!({})),
+        ]
+        .into_iter()
+        .chain(screen::commands(page));
+        for (method, params) in commands {
+            self.commands.send(method, params, None, channel().0)?;
         }
-        let text = match socket.read() {
-            Ok(Message::Text(text)) => text,
-            Ok(_) => continue,
-            Err(Error::Io(err))
-                if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
-            {
+        Ok(())
+    }
+
+    fn follow(&self, mut incoming: Incoming) {
+        while let Some(text) = incoming.next() {
+            let Ok(event) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if self.commands.settle(&event) {
                 continue;
             }
-            Err(err) => return Err(err.to_string()),
-        };
-        let Ok(event) = serde_json::from_str::<Value>(text.as_str()) else {
-            continue;
-        };
-        if let Some(answer) = event["id"].as_u64().and_then(|id| pending.remove(&id)) {
-            let result = match event["error"]["message"].as_str() {
-                Some(error) => Err(error.to_owned()),
-                None => Ok(event["result"].clone()),
+            let Ok(mut record) = self.record.lock() else {
+                return;
             };
-            let _ = answer.send(result);
-            continue;
-        }
-        let Ok(mut record) = record.lock() else {
-            return Ok(());
-        };
-        if let Some(entry) = console_entry(&event) {
-            record.console.push_back(entry);
-            if record.console.len() > MAX_CONSOLE_ENTRIES {
-                record.console.pop_front();
+            if let Some(entry) = console_entry(&event) {
+                record.console.push_back(entry);
+                if record.console.len() > MAX_CONSOLE_ENTRIES {
+                    record.console.pop_front();
+                }
+            } else {
+                note_request(&mut record.requests, &event);
             }
-        } else {
-            note_request(&mut record.requests, &event);
         }
     }
-}
 
-impl Watcher {
+    /// Gives a watcher that has just started the time to see the replayed console entries.
+    pub(crate) fn settle(&self) {
+        const REPLAY: Duration = Duration::from_millis(400);
+        thread::sleep(REPLAY.saturating_sub(self.started.elapsed()));
+    }
+
     pub(crate) fn console(&self, clear: bool) -> Vec<Value> {
         let Ok(mut record) = self.record.lock() else {
             return Vec::new();
@@ -181,19 +148,7 @@ impl Watcher {
 
     /// Runs a command on the watcher's own connection, so what it sets lasts as long as the watcher.
     pub(crate) fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
-        let (answer, answered) = channel();
-        self.questions
-            .lock()
-            .map_err(|err| err.to_string())?
-            .send(Question {
-                method: method.to_owned(),
-                params,
-                answer,
-            })
-            .map_err(|_| "a página foi fechada".to_owned())?;
-        answered
-            .recv_timeout(ANSWER_TIMEOUT)
-            .map_err(|_| "a página não respondeu".to_owned())?
+        self.commands.ask(method, params, None, ANSWER_TIMEOUT)
     }
 
     /// Headers, sent data and response of one request.
@@ -500,12 +455,6 @@ fn frame_source(frame: &Value) -> Option<String> {
     let url = frame["url"].as_str().filter(|url| !url.is_empty())?;
     let line = frame["lineNumber"].as_u64().map_or(0, |line| line + 1);
     Some(format!("{url}:{line}"))
-}
-
-/// Gives a watcher that has just started the time to see the replayed console entries.
-pub(crate) fn settle(started: Instant) {
-    const REPLAY: Duration = Duration::from_millis(400);
-    thread::sleep(REPLAY.saturating_sub(started.elapsed()));
 }
 
 #[cfg(test)]

@@ -105,6 +105,31 @@ fn serve_answers_each_line() {
 }
 
 #[test]
+fn every_call_is_answered_before_the_server_ends() {
+    let input: String = (0..20)
+        .map(|id| {
+            let call = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": "kikito_guia", "arguments": {} },
+            });
+            format!("{call}\n")
+        })
+        .collect();
+    let mut output = Vec::new();
+    serve(input.as_bytes(), &mut output).unwrap();
+    let ids: Vec<u64> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .map(|reply| reply["id"].as_u64().unwrap())
+        .collect();
+    // Tools outside the browser keep their order.
+    assert_eq!(ids, (0..20).collect::<Vec<_>>());
+}
+
+#[test]
 fn invalid_utf8_is_a_parse_error_and_the_server_keeps_serving() {
     let input = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"caf\xe9\"}\n\xff\xfe\n\
         {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}";

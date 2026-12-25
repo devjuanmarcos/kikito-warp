@@ -279,6 +279,80 @@ fn clicks_need_exactly_one_place() {
 }
 
 #[test]
+fn typing_needs_at_most_one_place() {
+    for arguments in [
+        json!({ "text": "a", "x": 1 }),
+        json!({ "text": "a", "ref": 1, "x": 1, "y": 1 }),
+    ] {
+        let error = type_text(&arguments).unwrap_err();
+        assert!(error.contains("um só campo"), "{error}");
+    }
+}
+
+#[test]
+fn a_call_keeps_its_page_while_others_open_theirs() {
+    on_page(Some("mine".to_owned()), || {
+        thread::spawn(|| on_page(None, || remember("other")))
+            .join()
+            .unwrap();
+        assert_eq!(remembered().as_deref(), Some("mine"));
+        on_page(Some("step".to_owned()), || {
+            assert_eq!(remembered().as_deref(), Some("step"));
+        });
+        replace_current("mine", "revived");
+        assert_eq!(remembered().as_deref(), Some("revived"));
+    });
+    assert_eq!(current_page().as_deref(), Some("other"));
+}
+
+/// A page that sends `events` right after answering the first command.
+fn talking_page(events: Vec<Value>) -> PageTarget {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut target = page("p", "https://a.dev/");
+    target.ws_url = format!("ws://{}/", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        let mut events = events.into_iter();
+        while let Ok(Message::Text(text)) = socket.read() {
+            let request: Value = serde_json::from_str(text.as_str()).unwrap();
+            let reply = json!({
+                "id": request["id"],
+                "result": { "result": { "value": "complete" } },
+            });
+            socket.send(Message::text(reply.to_string())).unwrap();
+            for event in events.by_ref() {
+                thread::sleep(Duration::from_millis(40));
+                socket.send(Message::text(event.to_string())).unwrap();
+            }
+        }
+    });
+    target
+}
+
+#[test]
+fn a_navigation_is_followed_until_its_document_arrives() {
+    let mut session = Session::connect(talking_page(vec![
+        json!({ "method": "Page.frameStartedLoading", "params": { "frameId": "p" } }),
+        json!({ "method": "Page.frameNavigated", "params": { "frame": { "id": "p" } } }),
+    ]))
+    .unwrap();
+    session.call("Input.dispatchMouseEvent", json!({})).unwrap();
+    session.wait_until_loaded(Duration::from_secs(5));
+    assert!(session.arrived && !session.leaving);
+}
+
+#[test]
+fn a_quiet_page_is_not_waited_for() {
+    let mut session = Session::connect(talking_page(Vec::new())).unwrap();
+    session.call("Input.dispatchMouseEvent", json!({})).unwrap();
+    let started = Instant::now();
+    session.wait_until_loaded(Duration::from_secs(5));
+    let elapsed = started.elapsed();
+    assert!(elapsed >= NAVIGATION_START, "{elapsed:?}");
+    assert!(elapsed < Duration::from_millis(400), "{elapsed:?}");
+}
+
+#[test]
 fn waits_combine_their_conditions() {
     let (condition, failure) = wait_condition(&json!({ "text": "Ok", "url": "/fim" }));
     assert_eq!(

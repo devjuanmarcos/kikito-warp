@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use crate::turns::Needs;
 use crate::{
     api, api_edit, api_run, arguments, browser, designs, docker, environments, guide, kikito,
     update,
@@ -106,14 +107,15 @@ const TOOLS: &[Tool] = &[
         name: "browser_read",
         description: "Lê a página: texto visível e elementos interativos numerados (ref) para \
                       browser_click, browser_type e browser_upload. Use depois de abrir a página \
-                      e depois de cada ação que a muda. Exemplo: {\"query\":\"salvar\"}",
+                      e quando a resposta de uma ação não bastar. Exemplo: {\"query\":\"salvar\"}",
         input_schema: browser::read_schema,
         run: Runner::Text(browser::read),
     },
     Tool {
         name: "browser_click",
-        description: "Clica em um elemento com o mouse de verdade. Com action, passa o mouse, dá \
-                      dois cliques ou usa o botão direito. Exemplo: {\"ref\":4}",
+        description: "Clica em um elemento com o mouse de verdade e diz em changed o que mudou na \
+                      página. Com action, passa o mouse, dá dois cliques ou usa o botão direito. \
+                      Exemplo: {\"ref\":4}",
         input_schema: browser::click_schema,
         run: Runner::Text(browser::click),
     },
@@ -188,6 +190,14 @@ const TOOLS: &[Tool] = &[
                       {\"widths\":[390,768,1280]}",
         input_schema: browser::screenshot_schema,
         run: Runner::Rich(browser::screenshot),
+    },
+    Tool {
+        name: "browser_playwright",
+        description: "Endereço para um script do Playwright (chromium.connectOverCDP) usar este \
+                      navegador, vendo só as suas abas. Use para fluxos longos ou muitas abas ao \
+                      mesmo tempo. Devolve o endereço e um exemplo. Exemplo: {}",
+        input_schema: browser::status_schema,
+        run: Runner::Text(browser::playwright),
     },
     Tool {
         name: "browser_console",
@@ -548,6 +558,47 @@ pub fn call(name: &str, arguments: &Value) -> Option<RichResult> {
     )
 }
 
+/// What a call to `name` touches, for running calls side by side.
+pub(crate) fn needs(name: &str, arguments: &Value) -> Needs {
+    let mut needs = Needs::default();
+    if name != "browser_batch" {
+        add_needs(
+            &mut needs,
+            name,
+            string_arg(arguments, "target_id"),
+            arguments,
+        );
+        return needs;
+    }
+    let page = string_arg(arguments, "target_id");
+    for step in arguments["steps"].as_array().into_iter().flatten() {
+        let arguments = &step["arguments"];
+        let target = string_arg(arguments, "target_id").or(page);
+        // Steps after an open go to the page it opened, which no other call knows yet.
+        let own_page = needs.opens && string_arg(arguments, "target_id").is_none();
+        let name = step["tool"].as_str().unwrap_or_default();
+        if !own_page || name == "browser_close" && flag(arguments, "all") {
+            add_needs(&mut needs, name, target, arguments);
+        }
+    }
+    needs
+}
+
+fn add_needs(needs: &mut Needs, name: &str, target: Option<&str>, arguments: &Value) {
+    match name {
+        "browser_open" => needs.opens = true,
+        "browser_status" | "browser_playwright" => {}
+        "browser_close" if flag(arguments, "all") => needs.everything = true,
+        name if name.starts_with("browser_") => match target {
+            Some(target) => {
+                needs.pages.insert(target.to_owned());
+            }
+            None => needs.follows = true,
+        },
+        _ => needs.other_tools = true,
+    }
+}
+
 const MAX_STEPS: usize = 30;
 
 fn batch_schema() -> Value {
@@ -572,6 +623,11 @@ fn batch_schema() -> Value {
                 },
                 "description": "Passos em ordem, no máximo 30.",
             },
+            "target_id": {
+                "type": "string",
+                "description": "Página dos passos que não dizem a sua. Padrão: a sua página atual \
+                                ou a que um passo browser_open abrir.",
+            },
         },
         "required": ["steps"],
     })
@@ -593,6 +649,13 @@ fn batch(arguments: &Value) -> RichResult {
             ));
         }
     }
+    match string_arg(arguments, "target_id") {
+        Some(page) => browser::on_page(Some(page.to_owned()), || run_steps(steps)),
+        None => run_steps(steps),
+    }
+}
+
+fn run_steps(steps: &[Value]) -> RichResult {
     let mut contents = Vec::new();
     for (index, step) in steps.iter().enumerate() {
         let name = step["tool"].as_str().unwrap_or_default();

@@ -20,12 +20,32 @@ pub(crate) fn type_text(arguments: &Value) -> ToolResult {
         .as_str()
         .ok_or("parâmetro obrigatório ausente: text")?;
     let clear = arguments["clear"].as_bool().unwrap_or(true);
+    let (named, x, y) = (
+        has_element(arguments),
+        arguments["x"].as_f64(),
+        arguments["y"].as_f64(),
+    );
+    let place = match (named, x, y) {
+        (true, None, None) => Place::Named(target_expression(arguments)?),
+        (false, Some(x), Some(y)) => Place::Point(x, y),
+        (false, None, None) => Place::Focused,
+        (_, _, _) => {
+            return Err(
+                "informe um só campo: ref (de browser_read), label, selector, ou x e y juntos"
+                    .to_owned(),
+            );
+        }
+    };
     let mut session = acting_session(arguments)?;
-    let given = has_element(arguments);
-    let element = if given {
-        target_expression(arguments)?
-    } else {
-        "__kikito.active()".to_owned()
+    let given = place != Place::Focused;
+    let element = match place {
+        Place::Named(element) => element,
+        Place::Point(x, y) => {
+            // The page may scroll while it is filled, so the point is looked up only once.
+            session.run(&format!("__kikito.pick({x}, {y})"))?;
+            "__kikito.picked".to_owned()
+        }
+        Place::Focused => "__kikito.active()".to_owned(),
     };
     if given {
         await_element(&mut session, &element)?;
@@ -38,6 +58,7 @@ pub(crate) fn type_text(arguments: &Value) -> ToolResult {
     if field["readonly"] == true {
         return Err(format!("o campo {name} é somente leitura"));
     }
+    session.mark();
     let mut note = None;
     match field["kind"].as_str() {
         Some("select") => {
@@ -76,13 +97,20 @@ pub(crate) fn type_text(arguments: &Value) -> ToolResult {
         press_key(&mut session, "Enter")?;
         session.wait_until_loaded(Duration::from_secs(5));
     }
-    let mut info = session.page_info();
+    let mut info = session.outcome();
     info["field"] = json!(name);
     info["value"] = value;
     if let Some(note) = note {
         info["note"] = json!(note);
     }
     pretty(&info)
+}
+
+#[derive(PartialEq)]
+enum Place {
+    Named(String),
+    Point(f64, f64),
+    Focused,
 }
 
 /// Types into the element as a keyboard would and checks that it took the text. Returns a note
@@ -124,8 +152,8 @@ fn insert_text(
             }
             return Ok(Some("o campo mudou o texto digitado; confira value"));
         }
-        thread::sleep(Duration::from_millis(100));
-        waited += Duration::from_millis(100);
+        thread::sleep(Duration::from_millis(30));
+        waited += Duration::from_millis(30);
     }
     Ok(None)
 }
@@ -154,6 +182,7 @@ pub(crate) fn upload(arguments: &Value) -> ToolResult {
         }
     };
     await_element(&mut session, &element)?;
+    session.mark();
     let field = session.run(&format!("__kikito.field({element})"))?;
     let destination = if field["kind"] == "file" {
         if field["disabled"] == true {
@@ -182,13 +211,13 @@ pub(crate) fn upload(arguments: &Value) -> ToolResult {
         // Some pages take the file and empty the field at once, which is not a failure.
         let kept = session.run(&format!("({element}).files.length"));
         if kept.is_ok_and(|kept| kept.as_u64() != Some(files.len() as u64)) {
-            let mut info = session.page_info();
+            let mut info = session.outcome();
             info["note"] =
                 json!("a página já recolheu os arquivos do campo; confira com browser_read");
             return pretty(&info);
         }
     }
-    let mut info = session.page_info();
+    let mut info = session.outcome();
     info["files"] = json!(files);
     pretty(&info)
 }

@@ -1,11 +1,13 @@
 if (!window.__kikito) {
-  const kikito = { refs: [], key: null };
+  const kikito = { refs: [], key: null, before: null, picked: null };
   Object.defineProperty(window, '__kikito', { value: kikito, enumerable: false });
 
   const INTERACTIVE = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],' +
     '[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],' +
     '[role=textbox],[role=combobox],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]';
   const NATIVE = ['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range'];
+  const FIELDS = 'input,select,textarea,[contenteditable=""],[contenteditable=true]';
+  const REPEATED = 'tr,li,article,[role=row],[role=listitem]';
   const BUTTONS = ['button', 'submit', 'reset', 'image'];
   const MODIFIERS = ['Control', 'Shift', 'Alt', 'Meta'];
 
@@ -93,10 +95,49 @@ if (!window.__kikito) {
     return 'value' in el ? String(el.value) : el.innerText;
   };
 
+  // The visible interactive elements inside `base`, outermost documents first.
+  function* interactive(base) {
+    for (const root of roots(base)) {
+      if (root === base && root !== document && root.matches(INTERACTIVE) && visible(root)) yield root;
+      for (const el of root.querySelectorAll(INTERACTIVE)) {
+        const file = isInput(el) && el.type === 'file';
+        if (isInput(el) && el.type === 'hidden' || !file && !visible(el)) continue;
+        yield el;
+      }
+    }
+  }
+
+  const kindOf = el => [el.tagName, el.getAttribute('type') || el.getAttribute('role') || '', label(el),
+    el.id, el.getAttribute('name') || '', el.getAttribute('href') || ''].join('\u0001');
+
+  // What tells an element from the others, including the row or item it is in.
+  const signature = el => `${kindOf(el)}\u0001${clean(el.closest(REPEATED)?.textContent, 300)}`;
+
+  // An element keeps its number for as long as the document lasts.
+  const numbers = new WeakMap();
+  const number = el => {
+    if (!numbers.has(el)) numbers.set(el, kikito.refs.push({ el: new WeakRef(el), signature: null }));
+    return numbers.get(el);
+  };
+
+  // Pages often replace an element by an equal one. Only one that had no equal when it was read
+  // can be found again: with two alike, the number could end up on the wrong one.
+  const again = ref => {
+    const entry = kikito.refs[ref - 1];
+    if (!entry?.signature) return null;
+    const alike = [];
+    for (const el of interactive(document)) if (signature(el) === entry.signature) alike.push(el);
+    if (alike.length !== 1) return null;
+    entry.el = new WeakRef(alike[0]);
+    numbers.set(alike[0], ref);
+    return alike[0];
+  };
+
   kikito.find = (ref, selector) => {
     if (ref !== null) {
-      const el = kikito.refs[ref - 1];
-      if (!el || !el.isConnected) {
+      const known = kikito.refs[ref - 1]?.el.deref();
+      const el = known?.isConnected ? known : again(ref);
+      if (!el) {
         throw new Error(`o elemento ${ref} não existe mais nesta página: rode browser_read e use os números novos`);
       }
       return el;
@@ -111,12 +152,7 @@ if (!window.__kikito) {
   // The visible interactive element with this name; an exact name wins over one that contains it.
   kikito.named = name => {
     const wanted = plain(name);
-    const seen = [];
-    for (const root of roots(document)) {
-      for (const el of root.querySelectorAll(INTERACTIVE)) {
-        if (visible(el)) seen.push([el, plain(label(el))]);
-      }
-    }
+    const seen = [...interactive(document)].filter(visible).map(el => [el, plain(label(el))]);
     let found = seen.filter(([, text]) => text === wanted);
     if (!found.length) found = seen.filter(([, text]) => text.includes(wanted));
     found = found.map(([el]) => el);
@@ -139,6 +175,29 @@ if (!window.__kikito) {
     }
   };
 
+  // Keeps in `picked` the field at a point of the visible area.
+  kikito.pick = (x, y) => {
+    let root = document, hit = null;
+    for (;;) {
+      const inner = root.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+      const frame = frameDocument(hit);
+      if (frame) {
+        const box = hit.getBoundingClientRect();
+        x -= box.left + hit.clientLeft;
+        y -= box.top + hit.clientTop;
+      }
+      root = frame || hit.shadowRoot;
+      if (!root) break;
+    }
+    kikito.picked = hit && (hit.closest(FIELDS) || hit.closest('label')?.control);
+    if (!kikito.picked) {
+      throw new Error(`não há campo nesse ponto, e sim ${hit ? describe(hit) : 'nada'}: confira com browser_screenshot`);
+    }
+    return true;
+  };
+
   kikito.field = el => ({
     kind: fieldKind(el),
     type: el.type || el.tagName.toLowerCase(),
@@ -151,39 +210,41 @@ if (!window.__kikito) {
   kikito.read = ({ offset, query, scope, maxText, maxElements }) => {
     const base = scope || document;
     const wanted = plain(query);
-    kikito.refs = [];
     const elements = [];
+    const listed = [];
+    const alike = new Map();
     let matched = 0;
-    for (const root of roots(base)) {
-      const found = [...root.querySelectorAll(INTERACTIVE)];
-      if (root === scope && scope.matches(INTERACTIVE)) found.unshift(scope);
-      for (const el of found) {
-        const file = isInput(el) && el.type === 'file';
-        if (isInput(el) && el.type === 'hidden' || !file && !visible(el)) continue;
-        const ref = kikito.refs.push(el);
-        const item = { ref, tag: el.tagName.toLowerCase(), label: label(el) };
-        const kind = el.getAttribute('type') || el.getAttribute('role');
-        if (kind) item.type = kind;
-        if (el.href) item.href = String(el.href);
-        if (wanted && !plain(`${item.label} ${item.type || ''} ${item.href || ''} ${el.name || ''} ${el.id}`)
-          .includes(wanted)) continue;
-        if (++matched > maxElements) continue;
-        const field = fieldKind(el);
-        if (['text', 'native', 'select'].includes(field)) {
-          const value = valueOf(el);
-          if (value) item.value = value.slice(0, 200);
-        }
-        if (field === 'select') {
-          item.options = [...el.options].slice(0, 30).map(o => clean(o.label, 80));
-          if (el.options.length > 30) item.options.push(`… mais ${el.options.length - 30}`);
-        }
-        if (el.checked || el.getAttribute('aria-checked') === 'true') item.checked = true;
-        if (el.getAttribute('aria-expanded')) item.expanded = el.getAttribute('aria-expanded') === 'true';
-        if (isDisabled(el)) item.disabled = true;
-        const r = el.getBoundingClientRect();
-        if (!(r.bottom > 0 && r.top < el.ownerDocument.defaultView.innerHeight)) item.offscreen = true;
-        elements.push(item);
+    for (const el of interactive(base)) {
+      const own = signature(el);
+      alike.set(own, (alike.get(own) || 0) + 1);
+      const item = { ref: 0, tag: el.tagName.toLowerCase(), label: label(el) };
+      const kind = el.getAttribute('type') || el.getAttribute('role');
+      if (kind) item.type = kind;
+      if (el.href) item.href = String(el.href);
+      if (wanted && !plain(`${item.label} ${item.type || ''} ${item.href || ''} ${el.name || ''} ${el.id}`)
+        .includes(wanted)) continue;
+      if (++matched > maxElements) continue;
+      item.ref = number(el);
+      listed.push([item.ref, own]);
+      const field = fieldKind(el);
+      if (['text', 'native', 'select'].includes(field)) {
+        const value = valueOf(el);
+        if (value) item.value = value.slice(0, 200);
       }
+      if (field === 'select') {
+        item.options = [...el.options].slice(0, 30).map(o => clean(o.label, 80));
+        if (el.options.length > 30) item.options.push(`… mais ${el.options.length - 30}`);
+      }
+      if (el.checked || el.getAttribute('aria-checked') === 'true') item.checked = true;
+      if (el.getAttribute('aria-expanded')) item.expanded = el.getAttribute('aria-expanded') === 'true';
+      if (isDisabled(el)) item.disabled = true;
+      const r = el.getBoundingClientRect();
+      if (!(r.bottom > 0 && r.top < el.ownerDocument.defaultView.innerHeight)) item.offscreen = true;
+      elements.push(item);
+    }
+    // A partial reading does not know whether there are equal elements elsewhere.
+    for (const [ref, own] of listed) {
+      kikito.refs[ref - 1].signature = !scope && alike.get(own) === 1 ? own : null;
     }
     const text = fullText(base);
     const page = {
@@ -287,6 +348,88 @@ if (!window.__kikito) {
     el.focus();
     announce(el);
     return el.value;
+  };
+
+  const stateOf = el => ({
+    checked: !!el.checked || el.getAttribute('aria-checked') === 'true',
+    expanded: el.getAttribute('aria-expanded') === 'true',
+    selected: el.getAttribute('aria-selected') === 'true',
+    disabled: isDisabled(el),
+  });
+
+  const survey = () => {
+    const elements = new Map();
+    for (const el of interactive(document)) elements.set(el, { kind: kindOf(el), state: stateOf(el) });
+    const lines = fullText(document).split('\n').map(line => clean(line, 200)).filter(Boolean);
+    return { lines: lines.slice(0, 5000), elements };
+  };
+
+  // What is in `list` more often than in `other`.
+  const beyond = (list, other) => {
+    const left = new Map();
+    for (const item of other) left.set(item, (left.get(item) || 0) + 1);
+    return list.filter(item => {
+      const count = left.get(item) || 0;
+      left.set(item, count - 1);
+      return count <= 0;
+    });
+  };
+
+  const shortened = (list, limit) => list.length > limit
+    ? [...list.slice(0, limit), `… mais ${list.length - limit}`] : list;
+
+  // Resolves once the page stops changing, at most 400 ms from now.
+  const quiet = () => new Promise(resolve => {
+    const finish = () => { observer.disconnect(); clearTimeout(pause); clearTimeout(limit); resolve(); };
+    let pause = setTimeout(finish, 60);
+    const limit = setTimeout(finish, 400);
+    const observer = new MutationObserver(() => { clearTimeout(pause); pause = setTimeout(finish, 60); });
+    observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+  });
+
+  kikito.mark = () => { kikito.before = survey(); return true; };
+
+  // What the page shows now that it did not at `mark`, and the reverse.
+  kikito.changes = async () => {
+    const before = kikito.before;
+    kikito.before = null;
+    await quiet();
+    const now = survey();
+    const result = {};
+    const added = beyond(now.lines, before.lines);
+    const removed = beyond(before.lines, now.lines);
+    if (added.length) result.text_added = shortened(added, 20);
+    if (removed.length) result.text_removed = shortened(removed, 10);
+    const fresh = [...now.elements].filter(([el]) => !before.elements.has(el));
+    const gone = [...before.elements].filter(([el]) => !now.elements.has(el));
+    // An element replaced by an equal one did not change for who looks at the page.
+    const kinds = list => list.map(([, { kind }]) => kind);
+    const newKinds = beyond(kinds(fresh), kinds(gone));
+    const elements = [];
+    for (const [el, { kind }] of fresh) {
+      const place = newKinds.indexOf(kind);
+      if (place < 0) continue;
+      newKinds.splice(place, 1);
+      const item = { ref: number(el), tag: el.tagName.toLowerCase(), label: label(el) };
+      const type = el.getAttribute('type') || el.getAttribute('role');
+      if (type) item.type = type;
+      elements.push(item);
+      if (elements.length === 20) break;
+    }
+    if (elements.length) result.elements_added = elements;
+    if (newKinds.length) result.elements_added_note = `mais ${newKinds.length}; veja com browser_read`;
+    const missing = beyond(kinds(gone), kinds(fresh)).length;
+    if (missing) result.elements_removed = missing;
+    const states = [];
+    for (const [el, { state }] of now.elements) {
+      const old = before.elements.get(el)?.state;
+      const changed = old && Object.keys(state).filter(name => state[name] !== old[name]);
+      if (!changed?.length) continue;
+      states.push({ ref: number(el), label: label(el),
+        ...Object.fromEntries(changed.map(name => [name, state[name]])) });
+    }
+    if (states.length) result.states = states.slice(0, 20);
+    return Object.keys(result).length ? result : 'nada visível mudou até agora';
   };
 
   // Records the next key a page receives; keys typed into another site's frame are out of reach.

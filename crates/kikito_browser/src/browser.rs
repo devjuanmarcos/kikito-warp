@@ -9,20 +9,26 @@ mod capture;
 mod fields;
 mod keys;
 mod pages;
+mod playwright;
 mod schemas;
 mod screen;
 mod watch;
+mod wire;
 
+use std::cell::RefCell;
 use std::fs;
+use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) use capture::screenshot;
 pub(crate) use fields::{type_text, upload};
+pub(crate) use playwright::playwright;
 use reqwest::Url;
+use reqwest::blocking::Client;
 pub(crate) use schemas::*;
 pub(crate) use screen::resize;
 use serde_json::{Value, json};
@@ -43,9 +49,22 @@ no Kikito (ou use browser_open com uma URL, que abre o painel) e tente de novo. 
 uma versão antiga, sem porta DevTools, atualize-o. Também é possível apontar para outro Chromium \
 com o argumento endpoint (ex.: http://127.0.0.1:9222) ou a variável KIKITO_BROWSER_CDP.";
 
-/// The page the agent last worked on, so later calls without `target_id` stay on it. Kept after
-/// that page is gone: falling back to the visible page then would act on one of the user's.
+/// The page the agent last opened, where calls without `target_id` go. Kept after that page is
+/// gone: falling back to the visible page then would act on one of the user's.
 static CURRENT_TARGET: Mutex<Option<String>> = Mutex::new(None);
+
+thread_local! {
+    /// The current page as the call on this thread sees it, whatever other calls open meanwhile.
+    static CALL_TARGET: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Runs `call` with `page` as its current page.
+pub(crate) fn on_page<T>(page: Option<String>, call: impl FnOnce() -> T) -> T {
+    let before = CALL_TARGET.replace(page);
+    let result = call();
+    CALL_TARGET.set(before);
+    result
+}
 
 // --- Endpoint discovery ---------------------------------------------------------------------
 
@@ -85,16 +104,22 @@ pub(crate) fn parse_port_file(contents: &str) -> Option<u16> {
         .filter(|port| *port != 0)
 }
 
-fn http_client() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
+/// Building a client takes longer than any request to this machine.
+static HTTP: LazyLock<Result<Client, String>> = LazyLock::new(|| {
+    Client::builder()
         .timeout(Duration::from_secs(5))
+        .pool_max_idle_per_host(0)
         .no_proxy()
         .build()
         .map_err(|err| err.to_string())
+});
+
+fn http_client() -> Result<&'static Client, String> {
+    HTTP.as_ref().map_err(Clone::clone)
 }
 
-fn get_json(client: &reqwest::blocking::Client, url: &str) -> Result<Value, String> {
-    client
+fn get_json(url: &str) -> Result<Value, String> {
+    http_client()?
         .get(url)
         .send()
         .and_then(|response| response.error_for_status())
@@ -105,13 +130,12 @@ fn get_json(client: &reqwest::blocking::Client, url: &str) -> Result<Value, Stri
 
 /// Returns the first live DevTools HTTP endpoint, e.g. `http://127.0.0.1:53412`.
 fn resolve_endpoint(arguments: &Value) -> Result<String, String> {
-    let client = http_client()?;
     let explicit = string_arg(arguments, "endpoint")
         .map(str::to_owned)
         .or_else(|| std::env::var(ENDPOINT_ENV).ok().filter(|v| !v.is_empty()));
     if let Some(endpoint) = explicit {
         let endpoint = endpoint.trim_end_matches('/').to_owned();
-        get_json(&client, &format!("{endpoint}/json/version"))
+        get_json(&format!("{endpoint}/json/version"))
             .map_err(|err| format!("endpoint {endpoint} não respondeu: {err}"))?;
         return Ok(endpoint);
     }
@@ -124,11 +148,31 @@ fn resolve_endpoint(arguments: &Value) -> Result<String, String> {
             continue;
         };
         let endpoint = format!("http://127.0.0.1:{port}");
-        if get_json(&client, &format!("{endpoint}/json/version")).is_ok() {
+        if get_json(&format!("{endpoint}/json/version")).is_ok() {
             return Ok(endpoint);
         }
     }
     Err(NOT_AVAILABLE.to_owned())
+}
+
+/// The address where Kikito's browser last answered.
+static ENDPOINT: Mutex<Option<String>> = Mutex::new(None);
+
+/// The DevTools address and the pages open there.
+fn live_pages(arguments: &Value) -> Result<(String, Vec<PageTarget>), String> {
+    let external = is_external(arguments);
+    let known = ENDPOINT.lock().ok().and_then(|endpoint| endpoint.clone());
+    if let Some(endpoint) = known.filter(|_| !external)
+        && let Ok(pages) = list_pages(&endpoint)
+    {
+        return Ok((endpoint, pages));
+    }
+    let endpoint = resolve_endpoint(arguments)?;
+    let pages = list_pages(&endpoint)?;
+    if !external && let Ok(mut known) = ENDPOINT.lock() {
+        *known = Some(endpoint.clone());
+    }
+    Ok((endpoint, pages))
 }
 
 #[derive(Clone, Debug)]
@@ -140,8 +184,7 @@ struct PageTarget {
 }
 
 fn list_pages(endpoint: &str) -> Result<Vec<PageTarget>, String> {
-    let client = http_client()?;
-    let targets = get_json(&client, &format!("{endpoint}/json/list"))?;
+    let targets = get_json(&format!("{endpoint}/json/list"))?;
     Ok(targets
         .as_array()
         .into_iter()
@@ -173,8 +216,17 @@ struct Session {
     recovered: bool,
     /// The file picker the page asked for, kept from opening on the user's screen.
     file_chooser: Option<Value>,
+    /// The page started going to another document, which has not arrived yet.
+    leaving: bool,
+    /// Another document or address arrived since [`Session::mark`].
+    arrived: bool,
+    loaded: bool,
 }
 
+/// How long after a click or key a page may still start to navigate because of it.
+const NAVIGATION_START: Duration = Duration::from_millis(100);
+/// Windows rounds socket timeouts up to half a second, so shorter ones are waited for here.
+const SHORT_WAIT: Duration = Duration::from_secs(1);
 /// Longest a responsive page takes to acknowledge a session.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const CRASHED: &str = "o processo da página caiu";
@@ -209,6 +261,9 @@ impl Session {
             crashed: false,
             recovered: false,
             file_chooser: None,
+            leaving: false,
+            arrived: false,
+            loaded: false,
         })
     }
 
@@ -277,17 +332,90 @@ impl Session {
         self.call_within(method, params, COMMAND_TIMEOUT)
     }
 
+    fn stream(&self) -> Option<&TcpStream> {
+        match self.socket.get_ref() {
+            MaybeTlsStream::Plain(stream) => Some(stream),
+            _ => None,
+        }
+    }
+
+    fn read_socket(&mut self, timeout: Duration) -> tungstenite::Result<Option<Message>> {
+        let deadline = Instant::now() + timeout;
+        let short = timeout < SHORT_WAIT;
+        if let Some(stream) = self.stream() {
+            stream.set_nonblocking(short)?;
+            if !short {
+                stream.set_read_timeout(Some(timeout))?;
+            }
+        }
+        let read = loop {
+            match self.socket.read() {
+                Ok(message) => break Ok(Some(message)),
+                Err(tungstenite::Error::Io(error))
+                    if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
+                {
+                    if !short || Instant::now() >= deadline {
+                        break Ok(None);
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Err(error) => break Err(error),
+            }
+        };
+        if short && let Some(stream) = self.stream() {
+            stream.set_nonblocking(false)?;
+        }
+        read
+    }
+
+    /// Reads the next message, keeping what it says about the page. `None` when nothing came
+    /// within `timeout`.
+    fn receive(&mut self, timeout: Duration) -> Result<Option<Value>, String> {
+        let Some(message) = self.read_socket(timeout).map_err(|err| err.to_string())? else {
+            return Ok(None);
+        };
+        let Message::Text(text) = message else {
+            return Ok(Some(Value::Null));
+        };
+        let message: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
+        let params = &message["params"];
+        let on_main_frame = params["frameId"] == self.target.id.as_str();
+        match message["method"].as_str() {
+            Some("Page.javascriptDialogOpening") => self.answer_dialog(params)?,
+            Some("Page.fileChooserOpened") => self.file_chooser = Some(params.clone()),
+            Some("Inspector.targetCrashed") => self.crashed = true,
+            Some("Page.frameStartedLoading") if on_main_frame => self.leaving = true,
+            Some("Page.frameStoppedLoading") if on_main_frame => self.leaving = false,
+            Some("Page.frameNavigated") if params["frame"]["parentId"].is_null() => {
+                self.leaving = false;
+                self.arrived = true;
+            }
+            Some("Page.navigatedWithinDocument") if on_main_frame => self.arrived = true,
+            Some("Page.loadEventFired") => self.loaded = true,
+            Some(_) | None => {}
+        }
+        Ok(Some(message))
+    }
+
+    /// Follows the page until `done`, for at most `timeout`. Returns whether it got there; an
+    /// error means the connection ended.
+    fn listen(&mut self, timeout: Duration, done: impl Fn(&Self) -> bool) -> Result<bool, String> {
+        let deadline = Instant::now() + timeout;
+        while !done(self) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.receive(left)?.is_none() {
+                return Ok(done(self));
+            }
+        }
+        Ok(true)
+    }
+
     fn call_within(
         &mut self,
         method: &str,
         params: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
-        if let MaybeTlsStream::Plain(stream) = self.socket.get_ref() {
-            stream
-                .set_read_timeout(Some(timeout))
-                .map_err(|err| err.to_string())?;
-        }
         self.next_id += 1;
         let id = self.next_id;
         let request = json!({ "id": id, "method": method, "params": params });
@@ -296,34 +424,16 @@ impl Session {
             .map_err(|err| format!("{method}: {err}"))?;
         let deadline = Instant::now() + timeout;
         loop {
-            if Instant::now() > deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let reply = if left.is_zero() {
+                None
+            } else {
+                self.receive(left)
+                    .map_err(|error| format!("{method}: {error}"))?
+            };
+            let Some(reply) = reply else {
                 return Err(format!("{method}: tempo esgotado ({}s)", timeout.as_secs()));
-            }
-            let message = self.socket.read().map_err(|err| match err {
-                tungstenite::Error::Io(io)
-                    if io.kind() == std::io::ErrorKind::TimedOut
-                        || io.kind() == std::io::ErrorKind::WouldBlock =>
-                {
-                    format!("{method}: tempo esgotado ({}s)", timeout.as_secs())
-                }
-                err => format!("{method}: {err}"),
-            })?;
-            let Message::Text(text) = message else {
-                continue;
             };
-            let Ok(reply) = serde_json::from_str::<Value>(text.as_str()) else {
-                continue;
-            };
-            if reply["method"] == "Page.javascriptDialogOpening" {
-                self.answer_dialog(&reply["params"])?;
-                continue;
-            }
-            if reply["method"] == "Inspector.targetCrashed" {
-                self.crashed = true;
-            }
-            if reply["method"] == "Page.fileChooserOpened" {
-                self.file_chooser = Some(reply["params"].clone());
-            }
             if self.crashed && method != "Inspector.enable" {
                 return Err(format!("{method}: {CRASHED}"));
             }
@@ -344,9 +454,13 @@ impl Session {
     fn reconnect(&mut self) -> Result<(), String> {
         let accept_dialogs = self.accept_dialogs;
         let dialogs = std::mem::take(&mut self.dialogs);
+        let file_chooser = self.file_chooser.take();
+        let recovered = self.recovered;
         *self = Self::connect(self.target.clone())?;
         self.accept_dialogs = accept_dialogs;
         self.dialogs = dialogs;
+        self.file_chooser = file_chooser;
+        self.recovered = recovered;
         self.probe()
     }
 
@@ -412,27 +526,63 @@ impl Session {
 
     /// The file picker opened by the last action, waiting a moment for it.
     fn wait_file_chooser(&mut self) -> Option<Value> {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while self.file_chooser.is_none() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(100));
-            // Any reply also delivers the events that came before it.
-            self.eval("0").ok()?;
-        }
+        let _ = self.listen(Duration::from_secs(2), |page| page.file_chooser.is_some());
         self.file_chooser.take()
     }
 
+    /// Waits for the navigation the last action started, if any, and for the page to load.
     fn wait_until_loaded(&mut self, timeout: Duration) {
         let deadline = Instant::now() + timeout;
-        // A navigation replaces the document, so early evaluations may fail or see the old one.
-        thread::sleep(Duration::from_millis(200));
+        let mut followed = self.listen(NAVIGATION_START, |page| page.leaving || page.arrived);
         while Instant::now() < deadline && !self.crashed {
+            if followed.is_err() && self.reconnect().is_err() {
+                return;
+            }
+            if self.leaving {
+                // Until the new document arrives, evaluations still see the old one.
+                followed = self.listen(time_left(deadline), |page| !page.leaving);
+                continue;
+            }
+            self.loaded = false;
             if let Ok(state) = self.eval_within("document.readyState", time_left(deadline))
                 && state == "complete"
+                && !self.leaving
             {
                 return;
             }
-            thread::sleep(Duration::from_millis(200));
+            followed = self.listen(Duration::from_millis(100), |page| {
+                page.loaded || page.leaving
+            });
         }
+    }
+
+    /// Waits for a new tab, which starts empty, to begin going to its address.
+    fn wait_for_address(&mut self) {
+        if self.eval("location.href").ok() == Some(json!("about:blank")) {
+            let _ = self.listen(Duration::from_secs(3), |page| page.leaving || page.arrived);
+        }
+    }
+
+    /// Takes note of what the page shows, for [`Session::outcome`] to compare after an action.
+    fn mark(&mut self) {
+        self.arrived = false;
+        let _ = self.run("__kikito.mark()");
+    }
+
+    /// The page after an action, with what changed on it.
+    fn outcome(&mut self) -> Value {
+        let changed = self
+            .eval("window.__kikito === undefined || !__kikito.before ? null : __kikito.changes()");
+        let mut info = self.page_info();
+        match changed {
+            // The notes went away with the document they were about.
+            Ok(Value::Null) => {
+                info["changed"] = json!("Outra página foi carregada: leia com browser_read.");
+            }
+            Ok(changed) => info["changed"] = changed,
+            Err(_) => {}
+        }
+        info
     }
 
     fn page_info(&mut self) -> Value {
@@ -475,16 +625,34 @@ fn time_left(deadline: Instant) -> Duration {
 }
 
 fn remember(target: &str) {
+    CALL_TARGET.set(Some(target.to_owned()));
     if let Ok(mut current) = CURRENT_TARGET.lock() {
         *current = Some(target.to_owned());
     }
 }
 
-fn remembered() -> Option<String> {
+/// Keeps the current page current after Kikito gave its tab another page.
+fn replace_current(released: &str, page: &str) {
+    if CALL_TARGET.with_borrow(|current| current.as_deref() == Some(released)) {
+        CALL_TARGET.set(Some(page.to_owned()));
+    }
+    if let Ok(mut current) = CURRENT_TARGET.lock()
+        && current.as_deref() == Some(released)
+    {
+        *current = Some(page.to_owned());
+    }
+}
+
+/// The current page for calls that arrive now.
+pub(crate) fn current_page() -> Option<String> {
     CURRENT_TARGET
         .lock()
         .ok()
         .and_then(|current| current.clone())
+}
+
+fn remembered() -> Option<String> {
+    CALL_TARGET.with_borrow(Clone::clone).or_else(current_page)
 }
 
 fn truncate_chars(text: &str, limit: usize) -> String {
@@ -558,14 +726,14 @@ fn is_external(arguments: &Value) -> bool {
 /// users, so there the visible page also serves.
 fn find_session(arguments: &Value) -> Result<Session, String> {
     let external = is_external(arguments);
-    let endpoint = resolve_endpoint(arguments)?;
-    let mut pages = list_pages(&endpoint)?;
+    let (_, mut pages) = live_pages(arguments)?;
     if pages.is_empty() && external {
         return Err("Esse navegador não tem nenhuma página aberta.".to_owned());
     }
     let mut wanted = string_arg(arguments, "target_id")
         .map(str::to_owned)
-        .or_else(remembered);
+        .or_else(remembered)
+        .map(|target| pages::latest(&target));
     let mut reloading = false;
     if !external {
         let Some(target) = &wanted else {
@@ -578,7 +746,8 @@ fn find_session(arguments: &Value) -> Result<Session, String> {
         if pages.iter().all(|page| page.id != *target)
             && let Some(revived) = pages::revive(target)
         {
-            pages = list_pages(&endpoint)?;
+            (_, pages) = live_pages(arguments)?;
+            replace_current(target, &revived);
             wanted = Some(revived);
             reloading = true;
         }
@@ -588,7 +757,6 @@ fn find_session(arguments: &Value) -> Result<Session, String> {
         if !external {
             pages::claim(&page.id)?;
         }
-        remember(&page.id);
         watch::watch(page);
         let mut session = Session::connect(page.clone())?;
         if reloading {
@@ -644,8 +812,7 @@ fn target_expression(arguments: &Value) -> Result<String, String> {
 // --- Tools ----------------------------------------------------------------------------------
 
 pub(crate) fn status(arguments: &Value) -> ToolResult {
-    let endpoint = resolve_endpoint(arguments)?;
-    let pages = list_pages(&endpoint)?;
+    let (endpoint, pages) = live_pages(arguments)?;
     let current = remembered();
     let opened = pages::opened();
     let pages: Vec<Value> = pages
@@ -660,7 +827,12 @@ pub(crate) fn status(arguments: &Value) -> ToolResult {
             })
         })
         .collect();
-    pretty(&json!({ "endpoint": endpoint, "pages": pages }))
+    let mut report = json!({ "pages": pages });
+    // Kikito's own address reaches every tab and sign-in; scripts get theirs in browser_playwright.
+    if is_external(arguments) {
+        report["endpoint"] = json!(endpoint);
+    }
+    pretty(&report)
 }
 
 /// Whether `query` names a local file. Kikito's address bar would send it to the search engine.
@@ -678,20 +850,23 @@ pub(crate) fn is_local_file(query: &str) -> bool {
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
 }
 
+const LOCAL_FILE: &str = "o navegador do Kikito não abre arquivos locais por aqui. Sirva a pasta \
+por HTTP (por exemplo em http://localhost:8000) e abra esse endereço.";
+
 pub(crate) fn open(arguments: &Value) -> ToolResult {
     let url = required_string(arguments, "url")?;
     if is_local_file(url) {
-        return Err(
-            "o navegador do Kikito não abre arquivos locais por aqui. Sirva a pasta por HTTP (por \
-             exemplo em http://localhost:8000) e abra esse endereço."
-                .to_owned(),
-        );
+        return Err(LOCAL_FILE.to_owned());
     }
     let target = pages::open(url, &arguments["instance_id"])?;
     remember(&target);
-    let mut session = find_session(&json!({}))?;
     if flag(arguments, "show") {
         pages::show(&target)?;
+    }
+    let mut session = session(&json!({ "target_id": target }))
+        .map_err(|error| format!("a aba {target} abriu, mas {error}"))?;
+    if url.trim() != "about:blank" {
+        session.wait_for_address();
     }
     session.wait_until_loaded(DEFAULT_WAIT);
     pretty(&session.page_info())
@@ -812,6 +987,7 @@ pub(crate) fn navigate(arguments: &Value) -> ToolResult {
     let url = required_string(arguments, "url")?;
     let mut session = session(arguments)?;
     session.accept_dialogs = Some(false);
+    session.arrived = false;
     match url {
         "back" => step_history(&mut session, -1)?,
         "forward" => step_history(&mut session, 1)?,
@@ -959,7 +1135,7 @@ fn await_element(session: &mut Session, expression: &str) -> Result<(), String> 
             {
                 return Err(error);
             }
-            Err(_) => thread::sleep(Duration::from_millis(120)),
+            Err(_) => thread::sleep(Duration::from_millis(50)),
         }
     }
 }
@@ -987,7 +1163,7 @@ fn locate_element(session: &mut Session, element: &str) -> Result<ElementPlace, 
             ));
         }
         previous = Some(point);
-        thread::sleep(Duration::from_millis(120));
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -1014,6 +1190,7 @@ pub(crate) fn click(arguments: &Value) -> ToolResult {
         }
     };
     let mut session = acting_session(arguments)?;
+    session.mark();
     let mut clicked = None;
     let mut note = None;
     if let Some((x, y)) = point {
@@ -1063,7 +1240,7 @@ pub(crate) fn click(arguments: &Value) -> ToolResult {
     if gesture != Gesture::Hover {
         session.wait_until_loaded(Duration::from_secs(5));
     }
-    let mut info = session.page_info();
+    let mut info = session.outcome();
     if let Some(clicked) = clicked {
         info["clicked"] = json!(clicked);
     }
@@ -1099,13 +1276,14 @@ pub(crate) fn press(arguments: &Value) -> ToolResult {
         await_element(&mut session, &element)?;
         session.run(&format!("({element}).focus()"))?;
     }
+    session.mark();
     let reach = session.run(&format!("__kikito.expectKey({})", key.is_modifier()))?;
     press_key(&mut session, name)?;
     let received = received_key(&mut session)?;
     if key.key == "Enter" || matches!(received, Received::PageChanged) {
         session.wait_until_loaded(Duration::from_secs(5));
     }
-    let mut info = session.page_info();
+    let mut info = session.outcome();
     match received {
         Received::By(target) => info["received_by"] = json!(target),
         Received::PageChanged => info["received_by"] = json!("página anterior, que já navegou"),
@@ -1146,7 +1324,7 @@ fn received_key(session: &mut Session) -> Result<Received, String> {
         if Instant::now() > deadline {
             return Ok(Received::Nobody);
         }
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -1168,12 +1346,13 @@ pub(crate) fn eval(arguments: &Value) -> ToolResult {
 }
 
 pub(crate) fn console(arguments: &Value) -> ToolResult {
-    let started = Instant::now();
     let session = session(arguments)?;
-    watch::settle(started);
     let only_errors = flag(arguments, "only_errors");
     let entries: Vec<Value> = watch::watcher(&session.target.id)
-        .map(|watcher| watcher.console(flag(arguments, "clear")))
+        .map(|watcher| {
+            watcher.settle();
+            watcher.console(flag(arguments, "clear"))
+        })
         .unwrap_or_default()
         .into_iter()
         .filter(|entry| !only_errors || watch::is_error(entry))
@@ -1270,11 +1449,8 @@ pub(crate) fn close(arguments: &Value) -> ToolResult {
     if !flag(arguments, "all") {
         return close_page(arguments);
     }
-    let endpoint = resolve_endpoint(arguments)?;
-    let live = list_pages(&endpoint)?;
-    let mut closed = 0;
-    let mut failures = Vec::new();
-    for target in pages::opened() {
+    let (_, live) = live_pages(arguments)?;
+    let close = &|target: String| {
         // Kikito may have released the page of a tab that is still there.
         let target = if live.iter().any(|page| page.id == target) {
             target
@@ -1282,13 +1458,22 @@ pub(crate) fn close(arguments: &Value) -> ToolResult {
             revived
         } else {
             pages::forget(&target);
-            continue;
+            return None;
         };
-        match close_page(&json!({ "target_id": target })) {
-            Ok(_) => closed += 1,
-            Err(error) => failures.push(error),
-        }
-    }
+        Some(close_page(&json!({ "target_id": target })))
+    };
+    let results: Vec<ToolResult> = thread::scope(|scope| {
+        let closing: Vec<_> = pages::opened()
+            .into_iter()
+            .map(|target| scope.spawn(move || close(target)))
+            .collect();
+        closing
+            .into_iter()
+            .filter_map(|closing| closing.join().ok().flatten())
+            .collect()
+    });
+    let closed = results.iter().filter(|result| result.is_ok()).count();
+    let failures: Vec<String> = results.into_iter().filter_map(Result::err).collect();
     if failures.is_empty() {
         Ok(format!("{closed} aba(s) que você abriu foram fechadas."))
     } else {
@@ -1297,25 +1482,29 @@ pub(crate) fn close(arguments: &Value) -> ToolResult {
 }
 
 fn close_page(arguments: &Value) -> ToolResult {
-    let endpoint = resolve_endpoint(arguments)?;
     let mut session = find_session(arguments)?;
+    let (endpoint, _) = live_pages(arguments)?;
     let target = session.target.id.clone();
     if is_external(arguments) || session.probe().is_err() {
         // A standalone Chromium owns its targets, and a stuck page cannot close itself.
-        drop(session);
-        let client = http_client()?;
-        client
+        http_client()?
             .get(format!("{endpoint}/json/close/{target}"))
             .send()
             .map_err(|err| format!("falha ao fechar {target}: {err}"))?;
     } else {
         // Kikito owns its tabs: the page asks to close its window and Kikito closes the tab.
+        session.accept_dialogs = Some(false);
         let _ = session.eval("setTimeout(() => window.close(), 0), true");
-        drop(session);
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(250));
+        // The connection ends with the page.
+        if session
+            .listen(Duration::from_millis(100), |_| false)
+            .is_err()
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
         if list_pages(&endpoint).is_ok_and(|pages| pages.iter().all(|page| page.id != target)) {
             pages::forget(&target);
             return Ok(format!("Aba {target} fechada."));
@@ -1390,7 +1579,14 @@ pub(crate) fn wait(arguments: &Value) -> ToolResult {
             Err(_) if session.crashed => session.recover()?,
             Ok(_) | Err(_) => {}
         }
-        thread::sleep(Duration::from_millis(250));
+        if session
+            .listen(Duration::from_millis(100), |page| page.crashed)
+            .is_err()
+            && session.reconnect().is_err()
+            && !session.crashed
+        {
+            return Err(format!("a página fechou. Até então, {failure}."));
+        }
     }
     let info = session.page_info();
     Err(format!(
@@ -1405,3 +1601,6 @@ pub(crate) fn wait(arguments: &Value) -> ToolResult {
 #[cfg(test)]
 #[path = "browser_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod real_tests;

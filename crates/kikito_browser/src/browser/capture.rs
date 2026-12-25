@@ -40,7 +40,7 @@ fn ensure_visible(session: &mut Session, arguments: &Value) -> Result<(), String
         if is_visible(session)? {
             return Ok(());
         }
-        thread::sleep(Duration::from_millis(150));
+        thread::sleep(Duration::from_millis(50));
     }
     Err(format!(
         "a página está parada em segundo plano e não acordou, então não dá para capturá-la. Tente \

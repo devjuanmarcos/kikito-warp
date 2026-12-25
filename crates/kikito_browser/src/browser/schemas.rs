@@ -31,7 +31,7 @@ fn on_page(properties: Value, required: &[&str]) -> Value {
 
 fn on_element(properties: Value, required: &[&str]) -> Value {
     let mut all = properties;
-    all["ref"] = json!({ "type": "integer", "description": "Número do elemento devolvido por browser_read." });
+    all["ref"] = json!({ "type": "integer", "description": "Número do elemento em browser_read ou em changed. Vale enquanto a página for a mesma." });
     all["label"] = json!({
         "type": "string",
         "description": "Nome visível do elemento (Salvar, E-mail), no lugar de ref.",
@@ -228,6 +228,12 @@ pub(crate) fn type_schema() -> Value {
                 "type": "boolean",
                 "description": "Aperta Enter no fim, para enviar o formulário. Padrão: false.",
             },
+            "x": {
+                "type": "number",
+                "description": "Posição horizontal do campo na área visível, em pixels CSS. Use com \
+                                y, sem ref nem selector.",
+            },
+            "y": { "type": "number", "description": "Posição vertical do campo. Use com x." },
             "accept_dialogs": accept_dialogs_property(),
         }),
         &["text"],
