@@ -85,7 +85,7 @@ fn requests_schema() -> Value {
                 },
                 "body": {
                     "type": "object",
-                    "description": "O próprio JSON do corpo ({\"nome\": \"Ana\"}), ou {\"type\": \"json\"|\"text\"|\"form\"|\"none\", \"content\": …} para escolher o tipo. Em form, content é {\"campo\": \"valor\"}. Corpo que é uma lista: {\"type\": \"json\", \"content\": \"[…]\"}.",
+                    "description": "O próprio JSON do corpo ({\"nome\": \"Ana\"}), ou {\"type\": \"json\"|\"text\"|\"form\"|\"graphql\"|\"none\", \"content\": …} para escolher o tipo. Em graphql, content é a consulta, e variables, ao lado, um objeto. Em form, content é {\"campo\": \"valor\"}. Corpo que é uma lista: {\"type\": \"json\", \"content\": \"[…]\"}.",
                 },
                 "tests": {
                     "type": "string",
@@ -388,6 +388,7 @@ fn body(value: Option<&Value>) -> Result<Option<RequestBody>, String> {
     let json = |value: &Value| RequestBody {
         kind: BodyKind::Json,
         content: serde_json::to_string_pretty(value).unwrap_or_default(),
+        ..Default::default()
     };
     let value = match value {
         None => return Ok(None),
@@ -395,15 +396,19 @@ fn body(value: Option<&Value>) -> Result<Option<RequestBody>, String> {
         Some(value) => value,
     };
     if let Some(map) = value.as_object()
-        && map.keys().all(|key| key == "type" || key == "content")
+        && map
+            .keys()
+            .all(|key| matches!(key.as_str(), "type" | "content" | "variables"))
         && let Some(kind) = map.get("type").and_then(Value::as_str)
         && let Some(kind) = match kind {
             "none" => Some(BodyKind::None),
             "json" => Some(BodyKind::Json),
             "text" => Some(BodyKind::Text),
             "form" => Some(BodyKind::Form),
+            "graphql" => Some(BodyKind::Graphql),
             _ => None,
         }
+        && (kind == BodyKind::Graphql || !map.contains_key("variables"))
     {
         let content = map.get("content").unwrap_or(&Value::Null);
         let content = match (kind, content) {
@@ -413,9 +418,21 @@ fn body(value: Option<&Value>) -> Result<Option<RequestBody>, String> {
                 let fields = key_values(Some(content), "body.content")?.unwrap_or_default();
                 kikito_api::http::format_key_values(&fields, "=")
             }
+            (BodyKind::Graphql, _) => {
+                return Err("em graphql, body.content é o texto da consulta".to_owned());
+            }
             (BodyKind::Json | BodyKind::Text, content) => json(content).content,
         };
-        return Ok(Some(RequestBody { kind, content }));
+        let variables = match map.get("variables") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(text)) => text.clone(),
+            Some(variables) => json(variables).content,
+        };
+        return Ok(Some(RequestBody {
+            kind,
+            content,
+            variables,
+        }));
     }
     Ok(Some(match value {
         Value::String(text) => RequestBody {
@@ -425,6 +442,7 @@ fn body(value: Option<&Value>) -> Result<Option<RequestBody>, String> {
                 BodyKind::Text
             },
             content: text.clone(),
+            ..Default::default()
         },
         value => json(value),
     }))
@@ -459,8 +477,15 @@ fn parse_request(value: &Value) -> Result<RequestEdit, String> {
         ),
         _ => optional_text(map, "tests")?,
     };
+    let key = optional_text(map, "key")?.filter(|key| !key.is_empty());
+    let body = body(map.get("body"))?;
+    let is_graphql = body
+        .as_ref()
+        .is_some_and(|body| body.kind == BodyKind::Graphql);
+    // GraphQL goes by POST; a request found by its key already has a method.
+    let method = method.or((is_graphql && key.is_none()).then_some(HttpMethod::Post));
     Ok(RequestEdit {
-        key: optional_text(map, "key")?.filter(|key| !key.is_empty()),
+        key,
         folder: optional_text(map, "folder")?,
         name: optional_text(map, "name")?,
         method,
@@ -468,7 +493,7 @@ fn parse_request(value: &Value) -> Result<RequestEdit, String> {
         params: key_values(map.get("params"), "params")?,
         headers: key_values(map.get("headers"), "headers")?,
         auth: auth(map.get("auth"))?,
-        body: body(map.get("body"))?,
+        body,
         tests,
         separate: flag(map, "separate")?.unwrap_or_default(),
     })

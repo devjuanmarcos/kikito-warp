@@ -579,7 +579,7 @@ impl ApiClientView {
                 "Body",
                 match self.draft.body.kind {
                     BodyKind::None => None,
-                    BodyKind::Json | BodyKind::Text | BodyKind::Form => {
+                    BodyKind::Json | BodyKind::Text | BodyKind::Form | BodyKind::Graphql => {
                         Some(self.draft.body.kind.label().to_owned())
                     }
                 },
@@ -649,13 +649,13 @@ impl ApiClientView {
                 "Uma verificação por linha: status == 200 · time < 500 · body contains \"ok\" · header content-type contains \"json\" · json $.id exists",
                 None,
             ),
-            RequestTab::Body => self.body_tab(appearance),
+            RequestTab::Body => self.body_tab(appearance, app),
             RequestTab::Auth => self.auth_tab(appearance, app),
             RequestTab::Cookies => self.cookies_tab(appearance, app),
         }
     }
 
-    fn editor_with_hint(
+    pub(super) fn editor_with_hint(
         &self,
         appearance: &Appearance,
         editor: Box<dyn Element>,
@@ -686,12 +686,10 @@ impl ApiClientView {
             .finish()
     }
 
-    fn body_tab(&self, appearance: &Appearance) -> Box<dyn Element> {
-        let theme = appearance.theme();
+    fn body_kind_menu(&self, appearance: &Appearance) -> Box<dyn Element> {
         let kind = self.draft.body.kind;
-        let mut toolbar = row().with_spacing(8.);
         let open = self.open_menu == Some(MenuKind::BodyKind);
-        toolbar.add_child(with_menu(
+        with_menu(
             button(
                 appearance,
                 ("body-kind", 0),
@@ -730,7 +728,14 @@ impl ApiClientView {
                 )
             },
             below_left(),
-        ));
+        )
+    }
+
+    fn body_tab(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let kind = self.draft.body.kind;
+        let mut toolbar = row().with_spacing(8.);
+        toolbar.add_child(self.body_kind_menu(appearance));
         if let Some(content_type) = kind.content_type() {
             let content_type = mono(
                 appearance,
@@ -763,7 +768,7 @@ impl ApiClientView {
                 content.add_child(toolbar);
                 content.add_child(paragraph(
                     appearance,
-                    "Esta requisição não envia corpo. Escolha JSON, texto ou formulário para montar um.",
+                    "Esta requisição não envia corpo. Escolha JSON, texto, formulário ou GraphQL para montar um.",
                     12.,
                     theme.sub_text_color(theme.background()),
                 ));
@@ -791,6 +796,9 @@ impl ApiClientView {
                 "Um campo por linha: nome=valor. Enviado como application/x-www-form-urlencoded.",
                 Some(toolbar),
             ),
+            BodyKind::Graphql => {
+                self.graphql_body(appearance, app, || self.body_kind_menu(appearance))
+            }
         }
     }
 }

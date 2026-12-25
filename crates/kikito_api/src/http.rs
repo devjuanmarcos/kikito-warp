@@ -13,6 +13,7 @@ use instant::Instant;
 use serde_json::Value;
 
 use super::cookies::CookieJar;
+use super::graphql;
 use super::model::{ApiRequest, BodyKind, HttpMethod, RequestAuth};
 use super::variables::Scope;
 
@@ -146,6 +147,10 @@ pub fn prepare(request: &ApiRequest, scope: &Scope) -> Result<PreparedRequest, S
                 serializer.append_pair(&resolve(name.trim()), &resolve(value.trim()));
             }
             Some(serializer.finish())
+        }
+        BodyKind::Graphql => {
+            let query = resolve(&request.body.content);
+            Some(graphql::body(&query, &resolve(&request.body.variables))?)
         }
     };
     if body.is_some()

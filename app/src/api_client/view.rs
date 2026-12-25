@@ -39,6 +39,7 @@ use super::session;
 use super::storage::{self, CollectionInfo};
 use super::variables::{ChainedValues, REDACTED, Scope, ValueSource, capture_chained};
 use super::view_auth::{LoginAttempt, OAuth2Form, trimmed};
+use super::view_graphql::{GraphqlPart, SchemaRead, SchemaReading};
 use super::view_style::{self, set_rendering_view};
 use super::{agent, import, postman};
 use crate::appearance::Appearance;
@@ -208,6 +209,8 @@ pub(crate) enum ApiClientAction {
     ClearCookies,
     RemoveCookie(CookieKey),
     FormatBody,
+    SelectGraphqlPart(GraphqlPart),
+    ReadSchema,
     SelectEnvironment(String),
     SelectChatTarget(usize),
     SelectChatContent(ChatContent),
@@ -362,12 +365,17 @@ pub(crate) struct ApiClientView {
     pub(super) params_editor: ViewHandle<CodeEditorView>,
     pub(super) headers_editor: ViewHandle<CodeEditorView>,
     pub(super) body_editor: ViewHandle<CodeEditorView>,
+    pub(super) graphql_variables_editor: ViewHandle<CodeEditorView>,
+    pub(super) schema_editor: ViewHandle<CodeEditorView>,
     pub(super) tests_editor: ViewHandle<CodeEditorView>,
     pub(super) response_editor: ViewHandle<CodeEditorView>,
 
     pub(super) request_tab: RequestTab,
     pub(super) response_tab: ResponseTab,
     pub(super) raw_body: bool,
+    pub(super) graphql_part: GraphqlPart,
+    pub(super) schemas: HashMap<String, SchemaRead>,
+    pub(super) schema_reading: Option<SchemaReading>,
     pub(super) open_menu: Option<MenuKind>,
     /// Id of the tree row whose menu is open, and the menu's offset from it.
     pub(super) row_menu: Option<(String, Vector2F)>,
@@ -472,6 +480,8 @@ impl ApiClientView {
         let params_editor = Self::code_editor(ctx, "parametros.txt", true);
         let headers_editor = Self::code_editor(ctx, "headers.txt", true);
         let body_editor = Self::code_editor(ctx, "corpo.json", true);
+        let graphql_variables_editor = Self::code_editor(ctx, "variaveis.json", true);
+        let schema_editor = Self::code_editor(ctx, "esquema.graphql", false);
         let tests_editor = Self::code_editor(ctx, "testes.txt", true);
         let response_editor = Self::code_editor(ctx, "resposta.json", false);
         ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
@@ -524,11 +534,16 @@ impl ApiClientView {
             params_editor,
             headers_editor,
             body_editor,
+            graphql_variables_editor,
+            schema_editor,
             tests_editor,
             response_editor,
             request_tab: RequestTab::Params,
             response_tab: ResponseTab::Body,
             raw_body: false,
+            graphql_part: GraphqlPart::default(),
+            schemas: HashMap::new(),
+            schema_reading: None,
             open_menu: None,
             row_menu: None,
             field_before_menu: None,
@@ -682,6 +697,8 @@ impl ApiClientView {
             &self.params_editor,
             &self.headers_editor,
             &self.body_editor,
+            &self.graphql_variables_editor,
+            &self.schema_editor,
             &self.tests_editor,
             &self.response_editor,
         ]
@@ -782,9 +799,15 @@ impl ApiClientView {
         request.headers = parse_key_values(&code_text(&self.headers_editor, app), ':');
         request.body.content = match request.body.kind {
             BodyKind::None => String::new(),
-            BodyKind::Json | BodyKind::Text | BodyKind::Form => {
+            BodyKind::Json | BodyKind::Text | BodyKind::Form | BodyKind::Graphql => {
                 code_text(&self.body_editor, app).trim_end().to_owned()
             }
+        };
+        request.body.variables = match request.body.kind {
+            BodyKind::None | BodyKind::Json | BodyKind::Text | BodyKind::Form => String::new(),
+            BodyKind::Graphql => code_text(&self.graphql_variables_editor, app)
+                .trim_end()
+                .to_owned(),
         };
         let primary = self.auth_primary.as_ref(app).buffer_text(app);
         request.auth = match self.auth_kind {
@@ -895,6 +918,8 @@ impl ApiClientView {
             ctx,
         );
         set_code(&self.body_editor, &request.body.content, ctx);
+        set_code(&self.graphql_variables_editor, &request.body.variables, ctx);
+        self.graphql_part = GraphqlPart::default();
         set_code(&self.tests_editor, &request.tests, ctx);
         let oauth = match &request.auth {
             RequestAuth::OAuth2(config) => config.clone(),
@@ -913,10 +938,7 @@ impl ApiClientView {
         self.auth_kind = AuthKind::of(&request.auth);
         self.refresh_login(ctx);
         self.update_auth_placeholders(ctx);
-        let body_hint = match request.body.kind {
-            BodyKind::Json => "corpo.json",
-            BodyKind::None | BodyKind::Text | BodyKind::Form => "corpo.txt",
-        };
+        let body_hint = body_language(request.body.kind);
         self.body_editor.update(ctx, |editor, ctx| {
             editor.set_language_with_local_path(Path::new(body_hint), ctx)
         });
@@ -2353,10 +2375,10 @@ impl ApiClientView {
             }
             ApiClientAction::SetBodyKind(kind) => {
                 self.draft.body.kind = *kind;
-                let hint = match kind {
-                    BodyKind::Json => "corpo.json",
-                    BodyKind::None | BodyKind::Text | BodyKind::Form => "corpo.txt",
-                };
+                if *kind == BodyKind::Graphql && !self.draft.method.sends_body() {
+                    self.draft.method = HttpMethod::Post;
+                }
+                let hint = body_language(*kind);
                 self.body_editor.update(ctx, |editor, ctx| {
                     editor.set_language_with_local_path(Path::new(hint), ctx)
                 });
@@ -2378,6 +2400,11 @@ impl ApiClientView {
             ApiClientAction::LogOut => self.log_out(ctx),
             ApiClientAction::ClearCookies => self.clear_cookies(ctx),
             ApiClientAction::RemoveCookie(key) => self.remove_cookie(key.clone(), ctx),
+            ApiClientAction::SelectGraphqlPart(part) => self.select_graphql_part(*part, ctx),
+            ApiClientAction::ReadSchema => self.read_schema(ctx),
+            ApiClientAction::FormatBody if self.draft.body.kind == BodyKind::Graphql => {
+                self.format_graphql_variables(ctx)
+            }
             ApiClientAction::FormatBody => {
                 let text = code_text(&self.body_editor, ctx);
                 match format::pretty_json(&text) {
@@ -2448,6 +2475,15 @@ impl ApiClientView {
     }
 }
 
+/// File name that tells the editor how to color a body.
+fn body_language(kind: BodyKind) -> &'static str {
+    match kind {
+        BodyKind::Json => "corpo.json",
+        BodyKind::Graphql => "corpo.graphql",
+        BodyKind::None | BodyKind::Text | BodyKind::Form => "corpo.txt",
+    }
+}
+
 /// `request` as the editors give it back, so the spacing of a hand-written file is not an edit.
 fn as_edited(request: &ApiRequest) -> ApiRequest {
     let name = request.name.trim();
@@ -2471,9 +2507,13 @@ fn as_edited(request: &ApiRequest) -> ApiRequest {
             kind: request.body.kind,
             content: match request.body.kind {
                 BodyKind::None => String::new(),
-                BodyKind::Json | BodyKind::Text | BodyKind::Form => {
+                BodyKind::Json | BodyKind::Text | BodyKind::Form | BodyKind::Graphql => {
                     request.body.content.trim_end().to_owned()
                 }
+            },
+            variables: match request.body.kind {
+                BodyKind::None | BodyKind::Json | BodyKind::Text | BodyKind::Form => String::new(),
+                BodyKind::Graphql => request.body.variables.trim_end().to_owned(),
             },
         },
         tests: request.tests.trim_end().to_owned(),
@@ -2513,7 +2553,11 @@ pub(super) fn set_line(
     });
 }
 
-fn set_code(editor: &ViewHandle<CodeEditorView>, text: &str, ctx: &mut ViewContext<ApiClientView>) {
+pub(super) fn set_code(
+    editor: &ViewHandle<CodeEditorView>,
+    text: &str,
+    ctx: &mut ViewContext<ApiClientView>,
+) {
     editor.update(ctx, |editor, ctx| {
         editor.reset(InitialBufferState::plain_text(text), ctx)
     });
@@ -2536,6 +2580,9 @@ impl Drop for ApiClientView {
         }
         if let Some(login) = &mut self.login {
             login.abort();
+        }
+        if let Some(reading) = &self.schema_reading {
+            reading.abort();
         }
     }
 }

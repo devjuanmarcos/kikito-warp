@@ -74,6 +74,21 @@ fn bodies_of_every_kind() {
         kind(json!({ "type": "form", "content": { "a": 1 } })),
         (BodyKind::Form, "a=1".to_owned())
     );
+    let graphql = json!({ "type": "graphql", "content": "{ a }", "variables": { "id": 1 } });
+    let graphql =
+        parse_request(&json!({ "name": "A", "url": "/graphql", "body": graphql })).unwrap();
+    assert_eq!(graphql.method, Some(HttpMethod::Post));
+    let graphql = graphql.body.unwrap();
+    assert_eq!(
+        (
+            graphql.kind,
+            graphql.content.as_str(),
+            graphql.variables.as_str()
+        ),
+        (BodyKind::Graphql, "{ a }", "{\n  \"id\": 1\n}")
+    );
+    let refused = json!({ "type": "graphql", "content": { "query": "{ a }" } });
+    assert!(body(Some(&refused)).is_err());
     // A body that happens to have a field called type is still a body.
     let own = kind(json!({ "type": "urgente", "content": "x" }));
     assert!(own.1.contains("urgente"));

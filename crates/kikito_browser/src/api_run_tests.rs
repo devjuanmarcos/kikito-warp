@@ -175,3 +175,32 @@ fn cookies_are_kept_between_runs_without_showing_up() {
     assert!(received[1].contains("sid=sessao-secreta-1"));
     assert!(!received[2].contains("sid="));
 }
+
+#[test]
+fn the_graphql_schema_comes_as_text() {
+    let project = tempfile::tempdir().unwrap();
+    let folder = json!(project.path());
+    let (address, received) = server(vec![
+        r#"{"data":{"__schema":{"queryType":{"name":"Query"},"types":[
+            {"kind":"OBJECT","name":"Query","fields":[
+                {"name":"ola","args":[],"type":{"kind":"SCALAR","name":"String"}}
+            ]}
+        ]}}}"#,
+    ]);
+    save(&json!({
+        "project": folder,
+        "requests": [{
+            "name": "Olá",
+            "url": format!("{address}/graphql"),
+            "body": { "type": "graphql", "content": "{ ola }" },
+        }],
+    }))
+    .unwrap();
+    let schema = run(&json!({ "project": folder, "request": "Olá", "graphql_schema": true }));
+    let schema = schema.unwrap();
+    assert!(
+        schema.contains("type Query {\n  ola: String\n}"),
+        "{schema}"
+    );
+    assert!(received.join().unwrap()[0].contains("IntrospectionQuery"));
+}

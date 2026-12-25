@@ -33,6 +33,7 @@ fn spacing_in_a_hand_written_request_is_not_an_edit() {
     written.body = RequestBody {
         kind: BodyKind::Json,
         content: "{\n  \"a\": 1\n}\n".to_owned(),
+        ..Default::default()
     };
     written.tests = "status == 200\n".to_owned();
     let mut edited = ApiRequest::new("Criar");
@@ -40,6 +41,7 @@ fn spacing_in_a_hand_written_request_is_not_an_edit() {
     edited.body = RequestBody {
         kind: BodyKind::Json,
         content: "{\n  \"a\": 1\n}".to_owned(),
+        ..Default::default()
     };
     edited.tests = "status == 200".to_owned();
     assert_eq!(as_edited(&written), edited);
@@ -102,6 +104,37 @@ fn a_client_secret_typed_in_the_tab_stays_out_of_the_files() {
         view.read(&app, |view, _| {
             let base = view.collection.as_ref().unwrap().base_environment();
             assert!(base.unwrap().variable("clientSecret").unwrap().secret);
+        });
+    });
+}
+
+#[test]
+fn a_graphql_request_keeps_its_variables() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (_, view) = app.add_window(WindowStyle::NotStealFocus, |ctx| {
+            ApiClientView::new(PathBuf::from("pasta-que-nao-existe"), "Loja", ctx)
+        });
+        let request = ApiRequest {
+            name: "Pedidos".to_owned(),
+            method: HttpMethod::Post,
+            url: "{{baseUrl}}/graphql".to_owned(),
+            body: RequestBody {
+                kind: BodyKind::Graphql,
+                content: "query P($id: ID) { pedidos(id: $id) { id } }".to_owned(),
+                variables: "{\"id\": 1}".to_owned(),
+            },
+            ..Default::default()
+        };
+        view.update(&mut app, |view, ctx| {
+            view.load_request(request.clone(), ctx);
+            assert_eq!(view.current_request(ctx), request);
+            view.handle_action(&ApiClientAction::SetBodyKind(BodyKind::Json), ctx);
+            assert_eq!(view.current_request(ctx).body.variables, "");
+
+            view.load_request(ApiRequest::new("Nova"), ctx);
+            view.handle_action(&ApiClientAction::SetBodyKind(BodyKind::Graphql), ctx);
+            assert_eq!(view.current_request(ctx).method, HttpMethod::Post);
         });
     });
 }
@@ -360,6 +393,10 @@ fn nothing_leaves_the_pane_at_any_width() {
             ApiClientAction::SelectRequestTab(RequestTab::Auth),
             ApiClientAction::SetAuthKind(AuthKind::OAuth2),
             ApiClientAction::SelectRequestTab(RequestTab::Cookies),
+            ApiClientAction::SelectRequestTab(RequestTab::Body),
+            ApiClientAction::SetBodyKind(BodyKind::Graphql),
+            ApiClientAction::SelectGraphqlPart(GraphqlPart::Variables),
+            ApiClientAction::SelectGraphqlPart(GraphqlPart::Schema),
             ApiClientAction::ToggleTree,
             ApiClientAction::OpenEnvironments,
         ] {

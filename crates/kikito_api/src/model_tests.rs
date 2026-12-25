@@ -19,6 +19,7 @@ fn request_round_trips_through_yaml() {
         body: RequestBody {
             kind: BodyKind::Json,
             content: "{\n  \"giftWrap\": false\n}".to_owned(),
+            ..Default::default()
         },
         tests: "status < 300".to_owned(),
         created_by: Some("Claude".to_owned()),

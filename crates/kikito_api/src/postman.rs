@@ -249,6 +249,7 @@ fn parse_body(body: &Value, imported: &mut Imported) -> RequestBody {
                     BodyKind::Text
                 },
                 content,
+                ..Default::default()
             }
         }
         Some("urlencoded") => {
@@ -267,6 +268,15 @@ fn parse_body(body: &Value, imported: &mut Imported) -> RequestBody {
                     })
                     .collect::<Vec<_>>()
                     .join("\n"),
+                ..Default::default()
+            }
+        }
+        Some("graphql") => {
+            let text = |key: &str| value_text(body.pointer(&format!("/graphql/{key}")));
+            RequestBody {
+                kind: BodyKind::Graphql,
+                content: text("query"),
+                variables: text("variables"),
             }
         }
         Some(mode) => {
@@ -521,7 +531,7 @@ fn environment_ids(collection: &Collection, imported: &[ImportedEnvironment]) ->
 
 fn names_used(request: &ApiRequest) -> Vec<String> {
     let fields = request.params.iter().chain(&request.headers);
-    [&request.url, &request.body.content]
+    [&request.url, &request.body.content, &request.body.variables]
         .into_iter()
         .chain(request.auth.texts())
         .chain(fields.flat_map(|field| [&field.name, &field.value]))
@@ -698,6 +708,13 @@ fn export_request(request: &ApiRequest) -> Value {
                     &request.body.content,
                     '=',
                 ))),
+            );
+        }
+        BodyKind::Graphql => {
+            body.insert("mode".to_owned(), json!("graphql"));
+            body.insert(
+                "graphql".to_owned(),
+                json!({ "query": request.body.content, "variables": request.body.variables }),
             );
         }
     }

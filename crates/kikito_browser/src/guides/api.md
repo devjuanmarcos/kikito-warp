@@ -54,8 +54,10 @@ enviar fica como está. api_import só preenche o que está vazio.
   sem endereço ganha {{baseUrl}} na frente.
 - Variáveis: {{nome}} em url, params, headers, auth e body. Uma variável não resolve outra dentro
   do próprio valor.
-- body: o JSON direto; ou { "type": "json" | "text" | "form" | "none", "content": … }. Se a
+- body: o JSON direto; ou { "type": "json" | "text" | "form" | "graphql" | "none", "content": … }. Se a
   ordem dos campos importar, envie o JSON como texto. Não existe multipart nem envio de arquivo.
+- body graphql: { "type": "graphql", "content": "query P($id: ID!) { … }", "variables": { "id": "1" } }.
+  Para conhecer o servidor, api_run com graphql_schema: true devolve o esquema dele.
 - auth: none, bearer, basic ou oauth2. Chave de API vai em headers ou params, como {{apiKey}}.
 - auth oauth2: grant client_credentials (o Kikito pede o token ao enviar) ou authorization_code
   com PKCE (o usuário entra uma vez pelo navegador, na aba Auth da requisição). O token fica fora

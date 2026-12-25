@@ -319,6 +319,7 @@ impl Reader<'_> {
             request.body = RequestBody {
                 kind: BodyKind::Text,
                 content: text(&example(self, media)),
+                ..Default::default()
             };
         } else if let Some(kind) = content.keys().next() {
             self.skip(format!("corpo {kind}"));
@@ -500,6 +501,7 @@ fn json_body(example: &Value) -> RequestBody {
             Value::Null => String::new(),
             example => serde_json::to_string_pretty(example).unwrap_or_default(),
         },
+        ..Default::default()
     }
 }
 
@@ -507,6 +509,7 @@ fn form_body(fields: &[KeyValue]) -> RequestBody {
     RequestBody {
         kind: BodyKind::Form,
         content: crate::http::format_key_values(fields, "="),
+        ..Default::default()
     }
 }
 

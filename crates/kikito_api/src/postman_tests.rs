@@ -246,3 +246,16 @@ fn export_skips_secret_variables() {
     });
     assert!(!export(&collection).contains("apiKey"));
 }
+
+#[test]
+fn a_graphql_body_survives_export_and_import() {
+    let mut original = ApiRequest::new("Pedidos");
+    original.body = RequestBody {
+        kind: BodyKind::Graphql,
+        content: "query P($id: ID) { pedidos(id: $id) { id } }".to_owned(),
+        variables: "{\"id\": 1}".to_owned(),
+    };
+    let exported = export_request(&original);
+    let body = parse_body(&exported["request"]["body"], &mut Imported::default());
+    assert_eq!(body, original.body);
+}

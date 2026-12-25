@@ -11,7 +11,7 @@ use kikito_api::model::{
 use kikito_api::secrets::is_secret_name;
 use kikito_api::session::Session;
 use kikito_api::variables::{ChainedValues, Scope, ValueSource, capture_chained};
-use kikito_api::{assertions, edit, storage};
+use kikito_api::{assertions, edit, graphql, storage};
 use serde_json::{Value, json};
 
 use crate::api::{collection_property, failure, project_property};
@@ -36,6 +36,7 @@ pub(crate) fn schema() -> Value {
                 "description": "Valores só para esta execução, como {\"id\": 42}. Não são gravados.",
             },
             "clear_cookies": { "type": "boolean", "description": "true apaga antes os cookies guardados deste ambiente, para começar sem sessão." },
+            "graphql_schema": { "type": "boolean", "description": "true não envia a requisição: lê o esquema GraphQL do endereço dela, com o mesmo login." },
             "timeout_secs": { "type": "integer", "description": "Padrão: 60." },
             "max_body_chars": { "type": "integer", "description": "Quanto do corpo da resposta devolver. Padrão: 20000." },
             "collection": collection_property(),
@@ -114,7 +115,12 @@ pub(crate) fn run(arguments: &Value) -> ToolResult {
         environment,
         arguments.get("variables"),
     )?;
-    let prepared = http::prepare(&stored.request, &scope)?;
+    let reads_schema = flag(arguments, "graphql_schema");
+    let prepared = if reads_schema {
+        http::prepare(&graphql::schema_request(&stored.request), &scope)?
+    } else {
+        http::prepare(&stored.request, &scope)?
+    };
     if !prepared.undefined.is_empty() {
         return Err(format!(
             "Nada foi enviado: faltam valores em «{}».\n- {}",
@@ -148,6 +154,14 @@ pub(crate) fn run(arguments: &Value) -> ToolResult {
     exchange.hidden.iter().for_each(|value| scope.hide(value));
     let cookies_sent = cookie_names(exchange.prepared.header("cookie").unwrap_or_default());
     let result = exchange.result;
+    if reads_schema {
+        let schema = result
+            .and_then(|response| graphql::read_schema(&response))
+            .map_err(|error| format!("{sent}\n{}", scope.redact(&error)))?;
+        let types = schema.types;
+        let text = cut(&scope.redact(&schema.text), body_chars);
+        return Ok(format!("{sent}\nEsquema GraphQL, {types} tipos:\n\n{text}"));
+    }
     let mut notes = Vec::new();
     if let Err(error) =
         storage::append_history(&project, history_entry(stored, environment, &result))
@@ -274,9 +288,13 @@ fn body_text(response: &ApiResponse, scope: &Scope, limit: usize) -> String {
     } else {
         scope.redact(&without_keys)
     };
+    cut(&text, limit)
+}
+
+fn cut(text: &str, limit: usize) -> String {
     let total = text.chars().count();
     if total <= limit {
-        return text;
+        return text.to_owned();
     }
     let start: String = text.chars().take(limit).collect();
     format!(

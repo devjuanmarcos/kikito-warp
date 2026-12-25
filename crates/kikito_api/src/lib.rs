@@ -5,6 +5,7 @@ pub mod assertions;
 pub mod cookies;
 pub mod edit;
 pub mod format;
+pub mod graphql;
 pub mod http;
 pub mod import;
 pub mod insomnia;

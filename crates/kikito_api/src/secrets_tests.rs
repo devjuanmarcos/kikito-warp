@@ -14,6 +14,7 @@ fn with_body(kind: BodyKind, content: &str) -> ApiRequest {
         body: RequestBody {
             kind,
             content: content.to_owned(),
+            ..Default::default()
         },
         ..Default::default()
     }
@@ -135,4 +136,21 @@ fn tokens_are_recognized_by_their_shape() {
     assert_eq!(request.body.content, "x {{token}} y");
     assert_eq!(request.tests, "body contains \"{{token-2}}\"");
     assert!(!has_token("uma-frase-qualquer com sk-curto"));
+}
+
+#[test]
+fn a_graphql_login_keeps_no_password() {
+    let mut vault = vault();
+    let mut login = with_body(
+        BodyKind::Graphql,
+        r#"mutation { entrar(email: "a@b.com", senha: "abc-1234") { id } }"#,
+    );
+    login.body.variables = r#"{"password": "outra-senha"}"#.to_owned();
+    vault.protect(&mut login);
+    assert_eq!(
+        login.body.content,
+        r#"mutation { entrar(email: "a@b.com", senha: "{{senha}}") { id } }"#
+    );
+    assert_eq!(login.body.variables, r#"{"password": "{{password}}"}"#);
+    assert_eq!(names_used(&login), ["baseUrl", "senha", "password"]);
 }

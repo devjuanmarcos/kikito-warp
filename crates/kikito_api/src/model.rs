@@ -199,14 +199,17 @@ pub enum BodyKind {
     Text,
     /// `application/x-www-form-urlencoded`, written as one `name=value` per line.
     Form,
+    /// The query, with its variables in [`RequestBody::variables`].
+    Graphql,
 }
 
 impl BodyKind {
-    pub const ALL: [BodyKind; 4] = [
+    pub const ALL: [BodyKind; 5] = [
         BodyKind::None,
         BodyKind::Json,
         BodyKind::Text,
         BodyKind::Form,
+        BodyKind::Graphql,
     ];
 
     pub fn label(self) -> &'static str {
@@ -215,13 +218,14 @@ impl BodyKind {
             BodyKind::Json => "JSON",
             BodyKind::Text => "Texto",
             BodyKind::Form => "Formulário",
+            BodyKind::Graphql => "GraphQL",
         }
     }
 
     pub fn content_type(self) -> Option<&'static str> {
         match self {
             BodyKind::None => None,
-            BodyKind::Json => Some("application/json"),
+            BodyKind::Json | BodyKind::Graphql => Some("application/json"),
             BodyKind::Text => Some("text/plain; charset=utf-8"),
             BodyKind::Form => Some("application/x-www-form-urlencoded"),
         }
@@ -234,6 +238,9 @@ pub struct RequestBody {
     pub kind: BodyKind,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub content: String,
+    /// JSON object. Only with [`BodyKind::Graphql`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub variables: String,
 }
 
 impl RequestBody {

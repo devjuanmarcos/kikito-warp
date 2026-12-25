@@ -5,12 +5,14 @@ mod view;
 mod view_auth;
 mod view_cookies;
 mod view_environments;
+mod view_graphql;
 mod view_request;
 mod view_response;
 mod view_sidebar;
 mod view_style;
 
 use kikito_api::{
-    assertions, cookies, format, http, import, model, oauth, postman, session, storage, variables,
+    assertions, cookies, format, graphql, http, import, model, oauth, postman, session, storage,
+    variables,
 };
 pub(crate) use view::{ApiClientView, init};
