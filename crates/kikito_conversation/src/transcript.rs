@@ -11,6 +11,7 @@ use crate::steps::Step;
 /// Transcripts reach hundreds of megabytes, so only their end is read.
 const TAIL: u64 = 4 * 1024 * 1024;
 const MAXIMUM_ITEMS: usize = 400;
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// Blocks that Claude Code adds around what the person typed.
 const ADDED_BLOCKS: [&str; 8] = [
     "system-reminder",
@@ -48,6 +49,8 @@ pub struct Transcript {
     ends: HashMap<String, usize>,
     queue: VecDeque<String>,
     model: Option<String>,
+    effort: Option<String>,
+    branch: Option<String>,
     context_tokens: Option<u64>,
     records: usize,
     understood: usize,
@@ -66,6 +69,8 @@ impl Transcript {
             ends: HashMap::new(),
             queue: VecDeque::new(),
             model: None,
+            effort: None,
+            branch: None,
             context_tokens: None,
             records: 0,
             understood: 0,
@@ -103,6 +108,16 @@ impl Transcript {
     /// Identifier of the model that wrote the last answer, e.g. `claude-opus-5-6`.
     pub fn model(&self) -> Option<&str> {
         self.model.as_deref()
+    }
+
+    /// Effort of the last answer, or the one asked for after it, e.g. `high`.
+    pub fn effort(&self) -> Option<&str> {
+        self.effort.as_deref()
+    }
+
+    /// Git branch of the project when the last record was written.
+    pub fn branch(&self) -> Option<&str> {
+        self.branch.as_deref()
     }
 
     pub fn context_tokens(&self) -> Option<u64> {
@@ -176,6 +191,12 @@ impl Transcript {
         if record["isSidechain"].as_bool() == Some(true) {
             return;
         }
+        if let Some(branch) = record["gitBranch"].as_str() {
+            // A detached checkout reports `HEAD`.
+            self.branch = Some(branch)
+                .filter(|branch| !branch.is_empty() && *branch != "HEAD")
+                .map(str::to_owned);
+        }
         match record["type"].as_str() {
             Some("user") => self.read_user(record),
             Some("assistant") => self.read_claude(record),
@@ -220,6 +241,12 @@ impl Transcript {
             return;
         }
         let text = typed_text(&text);
+        if let Some(effort) = text
+            .strip_prefix("/effort ")
+            .filter(|effort| EFFORTS.contains(effort))
+        {
+            self.effort = Some(effort.to_owned());
+        }
         if !text.is_empty() || images > 0 {
             self.go_back_to(record["parentUuid"].as_str());
         }
@@ -237,6 +264,9 @@ impl Transcript {
             .filter(|model| !model.starts_with('<'))
         {
             self.model = Some(model.to_owned());
+            if let Some(effort) = record["effort"].as_str() {
+                self.effort = Some(effort.to_owned());
+            }
             let usage = &message["usage"];
             let tokens = [
                 "input_tokens",

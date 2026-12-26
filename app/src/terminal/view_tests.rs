@@ -8491,6 +8491,47 @@ fn cli_agent_rich_input_hint_text_mentions_active_cli_agent() {
 }
 
 #[test]
+fn the_conversation_has_its_own_message_box() {
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let _agent_view = FeatureFlag::AgentView.override_enabled(true);
+        let _cli_rich = FeatureFlag::CLIAgentRichInput.override_enabled(true);
+        let hint = |view: &TerminalView, ctx: &AppContext| {
+            let editor = view.input.as_ref(ctx).editor().as_ref(ctx);
+            editor.placeholder_text("").map(str::to_owned)
+        };
+
+        let terminal = open_cli_agent_rich_input_for_agent(&mut app, CLIAgent::Claude);
+        terminal.update(&mut app, |view, ctx| {
+            view.conversation.update(ctx, |conversation, ctx| {
+                conversation.set_shell(Some(u32::MAX), ctx);
+                conversation.show_chat(ctx);
+            });
+        });
+        terminal.update(&mut app, |view, ctx| {
+            assert!(view.is_showing_conversation(ctx));
+            assert_eq!(
+                hint(view, ctx).as_deref(),
+                Some("Escreva para o Claude. Use @ para arquivos e / para comandos.")
+            );
+            view.input
+                .update(ctx, |input, ctx| input.replace_buffer_content("Oi", ctx));
+            view.handle_conversation_event(&ConversationEvent::SendMessage, ctx);
+        });
+        terminal.update(&mut app, |view, ctx| {
+            assert_eq!(view.input.as_ref(ctx).buffer_text(ctx), "");
+            assert!(view.is_showing_conversation(ctx));
+            view.conversation
+                .update(ctx, |conversation, ctx| conversation.show_terminal(ctx));
+            assert_eq!(
+                hint(view, ctx).as_deref(),
+                Some("Digite o prompt para o Claude Code...")
+            );
+        });
+    })
+}
+
+#[test]
 fn cli_agent_rich_input_shell_mode_uses_run_commands_hint_text() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);

@@ -3427,6 +3427,17 @@ impl EditorView {
         ctx.notify();
     }
 
+    /// Replaces the monospace font of the settings, or goes back to it with `None`.
+    pub fn set_font_override(
+        &mut self,
+        font: Option<(FamilyId, f32)>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.text_options.font_family_override = font.map(|(family, _)| family);
+        self.text_options.font_size_override = font.map(|(_, size)| size);
+        ctx.notify();
+    }
+
     pub fn set_font_size(&mut self, new_font_size: f32, ctx: &mut ViewContext<Self>) {
         self.text_options.font_size_override = Some(new_font_size);
         ctx.notify();

@@ -24,23 +24,37 @@ use crate::terminal::cli_agent_sessions::CLIAgentSessionsModel;
 use crate::terminal::should_right_click_paste;
 use crate::terminal::view::TerminalAction;
 
+const CHAT_EDITOR_MIN_HEIGHT: f32 = 44.;
+const CHAT_EDITOR_TOP_PADDING: f32 = 12.;
+const CHAT_EDITOR_BOTTOM_PADDING: f32 = 4.;
+const CHAT_MENU_MARGIN: f32 = 6.;
+
 impl Input {
-    /// Renders the CLI rich input (editor + CLI agent footer).
+    /// Renders the CLI rich input (editor + CLI agent footer). The conversation view draws its own
+    /// controls and border around it.
     pub(super) fn render_cli_agent_input(&self, app: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
         let menu_positioning = self.menu_positioning(app);
 
         let mut stack = Stack::new().with_constrain_absolute_children();
 
-        let input_box = Container::new(
+        let mut editor_box =
             ConstrainedBox::new(Clipped::new(ChildView::new(&self.editor).finish()).finish())
-                .with_max_height(CLI_AGENT_RICH_INPUT_EDITOR_MAX_HEIGHT)
-                .finish(),
-        )
-        .with_padding_top(CLI_AGENT_RICH_INPUT_EDITOR_TOP_PADDING)
-        .with_padding_right(*TERMINAL_VIEW_PADDING_LEFT)
-        .with_padding_bottom(CLI_AGENT_RICH_INPUT_EDITOR_BOTTOM_PADDING)
-        .finish();
+                .with_max_height(CLI_AGENT_RICH_INPUT_EDITOR_MAX_HEIGHT);
+        let (top_padding, bottom_padding) = if self.in_chat {
+            editor_box = editor_box.with_min_height(CHAT_EDITOR_MIN_HEIGHT);
+            (CHAT_EDITOR_TOP_PADDING, CHAT_EDITOR_BOTTOM_PADDING)
+        } else {
+            (
+                CLI_AGENT_RICH_INPUT_EDITOR_TOP_PADDING,
+                CLI_AGENT_RICH_INPUT_EDITOR_BOTTOM_PADDING,
+            )
+        };
+        let input_box = Container::new(editor_box.finish())
+            .with_padding_top(top_padding)
+            .with_padding_right(*TERMINAL_VIEW_PADDING_LEFT)
+            .with_padding_bottom(bottom_padding)
+            .finish();
 
         let input_editor_save_position_id = self.editor_save_position_id();
         let editor_element = SavePosition::new(
@@ -79,15 +93,17 @@ impl Input {
         }
 
         column.add_child(editor_element);
-        column.add_child(
-            SavePosition::new(
-                Container::new(ChildView::new(&self.agent_input_footer).finish())
-                    .with_padding_right(*TERMINAL_VIEW_PADDING_LEFT)
-                    .finish(),
-                &self.prompt_save_position_id(),
-            )
-            .finish(),
-        );
+        if !self.in_chat {
+            column.add_child(
+                SavePosition::new(
+                    Container::new(ChildView::new(&self.agent_input_footer).finish())
+                        .with_padding_right(*TERMINAL_VIEW_PADDING_LEFT)
+                        .finish(),
+                    &self.prompt_save_position_id(),
+                )
+                .finish(),
+            );
+        }
 
         stack.add_child(wrap_input_with_terminal_padding_and_focus_handler(
             self.is_active_session(app),
@@ -99,13 +115,17 @@ impl Input {
             add_input_suggestions_overlays(self, &mut stack, appearance, menu_positioning, app);
         }
 
-        let mut input_container = Container::new(stack.finish()).with_border(
-            Border::top(1.0).with_border_fill(internal_colors::fg_overlay_2(appearance.theme())),
-        );
+        let mut input_container = Container::new(stack.finish());
+        if !self.in_chat {
+            input_container = input_container.with_border(
+                Border::top(1.0)
+                    .with_border_fill(internal_colors::fg_overlay_2(appearance.theme())),
+            );
+        }
 
         // When an alt screen CLI agent (e.g. OpenCode) is running, match
         // the rich input background to the alt screen so it blends in.
-        {
+        if !self.in_chat {
             let terminal_model = self.model.lock();
             if terminal_model.is_alt_screen_active()
                 && let Some(bg_color) = terminal_model.alt_screen().inferred_bg_color()
@@ -137,13 +157,21 @@ impl Input {
         // matching the pattern used by the agent view input in agent.rs.
         // These must be outside the Hoverable so that mouse events on the menu
         // don't trigger SetUDIHovered, which would cause layout jitter.
+        let suggestions = self.suggestions_mode_model.as_ref(app);
+        let menu = if suggestions.is_slash_commands() {
+            Some(ChildView::new(&self.inline_slash_commands_view).finish())
+        } else if suggestions.is_prompts_menu() {
+            Some(ChildView::new(&self.inline_prompts_menu_view).finish())
+        } else if suggestions.is_skill_menu() {
+            Some(ChildView::new(&self.inline_skill_selector_view).finish())
+        } else {
+            None
+        };
         let mut outer_column = Flex::column();
-        if self.suggestions_mode_model.as_ref(app).is_slash_commands() {
-            outer_column.add_child(ChildView::new(&self.inline_slash_commands_view).finish());
-        } else if self.suggestions_mode_model.as_ref(app).is_prompts_menu() {
-            outer_column.add_child(ChildView::new(&self.inline_prompts_menu_view).finish());
-        } else if self.suggestions_mode_model.as_ref(app).is_skill_menu() {
-            outer_column.add_child(ChildView::new(&self.inline_skill_selector_view).finish());
+        if let Some(menu) = menu {
+            // Keeps the square menu inside the rounded corners of the message box.
+            let margin = if self.in_chat { CHAT_MENU_MARGIN } else { 0. };
+            outer_column.add_child(Container::new(menu).with_uniform_margin(margin).finish());
         }
         outer_column.add_child(input);
 
@@ -168,7 +196,7 @@ impl Input {
         let rich_input_open =
             CLIAgentSessionsModel::as_ref(ctx).is_input_open(self.terminal_view_id);
 
-        let alt_screen_bg = if rich_input_open {
+        let alt_screen_bg = if rich_input_open && !self.in_chat {
             let terminal_model = self.model.lock();
             terminal_model
                 .is_alt_screen_active()

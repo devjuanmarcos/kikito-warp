@@ -23,6 +23,8 @@ pub struct Session {
     pub claude: PathBuf,
     pub pid: u32,
     pub id: String,
+    /// Where Claude was started.
+    pub folder: Option<PathBuf>,
     pub status: SessionStatus,
 }
 
@@ -31,6 +33,8 @@ pub struct Session {
 struct Record {
     pid: u32,
     session_id: String,
+    #[serde(default)]
+    cwd: Option<PathBuf>,
     #[serde(default)]
     status: String,
     #[serde(default)]
@@ -49,6 +53,7 @@ impl Record {
             claude,
             pid: record.pid,
             id: record.session_id,
+            folder: record.cwd,
             status: match record.status.as_str() {
                 "busy" => SessionStatus::Working,
                 "waiting" => SessionStatus::Waiting,

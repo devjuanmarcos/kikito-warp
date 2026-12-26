@@ -197,6 +197,27 @@ fn a_rewritten_file_starts_over() {
 }
 
 #[test]
+fn knows_the_effort_and_the_branch() {
+    let mut fixture = Fixture::new();
+    let mut answer = claude(json!([{"type": "text", "text": "Oi"}]));
+    answer["effort"] = json!("medium");
+    answer["gitBranch"] = json!("main");
+    fixture.write(&[answer]);
+    assert_eq!(fixture.transcript.effort(), Some("medium"));
+    assert_eq!(fixture.transcript.branch(), Some("main"));
+
+    let mut command =
+        person("<command-name>/effort</command-name>\n<command-args>high</command-args>");
+    command["gitBranch"] = json!("HEAD");
+    fixture.write(&[command]);
+    assert_eq!(fixture.transcript.effort(), Some("high"));
+    assert_eq!(fixture.transcript.branch(), None);
+
+    fixture.write(&[person("/effort qualquer")]);
+    assert_eq!(fixture.transcript.effort(), Some("high"));
+}
+
+#[test]
 fn shows_short_model_names() {
     assert_eq!(model_name("claude-opus-5-6"), "Opus 5.6");
     assert_eq!(model_name("claude-haiku-4-5-20251001"), "Haiku 4.5");

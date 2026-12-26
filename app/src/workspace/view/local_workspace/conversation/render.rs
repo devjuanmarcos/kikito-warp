@@ -1,28 +1,44 @@
+use std::path::Path;
+
 use chrono::{DateTime, Local};
 use kikito_conversation::{
     Dialog, PermissionMode, SessionStatus, Step, StepKind, StepState, Window, summary,
 };
+use pathfinder_color::ColorU;
 use warp_core::ui::Icon;
 use warp_core::ui::theme::Fill;
 use warpui::elements::{
-    Align, Border, ChildAnchor, ConstrainedBox, Container, CrossAxisAlignment, Element, Expanded,
-    Flex, FormattedTextElement, Hoverable, HyperlinkUrl, MainAxisAlignment, MainAxisSize,
-    OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Shrinkable, Stack, Text,
+    Align, Border, ChildAnchor, ConstrainedBox, Container, CrossAxisAlignment, Dismiss, Element,
+    Expanded, Flex, FormattedTextElement, Hoverable, HyperlinkUrl, MainAxisAlignment, MainAxisSize,
+    OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Shrinkable,
+    SizeConstraintCondition, SizeConstraintSwitch, Stack, Text,
 };
 use warpui::geometry::vector::vec2f;
 use warpui::platform::Cursor;
+use warpui::presenter::ChildView;
+use warpui::{AppContext, SingletonEntity as _};
 
-use super::super::context_menu::{MenuItem, menu_for};
 use super::super::panel_widgets::{
     self as widgets, AMBER_TEXT, ButtonVariant, GREEN_TEXT, RED_TEXT,
 };
-use super::super::ws_style::{fg_overlay, neutral, radius, sized_icon};
+use super::super::ws_style::{
+    TooltipSide, fg_overlay, neutral, radius, sized_icon, tooltip, with_tooltip,
+};
 use super::reader::Entry;
 use super::{ConversationAction as Action, ConversationView, Menu, SEARCH_ATTEMPTS};
 use crate::appearance::Appearance;
+use crate::ui_components::kikito_style::ghost_background;
 
-const HEADER_HEIGHT: f32 = 36.;
-const CONTROLS_HEIGHT: f32 = 36.;
+const HEADER_HEIGHT: f32 = 40.;
+const BUTTON_SIZE: f32 = 32.;
+/// Below this the labels of the controls do not fit beside the send button.
+const COMPACT_WIDTH: f32 = 560.;
+const ON_ACCENT: ColorU = ColorU {
+    r: 3,
+    g: 19,
+    b: 24,
+    a: 255,
+};
 const COLUMN_WIDTH: f32 = 744.;
 const TEXT_SIZE: f32 = 14.;
 const WARNING_PERCENTAGE: f64 = 80.;
@@ -34,14 +50,15 @@ const MODELS: [(&str, &str); 4] = [
     ("Fable", "/model fable"),
 ];
 const EFFORTS: [(&str, &str); 5] = [
-    ("Baixo", "/effort low"),
-    ("Médio", "/effort medium"),
-    ("Alto", "/effort high"),
-    ("Muito alto", "/effort xhigh"),
-    ("Máximo", "/effort max"),
+    ("Baixo", "low"),
+    ("Médio", "medium"),
+    ("Alto", "high"),
+    ("Muito alto", "xhigh"),
+    ("Máximo", "max"),
 ];
 
-pub(super) fn render(view: &ConversationView, appearance: &Appearance) -> Box<dyn Element> {
+pub(super) fn render(view: &ConversationView, app: &AppContext) -> Box<dyn Element> {
+    let appearance = Appearance::as_ref(app);
     let header = header(view, appearance);
     if !view.is_chat() {
         return header;
@@ -69,7 +86,7 @@ pub(super) fn render(view: &ConversationView, appearance: &Appearance) -> Box<dy
             .sub_text_color(appearance.theme().background());
         column.add_child(centered_column(note(appearance, notice, color)));
     }
-    column.add_child(centered_column(controls(view, appearance)));
+    column.add_child(centered_column(message_box(view, appearance)));
     Container::new(column.finish())
         .with_background(appearance.theme().background())
         .finish()
@@ -119,15 +136,17 @@ fn header(view: &ConversationView, appearance: &Appearance) -> Box<dyn Element> 
         Flex::row()
             .with_main_axis_size(MainAxisSize::Min)
             .with_spacing(2.)
-            .with_child(widgets::segment(
+            .with_child(widgets::segment_with_icon(
                 appearance,
+                Some(Icon::Terminal),
                 "Terminal",
                 !view.is_chat(),
                 view.mouse("mode", "terminal"),
                 Action::ShowTerminal,
             ))
-            .with_child(widgets::segment(
+            .with_child(widgets::segment_with_icon(
                 appearance,
+                Some(Icon::MessageText),
                 "Conversa",
                 view.is_chat(),
                 view.mouse("mode", "chat"),
@@ -139,6 +158,16 @@ fn header(view: &ConversationView, appearance: &Appearance) -> Box<dyn Element> 
     .with_corner_radius(radius(6.))
     .with_border(Border::all(1.).with_border_fill(theme.outline()))
     .finish();
+    let session = view.content.session.as_ref();
+    let place = widgets::label(
+        appearance,
+        place(
+            session.and_then(|session| session.folder.as_deref()),
+            view.content.branch.as_deref(),
+        ),
+        12.,
+        theme.sub_text_color(theme.surface_1()),
+    );
     let row = row()
         .with_child(widgets::dot(GREEN_TEXT, 8.))
         .with_child(widgets::strong(
@@ -147,7 +176,7 @@ fn header(view: &ConversationView, appearance: &Appearance) -> Box<dyn Element> 
             13.,
             theme.main_text_color(theme.surface_1()),
         ))
-        .with_child(spacer())
+        .with_child(Expanded::new(1., place).finish())
         .with_child(modes)
         .finish();
     ConstrainedBox::new(
@@ -706,85 +735,234 @@ fn request_card(column: Flex, appearance: &Appearance) -> Box<dyn Element> {
         .finish()
 }
 
-fn controls(view: &ConversationView, appearance: &Appearance) -> Box<dyn Element> {
+fn message_box(view: &ConversationView, appearance: &Appearance) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let controls = SizeConstraintSwitch::new(
+        controls(view, false, appearance),
+        [(
+            SizeConstraintCondition::WidthLessThan(COMPACT_WIDTH),
+            controls(view, true, appearance),
+        )],
+    )
+    .finish();
+    let card = Container::new(
+        Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(ChildView::new(&view.input).finish())
+            .with_child(controls)
+            .finish(),
+    )
+    .with_corner_radius(radius(12.))
+    .with_background(theme.surface_1())
+    .with_border(Border::all(1.).with_border_fill(fg_overlay(theme, 20)))
+    .finish();
+    Container::new(card).with_padding_bottom(16.).finish()
+}
+
+/// In a narrow pane, `compact` leaves only the icon of what has one.
+fn controls(view: &ConversationView, compact: bool, appearance: &Appearance) -> Box<dyn Element> {
     let content = &view.content;
-    let menu_button = |label: &str, menu: Menu, key: &'static str| {
-        widgets::button(
-            appearance,
-            None,
-            label,
-            ButtonVariant::Naked,
-            view.mouse("controls", key),
-            Action::ToggleMenu(menu),
-        )
+    let menu_button = |menu: Menu, key: &'static str, icon: Option<Icon>, label: &str| {
+        let label = Some(label.to_owned()).filter(|_| !compact || icon.is_none());
+        let button = text_button(view, appearance, key, icon, label, menu);
+        if view.menu != Some(menu) {
+            return button;
+        }
+        with_menu(button, menu, open_menu(view, menu, appearance))
     };
+    let mode = view.permission_mode.map_or("Modo", mode_label);
+    let limits = limits_label(content.limits.five_hour);
     let mut row = row()
         .with_spacing(2.)
-        .with_child(widgets::icon_button(
+        .with_child(square_button(
+            view,
             appearance,
+            "attach",
             Icon::Paperclip,
-            view.mouse("controls", "attach"),
-            Action::ChooseFiles,
-            Some("Anexar arquivos"),
-            false,
-        ))
-        .with_child(widgets::button(
-            appearance,
-            None,
-            mode_label(view.permission_mode),
+            "Anexar arquivos",
             ButtonVariant::Naked,
-            view.mouse("controls", "mode"),
-            Action::NextPermissionMode,
+            Some(Action::ChooseFiles),
         ))
         .with_child(menu_button(
-            content.model.as_deref().unwrap_or("Modelo"),
             Menu::Model,
             "model",
+            None,
+            content.model.as_deref().unwrap_or("Modelo"),
         ))
-        .with_child(menu_button("Esforço", Menu::Effort, "effort"))
+        .with_child(menu_button(
+            Menu::Effort,
+            "effort",
+            None,
+            content.effort.as_deref().map_or("Esforço", effort_label),
+        ))
+        .with_child(menu_button(Menu::Mode, "mode", Some(Icon::Shield), mode))
         .with_child(spacer())
         .with_child(menu_button(
-            &limits_label(content.limits.five_hour),
             Menu::Limits,
             "limits",
+            Some(Icon::Gauge),
+            &limits,
         ));
     if content.status() == SessionStatus::Working {
-        row.add_child(widgets::button(
+        row.add_child(square_button(
+            view,
             appearance,
-            Some(Icon::StopFilled),
+            "stop",
+            Icon::StopFilled,
             "Parar",
             ButtonVariant::Outline,
-            view.mouse("controls", "stop"),
-            Action::Interrupt,
+            Some(Action::Interrupt),
         ));
     }
-    let mut stack = Stack::new().with_child(
-        ConstrainedBox::new(row.finish())
-            .with_height(CONTROLS_HEIGHT)
-            .finish(),
+    row.add_child(
+        Container::new(square_button(
+            view,
+            appearance,
+            "send",
+            Icon::ArrowUp,
+            "Enviar",
+            ButtonVariant::Primary,
+            view.has_text.then_some(Action::SendMessage),
+        ))
+        .with_margin_left(4.)
+        .finish(),
     );
-    let (menu, parent, child) = match view.menu {
-        Some(Menu::Model) => (
-            command_menu(&MODELS, appearance),
-            ParentAnchor::TopLeft,
-            ChildAnchor::BottomLeft,
-        ),
-        Some(Menu::Effort) => (
-            command_menu(&EFFORTS, appearance),
-            ParentAnchor::TopLeft,
-            ChildAnchor::BottomLeft,
-        ),
-        Some(Menu::Limits) => (
-            limits_card(view, appearance),
-            ParentAnchor::TopRight,
-            ChildAnchor::BottomRight,
-        ),
-        None => return stack.finish(),
+    Container::new(row.finish())
+        .with_padding_top(6.)
+        .with_padding_left(8.)
+        .with_padding_right(8.)
+        .with_padding_bottom(8.)
+        .finish()
+}
+
+fn text_button(
+    view: &ConversationView,
+    appearance: &Appearance,
+    key: &'static str,
+    icon: Option<Icon>,
+    label: Option<String>,
+    menu: Menu,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let color = theme.main_text_color(theme.surface_1());
+    let open = view.menu == Some(menu);
+    let has_arrow = match menu {
+        Menu::Model | Menu::Effort | Menu::Mode => true,
+        Menu::Limits => false,
     };
+    Hoverable::new(view.mouse("controls", key), move |mouse| {
+        let content = Flex::row()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.)
+            .with_children(icon.map(|icon| sized_icon(icon, color, 14.)))
+            .with_children(label.map(|label| widgets::label(appearance, label, 12., color)))
+            .with_children(has_arrow.then(|| sized_icon(Icon::ChevronDown, color, 12.)))
+            .finish();
+        let mut button = Container::new(ConstrainedBox::new(content).with_height(28.).finish())
+            .with_padding_left(8.)
+            .with_padding_right(8.)
+            .with_corner_radius(radius(4.));
+        if let Some(background) =
+            ghost_background(theme, mouse, open.then(|| fg_overlay(theme, 10)))
+        {
+            button = button.with_background(background);
+        }
+        button.finish()
+    })
+    .with_cursor(Cursor::PointingHand)
+    .on_click(move |ctx, _, _| ctx.dispatch_typed_action(Action::ToggleMenu(menu)))
+    .finish()
+}
+
+/// Without an `action` the button is off.
+fn square_button(
+    view: &ConversationView,
+    appearance: &Appearance,
+    key: &'static str,
+    icon: Icon,
+    hint: &str,
+    variant: ButtonVariant,
+    action: Option<Action>,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let state = view.mouse("controls", key);
+    let hovered = state.lock().unwrap().is_mouse_over_element();
+    let on = action.is_some();
+    let mut button = Hoverable::new(state, move |mouse| {
+        let ghost = ghost_background(theme, mouse, None);
+        let (color, background, border) = match variant {
+            ButtonVariant::Primary if on => (
+                Fill::Solid(ON_ACCENT),
+                Some(if mouse.is_mouse_over_element() {
+                    theme.accent().with_opacity(80)
+                } else {
+                    theme.accent()
+                }),
+                None,
+            ),
+            ButtonVariant::Primary => (
+                theme.sub_text_color(theme.surface_1()),
+                Some(theme.accent().with_opacity(25)),
+                None,
+            ),
+            ButtonVariant::Outline => (
+                theme.main_text_color(theme.surface_1()),
+                ghost,
+                Some(fg_overlay(theme, 20)),
+            ),
+            ButtonVariant::Naked => (theme.main_text_color(theme.surface_1()), ghost, None),
+            ButtonVariant::Danger => (Fill::Solid(RED_TEXT), ghost, None),
+        };
+        let glyph = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::Center)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(sized_icon(icon, color, 14.))
+            .finish();
+        let mut button = Container::new(
+            ConstrainedBox::new(glyph)
+                .with_width(BUTTON_SIZE)
+                .with_height(BUTTON_SIZE)
+                .finish(),
+        )
+        .with_corner_radius(radius(8.));
+        if let Some(background) = background {
+            button = button.with_background(background);
+        }
+        if let Some(border) = border {
+            button = button.with_border(Border::all(1.).with_border_fill(border));
+        }
+        button.finish()
+    });
+    if let Some(action) = action {
+        button = button
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()));
+    }
+    let button = button.finish();
+    if hovered && on {
+        with_tooltip(button, tooltip(appearance, hint), TooltipSide::AboveRight)
+    } else {
+        button
+    }
+}
+
+fn with_menu(button: Box<dyn Element>, menu: Menu, card: Box<dyn Element>) -> Box<dyn Element> {
+    let (parent, child) = match menu {
+        Menu::Model | Menu::Effort | Menu::Mode => (ParentAnchor::TopLeft, ChildAnchor::BottomLeft),
+        Menu::Limits => (ParentAnchor::TopRight, ChildAnchor::BottomRight),
+    };
+    let card = Dismiss::new(card)
+        .on_dismiss(|ctx, _| ctx.dispatch_typed_action(Action::CloseMenu))
+        .prevent_interaction_with_other_elements()
+        .finish();
+    let mut stack = Stack::new().with_child(button);
     stack.add_positioned_overlay_child(
-        menu,
+        card,
         OffsetPositioning::offset_from_parent(
-            vec2f(0., 0.),
+            vec2f(0., -8.),
             ParentOffsetBounds::WindowByPosition,
             parent,
             child,
@@ -793,38 +971,180 @@ fn controls(view: &ConversationView, appearance: &Appearance) -> Box<dyn Element
     stack.finish()
 }
 
-fn command_menu(options: &[(&'static str, &str)], appearance: &Appearance) -> Box<dyn Element> {
-    let items = options
-        .iter()
-        .map(|(label, command)| MenuItem {
-            label: (*label).into(),
-            icon: Icon::ChevronRight,
-            action: Action::Send((*command).to_owned()),
-            danger: false,
-            separator_before: false,
-            checked: false,
-        })
-        .collect();
-    menu_for(
-        items,
-        None,
-        180.,
-        Action::CloseMenu,
-        |action, _| action,
-        appearance,
-    )
+fn open_menu(view: &ConversationView, menu: Menu, appearance: &Appearance) -> Box<dyn Element> {
+    let content = &view.content;
+    match menu {
+        Menu::Model => {
+            let options = MODELS.map(|(name, command)| MenuOption {
+                name,
+                help: None,
+                selected: content
+                    .model
+                    .as_deref()
+                    .is_some_and(|model| model.starts_with(name)),
+                action: Action::Send(command.to_owned()),
+            });
+            options_menu(view, "Modelo", 248., options, appearance)
+        }
+        Menu::Effort => {
+            let options = EFFORTS.map(|(name, level)| MenuOption {
+                name,
+                help: None,
+                selected: content.effort.as_deref() == Some(level),
+                action: Action::Send(format!("/effort {level}")),
+            });
+            options_menu(view, "Esforço", 200., options, appearance)
+        }
+        Menu::Mode => {
+            let options = offered_modes(&view.seen_modes)
+                .into_iter()
+                .map(|mode| MenuOption {
+                    name: mode_label(mode),
+                    help: Some(mode_help(mode)),
+                    selected: view.permission_mode == Some(mode),
+                    action: Action::SetMode(mode),
+                });
+            options_menu(view, "Permissões", 280., options, appearance)
+        }
+        Menu::Limits => limits_card(view, appearance),
+    }
 }
 
-fn mode_label(mode: Option<PermissionMode>) -> &'static str {
-    match mode {
-        Some(PermissionMode::Ask) => "Pede permissão",
-        Some(PermissionMode::AcceptEdits) => "Aceita edições",
-        Some(PermissionMode::Plan) => "Só planeja",
-        Some(PermissionMode::Auto) => "Automático",
-        Some(PermissionMode::DontAsk) => "Nega sem perguntar",
-        Some(PermissionMode::Bypass) => "Libera tudo",
-        None => "Modo",
+struct MenuOption {
+    name: &'static str,
+    help: Option<&'static str>,
+    selected: bool,
+    action: Action,
+}
+
+fn options_menu(
+    view: &ConversationView,
+    title: &str,
+    width: f32,
+    options: impl IntoIterator<Item = MenuOption>,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let main = theme.main_text_color(theme.surface_2());
+    let sub = theme.sub_text_color(theme.surface_2());
+    let mut column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(
+            Container::new(widgets::label(appearance, title.to_uppercase(), 10., sub))
+                .with_padding_left(14.)
+                .with_padding_right(14.)
+                .with_padding_top(5.)
+                .with_padding_bottom(5.)
+                .finish(),
+        );
+    for option in options {
+        let words = Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Start)
+            .with_spacing(2.)
+            .with_child(widgets::label(appearance, option.name, 12., main))
+            .with_children(
+                option
+                    .help
+                    .map(|help| widgets::label(appearance, help, 11., sub)),
+            )
+            .finish();
+        let content = row()
+            .with_child(Expanded::new(1., words).finish())
+            .with_children(option.selected.then(|| sized_icon(Icon::Check, main, 14.)))
+            .finish();
+        let action = option.action;
+        column.add_child(
+            Hoverable::new(view.mouse("option", option.name), move |mouse| {
+                let mut body = Container::new(content)
+                    .with_padding_left(14.)
+                    .with_padding_right(14.)
+                    .with_padding_top(7.)
+                    .with_padding_bottom(7.);
+                if let Some(background) = ghost_background(theme, mouse, None) {
+                    body = body.with_background(background);
+                }
+                body.finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+            .finish(),
+        );
     }
+    ConstrainedBox::new(
+        Container::new(column.finish())
+            .with_padding_top(9.)
+            .with_padding_bottom(9.)
+            .with_corner_radius(radius(5.))
+            .with_background(theme.surface_2())
+            .with_border(Border::all(1.).with_border_fill(theme.outline()))
+            .finish(),
+    )
+    .with_width(width)
+    .finish()
+}
+
+/// The modes that every session has, and the others only where Claude was seen in them.
+pub(super) fn offered_modes(seen: &[PermissionMode]) -> Vec<PermissionMode> {
+    [
+        PermissionMode::Ask,
+        PermissionMode::AcceptEdits,
+        PermissionMode::Plan,
+        PermissionMode::Auto,
+        PermissionMode::DontAsk,
+        PermissionMode::Bypass,
+    ]
+    .into_iter()
+    .filter(|mode| match mode {
+        PermissionMode::Ask | PermissionMode::AcceptEdits | PermissionMode::Plan => true,
+        PermissionMode::Auto | PermissionMode::DontAsk | PermissionMode::Bypass => {
+            seen.contains(mode)
+        }
+    })
+    .collect()
+}
+
+fn mode_label(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Ask => "Pede aprovação",
+        PermissionMode::AcceptEdits => "Aceita edições",
+        PermissionMode::Plan => "Só planeja",
+        PermissionMode::Auto => "Automático",
+        PermissionMode::DontAsk => "Nega sem perguntar",
+        PermissionMode::Bypass => "Libera tudo",
+    }
+}
+
+fn mode_help(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Ask => "Pergunta antes de editar ou rodar",
+        PermissionMode::AcceptEdits => "Edita sozinho, pergunta para rodar",
+        PermissionMode::Plan => "Lê e propõe, sem mudar nada",
+        PermissionMode::Auto => "Decide sozinho quando perguntar",
+        PermissionMode::DontAsk => "Só faz o que já está permitido",
+        PermissionMode::Bypass => "Edita e roda sem perguntar",
+    }
+}
+
+/// The level itself when Claude Code reports one that this list does not have.
+pub(super) fn effort_label(level: &str) -> &str {
+    EFFORTS
+        .iter()
+        .find(|(_, known)| *known == level)
+        .map_or(level, |(name, _)| *name)
+}
+
+/// `projeto · branch`, with what is known of it.
+pub(super) fn place(folder: Option<&Path>, branch: Option<&str>) -> String {
+    let project = folder
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned());
+    [project, branch.map(str::to_owned)]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 pub(super) fn limits_label(window: Option<Window>) -> String {

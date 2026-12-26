@@ -386,6 +386,17 @@ pub(super) fn segment<A: Action + Clone>(
     state: MouseStateHandle,
     action: A,
 ) -> Box<dyn Element> {
+    segment_with_icon(appearance, None, text, on, state, action)
+}
+
+pub(super) fn segment_with_icon<A: Action + Clone>(
+    appearance: &Appearance,
+    icon: Option<Icon>,
+    text: &str,
+    on: bool,
+    state: MouseStateHandle,
+    action: A,
+) -> Box<dyn Element> {
     let theme = appearance.theme();
     let text = text.to_owned();
     Hoverable::new(state, move |mouse| {
@@ -406,6 +417,8 @@ pub(super) fn segment<A: Action + Clone>(
                 Flex::row()
                     .with_main_axis_size(MainAxisSize::Min)
                     .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(6.)
+                    .with_children(icon.map(|icon| sized_icon(icon, color, 12.)))
                     .with_child(
                         Text::new_inline(text.clone(), appearance.ui_font_family(), 11.)
                             .with_style(Properties::default().weight(Weight::Medium))

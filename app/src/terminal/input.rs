@@ -398,6 +398,9 @@ pub(super) const CLI_AGENT_RICH_INPUT_EDITOR_MAX_HEIGHT: f32 = 236.;
 pub(super) const CLI_AGENT_RICH_INPUT_EDITOR_TOP_PADDING: f32 = 10.;
 pub(super) const CLI_AGENT_RICH_INPUT_EDITOR_BOTTOM_PADDING: f32 = 8.;
 pub(super) const CLI_AGENT_RICH_INPUT_HINT_TEXT: &str = "Diga ao agente o que construir...";
+pub(super) const CHAT_HINT_TEXT: &str =
+    "Escreva para o Claude. Use @ para arquivos e / para comandos.";
+const CHAT_TEXT_SIZE: f32 = 14.;
 
 const CLOUD_MODE_V2_HINT_TEXT: &str = "Kick off a cloud agent";
 const SHORT_CIRCUIT_HIGHLIGHTING_ACTIONS: [Option<PlainTextEditorViewAction>; 7] = [
@@ -1883,6 +1886,9 @@ pub struct Input {
 
     /// Weak handle to this input view for drop target data
     weak_view_handle: WeakViewHandle<Input>,
+
+    /// Whether the conversation view shows this input inside its message box.
+    in_chat: bool,
 
     buy_credits_banner: ViewHandle<BuyCreditsBanner>,
     agent_status_view: ViewHandle<BlocklistAIStatusBar>,
@@ -4216,6 +4222,7 @@ impl Input {
             cached_agent_mode_hint_text: None,
             is_editor_empty_on_last_edit: is_editor_empty,
             weak_view_handle: ctx.handle(),
+            in_chat: false,
             buy_credits_banner,
             agent_status_view,
             queued_prompts_panel,
@@ -7400,6 +7407,9 @@ impl Input {
         if self.is_locked_in_shell_mode(ctx) {
             return Cow::Borrowed(AGENT_MODE_AI_DISABLED_AUTODETECTION_DISABLED_HINT_TEXT);
         }
+        if self.in_chat {
+            return Cow::Borrowed(CHAT_HINT_TEXT);
+        }
 
         CLIAgentSessionsModel::as_ref(ctx)
             .session(self.terminal_view_id)
@@ -7411,6 +7421,19 @@ impl Input {
                 )),
             })
             .unwrap_or(Cow::Borrowed(CLI_AGENT_RICH_INPUT_HINT_TEXT))
+    }
+
+    pub(crate) fn set_in_chat(&mut self, in_chat: bool, ctx: &mut ViewContext<Self>) {
+        if self.in_chat == in_chat {
+            return;
+        }
+        self.in_chat = in_chat;
+        let font = in_chat.then(|| (Appearance::as_ref(ctx).ui_font_family(), CHAT_TEXT_SIZE));
+        self.editor
+            .update(ctx, |editor, ctx| editor.set_font_override(font, ctx));
+        self.update_cli_agent_editor_text_colors(ctx);
+        self.set_zero_state_hint_text(ctx);
+        ctx.notify();
     }
 
     pub fn set_zero_state_hint_text(&mut self, ctx: &mut ViewContext<Self>) {
@@ -14416,7 +14439,7 @@ impl Input {
     /// Emits [`Event::SubmitCLIAgentInput`] with the current buffer contents.
     /// Shared submit path for Enter (default mode) and Ctrl+Enter (`submit_on_ctrl_enter` mode);
     /// callers must have already handled menu-intercept cases.
-    fn emit_submit_cli_agent_input(&mut self, ctx: &mut ViewContext<Self>) {
+    pub(crate) fn emit_submit_cli_agent_input(&mut self, ctx: &mut ViewContext<Self>) {
         // When the `!` prefix was stripped (shell mode in CLI agent input),
         // prepend it back so the CLI agent receives the mode-switch prefix,
         // then exit shell mode so the next prompt starts in AI mode.

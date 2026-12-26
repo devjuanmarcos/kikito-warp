@@ -4337,7 +4337,8 @@ impl TerminalView {
                 ctx,
             )
         });
-        let conversation = ctx.add_typed_action_view(|_| ConversationView::new(model.clone()));
+        let conversation = ctx
+            .add_typed_action_view(|ctx| ConversationView::new(model.clone(), input.clone(), ctx));
         ctx.subscribe_to_view(&conversation, |me, _, event, ctx| {
             me.handle_conversation_event(event, ctx)
         });
@@ -14509,6 +14510,9 @@ impl TerminalView {
             ConversationEvent::ChatShown(false) => {
                 self.close_cli_agent_rich_input(CLIAgentRichInputCloseReason::Manual, ctx);
             }
+            ConversationEvent::SendMessage => self
+                .input
+                .update(ctx, |input, ctx| input.emit_submit_cli_agent_input(ctx)),
             ConversationEvent::Submit(text) => {
                 self.submit_text_to_cli_agent_pty(text.clone(), ctx);
             }
@@ -29232,14 +29236,7 @@ impl View for TerminalView {
         let semantic_selection = SemanticSelection::as_ref(app);
         if self.is_showing_conversation(app) {
             // The grid keeps its size while hidden, so Claude doesn't redraw on each switch.
-            let chat = Flex::column()
-                .with_main_axis_size(warpui::elements::MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .with_child(
-                    Shrinkable::new(1., ChildView::new(&self.conversation).finish()).finish(),
-                )
-                .with_child(self.render_input())
-                .finish();
+            let chat = ChildView::new(&self.conversation).finish();
             return SavePosition::new(chat, &self.terminal_position_id()).finish();
         }
         let model = self.model.lock();

@@ -40,6 +40,8 @@ pub(super) struct Content {
     pub shortened: bool,
     pub queued: Vec<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
+    pub branch: Option<String>,
     pub context_tokens: Option<u64>,
     pub limits: Limits,
     pub limits_enabled: bool,
@@ -131,6 +133,8 @@ impl Reader {
         content.unrecognized = transcript.is_unrecognized();
         content.shortened = transcript.is_shortened();
         content.queued = transcript.queued().map(str::to_owned).collect();
+        content.effort = transcript.effort().map(str::to_owned);
+        content.branch = transcript.branch().map(str::to_owned);
         content.context_tokens = transcript.context_tokens();
         // The transcript knows a model switch before the next status line does.
         content.model = transcript.model().map(model_name).or(content.model);

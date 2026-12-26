@@ -20,11 +20,12 @@ use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::clipboard::ClipboardContent;
 use warpui::elements::{ClippedScrollStateHandle, Element, MouseStateHandle};
 use warpui::platform::FilePickerConfiguration;
-use warpui::{AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext};
+use warpui::{AppContext, Entity, TypedActionView, View, ViewContext, ViewHandle};
 
 use self::reader::{Content, Reader};
-use crate::appearance::Appearance;
+use crate::editor::Event as EditorEvent;
 use crate::terminal::TerminalModel;
+use crate::terminal::input::Input;
 use crate::workspace::WorkspaceAction;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(700);
@@ -42,6 +43,7 @@ const SHIFT_TAB: &[u8] = b"\x1b[Z";
 pub(crate) enum Menu {
     Model,
     Effort,
+    Mode,
     Limits,
 }
 
@@ -62,7 +64,9 @@ pub(crate) enum ConversationAction {
     Interrupt,
     /// Picks an option of the open dialog by its digit.
     Answer(u8),
-    NextPermissionMode,
+    SetMode(PermissionMode),
+    /// Sends what is in the message box.
+    SendMessage,
     ChooseFiles,
     Attach(Vec<String>),
     Notify(String),
@@ -71,11 +75,58 @@ pub(crate) enum ConversationAction {
 
 pub(crate) enum ConversationEvent {
     ChatShown(bool),
+    SendMessage,
     Submit(String),
     Interrupt,
     /// Keys for a dialog of Claude Code.
     Press(Vec<u8>),
     Attach(Vec<String>),
+}
+
+/// Reads before giving up on a change of mode.
+const MODE_READS: usize = 12;
+
+#[derive(Debug, Eq, PartialEq)]
+enum ModeStep {
+    Wait,
+    Press,
+    Reached,
+    Failed,
+}
+
+/// A change to a mode that may be some presses of Shift+Tab away.
+struct ModeChange {
+    target: PermissionMode,
+    start: PermissionMode,
+    /// The mode that was on the screen at the last press.
+    pressed_in: PermissionMode,
+    reads: usize,
+}
+
+impl ModeChange {
+    fn new(target: PermissionMode, start: PermissionMode) -> Self {
+        Self {
+            target,
+            start,
+            pressed_in: start,
+            reads: 0,
+        }
+    }
+
+    fn step(&mut self, current: Option<PermissionMode>) -> ModeStep {
+        self.reads += 1;
+        match current {
+            Some(mode) if mode == self.target => ModeStep::Reached,
+            Some(mode) if mode != self.pressed_in && mode != self.start => {
+                self.pressed_in = mode;
+                ModeStep::Press
+            }
+            // Back where it started: this session does not offer the mode.
+            Some(mode) if mode != self.pressed_in => ModeStep::Failed,
+            Some(_) | None if self.reads >= MODE_READS => ModeStep::Failed,
+            Some(_) | None => ModeStep::Wait,
+        }
+    }
 }
 
 pub(crate) struct ConversationView {
@@ -93,9 +144,14 @@ pub(crate) struct ConversationView {
     notice: Option<String>,
     copying: bool,
     dialog: Option<Dialog>,
+    input: ViewHandle<Input>,
+    has_text: bool,
     /// The dialog just answered and its digit, until it leaves the screen.
     answered: Option<(Dialog, u8)>,
     permission_mode: Option<PermissionMode>,
+    /// Modes that this session has been in, which it may not offer to everyone.
+    seen_modes: Vec<PermissionMode>,
+    mode_change: Option<ModeChange>,
     scroll: ClippedScrollStateHandle,
     at_end: bool,
     end: f32,
@@ -103,9 +159,30 @@ pub(crate) struct ConversationView {
 }
 
 impl ConversationView {
-    pub(crate) fn new(terminal: Arc<FairMutex<TerminalModel>>) -> Self {
+    pub(crate) fn new(
+        terminal: Arc<FairMutex<TerminalModel>>,
+        input: ViewHandle<Input>,
+        ctx: &mut ViewContext<Self>,
+    ) -> Self {
+        let editor = input.as_ref(ctx).editor().clone();
+        ctx.subscribe_to_view(&editor, |me, _, event, ctx| {
+            if matches!(
+                event,
+                EditorEvent::Edited(_)
+                    | EditorEvent::BufferReplaced
+                    | EditorEvent::BufferReinitialized
+            ) {
+                me.read_input(ctx);
+            }
+        });
+        Self::empty(terminal, input)
+    }
+
+    fn empty(terminal: Arc<FairMutex<TerminalModel>>, input: ViewHandle<Input>) -> Self {
         Self {
             terminal,
+            input,
+            has_text: false,
             shell: None,
             chat: false,
             content: Content::default(),
@@ -120,6 +197,8 @@ impl ConversationView {
             dialog: None,
             answered: None,
             permission_mode: None,
+            seen_modes: Vec::new(),
+            mode_change: None,
             scroll: ClippedScrollStateHandle::default(),
             at_end: true,
             end: 0.,
@@ -144,8 +223,9 @@ impl ConversationView {
         self.stop();
         *self = Self {
             shell,
-            ..Self::new(self.terminal.clone())
+            ..Self::empty(self.terminal.clone(), self.input.clone())
         };
+        self.place_input(ctx);
         ctx.notify();
     }
 
@@ -153,14 +233,33 @@ impl ConversationView {
         self.stop();
         self.chat = false;
         self.menu = None;
+        self.mode_change = None;
+        self.place_input(ctx);
         ctx.notify();
     }
 
-    fn show_chat(&mut self, ctx: &mut ViewContext<Self>) {
+    /// The input of the terminal is drawn inside the message box while the chat shows.
+    fn place_input(&mut self, ctx: &mut ViewContext<Self>) {
+        let in_chat = self.is_chat();
+        self.input
+            .update(ctx, |input, ctx| input.set_in_chat(in_chat, ctx));
+        self.read_input(ctx);
+    }
+
+    fn read_input(&mut self, ctx: &mut ViewContext<Self>) {
+        let has_text = !self.input.as_ref(ctx).buffer_text(ctx).trim().is_empty();
+        if self.has_text != has_text {
+            self.has_text = has_text;
+            ctx.notify();
+        }
+    }
+
+    pub(crate) fn show_chat(&mut self, ctx: &mut ViewContext<Self>) {
         let Some(shell) = self.shell.filter(|_| !self.chat) else {
             return;
         };
         self.chat = true;
+        self.place_input(ctx);
         self.searches = 0;
         self.notice = None;
         self.reader = Some(Reader::new(shell));
@@ -268,8 +367,12 @@ impl ConversationView {
             }
             self.dialog = dialog;
             self.permission_mode = mode;
+            if let Some(mode) = mode.filter(|mode| !self.seen_modes.contains(mode)) {
+                self.seen_modes.push(mode);
+            }
             ctx.notify();
         }
+        self.follow_mode_change(ctx);
     }
 
     fn answer(&mut self, number: u8, ctx: &mut ViewContext<Self>) {
@@ -302,6 +405,12 @@ impl ConversationView {
 
     /// A message typed over a dialog would answer it, so it stays in the input until then.
     pub(crate) fn holds_message(&mut self, ctx: &mut ViewContext<Self>) -> bool {
+        // The modes on the way may allow more than the one that was asked for.
+        if self.mode_change.is_some() {
+            self.notice = Some("Trocando o modo. Envie em seguida.".to_owned());
+            ctx.notify();
+            return true;
+        }
         let holds = self.content.status() == SessionStatus::Waiting
             || self.open_dialog(&self.screen()).is_some();
         if holds {
@@ -311,20 +420,59 @@ impl ConversationView {
         holds
     }
 
-    /// Shift+Tab changes the mode in the prompt box, but approves the request in a dialog.
-    fn next_permission_mode(&mut self, ctx: &mut ViewContext<Self>) {
-        let screen = self.screen();
-        if self.content.status() == SessionStatus::Waiting
-            || dialog(&screen).is_some()
-            || permission_mode(&screen).is_none()
-        {
-            self.notice = Some(
-                "Não dá para trocar o modo agora. Responda o pedido ou use o Terminal.".to_owned(),
-            );
+    /// Claude Code only goes to the next mode, by Shift+Tab, which in a dialog approves the request.
+    fn set_mode(&mut self, target: PermissionMode, ctx: &mut ViewContext<Self>) {
+        if self.mode_change.is_some() {
             return;
         }
+        let screen = self.screen();
+        let current = permission_mode(&screen).filter(|_| dialog(&screen).is_none());
+        let status = self.content.status();
+        let (Some(current), SessionStatus::Idle) = (current, status) else {
+            self.notice = Some(
+                if status == SessionStatus::Working {
+                    "Espere o Claude terminar para mudar isso."
+                } else {
+                    "Não dá para trocar o modo agora. Responda o pedido ou use o Terminal."
+                }
+                .to_owned(),
+            );
+            return;
+        };
         self.notice = None;
-        ctx.emit(ConversationEvent::Press(SHIFT_TAB.to_vec()));
+        if current != target {
+            self.mode_change = Some(ModeChange::new(target, current));
+            ctx.emit(ConversationEvent::Press(SHIFT_TAB.to_vec()));
+        }
+    }
+
+    fn follow_mode_change(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(change) = &mut self.mode_change else {
+            return;
+        };
+        let step = if self.dialog.is_some() {
+            ModeStep::Failed
+        } else {
+            change.step(self.permission_mode)
+        };
+        match step {
+            ModeStep::Wait => {}
+            ModeStep::Press => ctx.emit(ConversationEvent::Press(SHIFT_TAB.to_vec())),
+            ModeStep::Reached => {
+                self.mode_change = None;
+                self.notice = None;
+                ctx.notify();
+            }
+            ModeStep::Failed => {
+                self.mode_change = None;
+                self.notice = Some(
+                    "Este Claude não aceitou o modo escolhido. Confira o modo atual antes de \
+                     enviar."
+                        .to_owned(),
+                );
+                ctx.notify();
+            }
+        }
     }
 
     fn choose_files(&mut self, ctx: &mut ViewContext<Self>) {
@@ -366,6 +514,7 @@ impl ConversationView {
     fn can_send(&self) -> bool {
         self.content.session.is_some()
             && self.content.status() == SessionStatus::Idle
+            && self.mode_change.is_none()
             && self.open_dialog(&self.screen()).is_none()
     }
 
@@ -471,7 +620,7 @@ impl View for ConversationView {
     }
 
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
-        render::render(self, Appearance::as_ref(app))
+        render::render(self, app)
     }
 }
 
@@ -516,7 +665,11 @@ impl TypedActionView for ConversationView {
             }
             ConversationAction::Interrupt => ctx.emit(ConversationEvent::Interrupt),
             ConversationAction::Answer(number) => self.answer(*number, ctx),
-            ConversationAction::NextPermissionMode => self.next_permission_mode(ctx),
+            ConversationAction::SetMode(mode) => {
+                self.menu = None;
+                self.set_mode(*mode, ctx);
+            }
+            ConversationAction::SendMessage => ctx.emit(ConversationEvent::SendMessage),
             ConversationAction::ChooseFiles => self.choose_files(ctx),
             ConversationAction::Attach(paths) => {
                 if !paths.is_empty() {

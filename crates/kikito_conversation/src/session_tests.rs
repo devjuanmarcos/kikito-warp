@@ -6,6 +6,7 @@ fn record(pid: u32, id: &str, status: &str, updated_at: u64) -> Record {
     Record {
         pid,
         session_id: id.to_owned(),
+        cwd: None,
         status: status.to_owned(),
         updated_at,
     }
@@ -45,7 +46,7 @@ fn each_process_is_looked_up_in_its_own_folder() {
     write_session(
         other.path(),
         6,
-        r#"{"pid":6,"sessionId":"nova","updatedAt":2}"#,
+        r#"{"pid":6,"sessionId":"nova","cwd":"/projetos/loja","updatedAt":2}"#,
     );
     let processes = [(5, one.path().to_owned()), (6, other.path().to_owned())];
     let session = newest_session(processes.into_iter()).unwrap();
@@ -53,6 +54,7 @@ fn each_process_is_looked_up_in_its_own_folder() {
         (session.id.as_str(), session.claude.as_path()),
         ("nova", other.path())
     );
+    assert_eq!(session.folder.as_deref(), Some(Path::new("/projetos/loja")));
 }
 
 #[test]
