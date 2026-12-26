@@ -72,6 +72,26 @@ fn leaves_alone_what_is_not_a_leftover_of_the_service() {
     assert_eq!(editor_alone.leftover(EDITOR, "api|/loja", marked), None);
 }
 
+fn portless(processes: &Processes, service: &str) -> Vec<u32> {
+    let mut ending = processes.portless_leftovers(&processes.orphans(), service, marked);
+    ending.sort_unstable();
+    ending
+}
+
+#[test]
+fn finds_a_service_without_a_port_and_spares_the_editor() {
+    let left = processes(false);
+    assert_eq!(portless(&left, "api|/loja"), [SHELL, RUNNER, SERVER]);
+    assert!(portless(&left, "site|/loja").is_empty());
+    assert!(portless(&processes(true), "api|/loja").is_empty());
+
+    let only_the_editor = known(&[
+        (SHELL, Some(KIKITO), 2, "powershell.exe"),
+        (EDITOR, Some(SHELL), 5, "Code.exe"),
+    ]);
+    assert!(portless(&only_the_editor, "api|/loja").is_empty());
+}
+
 #[test]
 fn ending_the_command_spares_the_rest_of_the_terminal() {
     let mut ending = processes(false).below(RUNNER);

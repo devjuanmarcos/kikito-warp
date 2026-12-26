@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use instant::Instant;
 use kikito_environments::{
-    Environment, Ports, Ready, Service, ServiceKind, compose_services, end_leftover, http_ready,
-    missing_install, port_free, port_open, port_owner, suggest_port,
+    Environment, Ports, Ready, Service, ServiceKind, compose_services, end_leftover,
+    end_portless_leftovers, http_ready, missing_install, port_free, port_open, port_owner,
+    suggest_port,
 };
 use warpui::r#async::Timer;
 use warpui::{AppContext, ViewHandle, WeakViewHandle};
@@ -648,6 +649,15 @@ pub(super) async fn preflight(
                 return Preflight::Stop(Phase::DockerClosed);
             }
         }
+    }
+    if kind == ServiceKind::Command
+        && port.is_none()
+        && let Err(error) = end_portless_leftovers(&service.name, &folder)
+    {
+        return Preflight::Stop(Phase::Failed {
+            message: format!("O serviço ainda roda de antes. {error:#}"),
+            install: None,
+        });
     }
     let asked = Instant::now();
     while port.is_some_and(|port| !port_free(port)) && asked.elapsed() < patience {

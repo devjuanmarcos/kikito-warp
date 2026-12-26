@@ -34,27 +34,49 @@ fn identity(name: &str, folder: &Path) -> String {
 pub fn end_leftover(pid: u32, name: &str, folder: &Path) -> bool {
     let mut system = System::new();
     let processes = Processes::read(&mut system);
-    let line: Vec<Pid> = processes.line(pid).into_iter().map(Pid::from_u32).collect();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&line),
-        false,
-        ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
-    );
-    let mark_of = |pid| {
-        let process = system.process(Pid::from_u32(pid))?;
-        let (_, value) = process
-            .environ()
-            .iter()
-            .filter_map(|variable| variable.to_str()?.split_once('='))
-            .find(|(name, _)| name.eq_ignore_ascii_case(MARK))?;
-        Mark::parse(value)
-    };
-    let Some(leftover) = processes.leftover(pid, &identity(name, folder), mark_of) else {
+    read_marks(&mut system, processes.line(pid));
+    let service = identity(name, folder);
+    let Some(leftover) = processes.leftover(pid, &service, |pid| mark(&system, pid)) else {
         return false;
     };
     let mut ending = processes.below(leftover.command);
     ending.push(leftover.shell);
     end(&system, &ending).is_ok()
+}
+
+/// Ends what remained of the service `name`, which has no port to be found by. Tells whether
+/// something did.
+pub fn end_portless_leftovers(name: &str, folder: &Path) -> Result<bool> {
+    let mut system = System::new();
+    let processes = Processes::read(&mut system);
+    let orphans = processes.orphans();
+    read_marks(&mut system, orphans.clone());
+    let service = identity(name, folder);
+    let ending = processes.portless_leftovers(&orphans, &service, |pid| mark(&system, pid));
+    if ending.is_empty() {
+        return Ok(false);
+    }
+    end(&system, &ending)?;
+    Ok(true)
+}
+
+fn read_marks(system: &mut System, pids: Vec<u32>) {
+    let pids: Vec<Pid> = pids.into_iter().map(Pid::from_u32).collect();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&pids),
+        false,
+        ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
+    );
+}
+
+fn mark(system: &System, pid: u32) -> Option<Mark> {
+    let process = system.process(Pid::from_u32(pid))?;
+    let (_, value) = process
+        .environ()
+        .iter()
+        .filter_map(|variable| variable.to_str()?.split_once('='))
+        .find(|(name, _)| name.eq_ignore_ascii_case(MARK))?;
+    Mark::parse(value)
 }
 
 /// Ends the process `pid`, what it started and the tool that would start it again. Does nothing if
@@ -213,17 +235,58 @@ impl Processes {
         })
     }
 
+    /// Processes whose parent has ended.
+    fn orphans(&self) -> Vec<u32> {
+        self.0
+            .iter()
+            .filter(|(pid, known)| known.parent.is_some() && self.living_parent(**pid).is_none())
+            .map(|(pid, _)| *pid)
+            .collect()
+    }
+
+    /// The terminals of the service among `orphans`, with the commands that still run in them. Only
+    /// runners count: anything else may be a program that the person opened from the terminal.
+    fn portless_leftovers(
+        &self,
+        orphans: &[u32],
+        service: &str,
+        mark_of: impl Fn(u32) -> Option<Mark>,
+    ) -> Vec<u32> {
+        let mut ending = Vec::new();
+        for shell in orphans {
+            let Some(mark) = mark_of(*shell).filter(|mark| mark.service == service) else {
+                continue;
+            };
+            if self.0.get(shell).and_then(|known| known.parent) != Some(mark.kikito) {
+                continue;
+            }
+            let commands: Vec<u32> = self
+                .0
+                .keys()
+                .copied()
+                .filter(|pid| self.living_parent(*pid) == Some(*shell) && self.is_runner(*pid))
+                .collect();
+            if !commands.is_empty() {
+                ending.extend(commands.into_iter().flat_map(|command| self.below(command)));
+                ending.push(*shell);
+            }
+        }
+        ending
+    }
+
+    fn is_runner(&self, pid: u32) -> bool {
+        self.0.get(&pid).is_some_and(|known| {
+            let name = known.name.to_lowercase();
+            let name = name.strip_suffix(".exe").unwrap_or(&name);
+            RUNNERS.contains(&name)
+        })
+    }
+
     fn first_runner(&self, pid: u32) -> u32 {
         self.line(pid)
             .into_iter()
             .skip(1)
-            .take_while(|pid| {
-                self.0.get(pid).is_some_and(|known| {
-                    let name = known.name.to_lowercase();
-                    let name = name.strip_suffix(".exe").unwrap_or(&name);
-                    RUNNERS.contains(&name)
-                })
-            })
+            .take_while(|pid| self.is_runner(*pid))
             .last()
             .unwrap_or(pid)
     }
