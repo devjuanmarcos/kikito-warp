@@ -116,6 +116,7 @@ jobs:
       # Debug information does not fit in the memory of the hosted machine.
       - name: Leave out debug information
         run: |
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
           printf '[profile.release-lto]\ndebug = false\nsplit-debuginfo = "off"\n' \
             >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
 

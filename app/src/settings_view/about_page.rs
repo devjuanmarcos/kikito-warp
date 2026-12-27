@@ -271,6 +271,7 @@ fn is_exact_release_tag(version: &str) -> bool {
 
 /// Recognizes the `pv` registry value of an installed WebView2 runtime; Microsoft documents an
 /// empty value or `0.0.0.0` as "not installed".
+#[cfg(any(windows, test))]
 pub(super) fn is_installed_webview2_version(version: &str) -> bool {
     let version = version.trim();
     !version.is_empty() && version != "0.0.0.0"
