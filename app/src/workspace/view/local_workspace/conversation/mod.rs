@@ -599,13 +599,16 @@ fn change_limits(claude: Option<PathBuf>, on: bool) -> Result<()> {
     }
 }
 
-/// `kikito-browser`, installed in `bin` and built beside the app during development.
+/// `kikito-browser`, installed in `bin` (in the resources of the macOS app) and built beside the app
+/// during development.
 fn companion() -> Result<PathBuf> {
     let app = std::env::current_exe()?;
     let folder = app.parent().context("pasta do Kikito não encontrada")?;
     let name = format!("kikito-browser{}", std::env::consts::EXE_SUFFIX);
+    let resources = cfg!(target_os = "macos").then(|| folder.join("../Resources/bin").join(&name));
     [folder.join("bin").join(&name), folder.join(&name)]
         .into_iter()
+        .chain(resources)
         .find(|path| path.is_file())
         .context("kikito-browser não encontrado")
 }
