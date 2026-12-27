@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+#
+# Opens the packaged app on a machine without a developer, loads a page in the project browser,
+# uses it with a real mouse and keyboard, and keeps pictures of the screen for a person to judge.
+# Fails when the page did not receive the click, the text or the scroll.
+#
+# usage: check_browser_on_screen <disk image> <folder for the pictures>
+
+set -euo pipefail
+
+dmg="$1"
+out="$2"
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+work="$(mktemp -d)"
+app="$work/Kikito Terminal.app"
+
+mount="$(mktemp -d)"
+hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount" >/dev/null
+cp -R "$mount/Kikito Terminal.app" "$app"
+hdiutil detach "$mount" >/dev/null
+
+mkdir "$work/site"
+cat > "$work/site/index.html" <<'HTML'
+<!doctype html><meta charset="utf-8"><title>Kikito no Mac</title>
+<style>body{font:20px -apple-system;margin:0;height:4000px;background:#fff8dc}
+button,input{display:block;position:fixed;left:0;width:100%;height:33vh;font-size:28px;box-sizing:border-box}
+button{top:0}input{top:33vh}p{position:fixed;top:68vh;left:20px}</style>
+<button>Clique</button><input placeholder="Digite"><p>aguardando</p>
+<script>
+const seen={}; const text=document.querySelector('p');
+function note(key,value){seen[key]=value;text.textContent=JSON.stringify(seen);fetch('/seen?'+encodeURIComponent(JSON.stringify(seen)))}
+note('agent',navigator.userAgent.slice(-28));
+note('size',[innerWidth,innerHeight,devicePixelRatio]);
+document.querySelector('button').addEventListener('click',()=>note('clicks',(seen.clicks||0)+1));
+document.querySelector('input').addEventListener('input',e=>note('typed',e.target.value));
+addEventListener('scroll',()=>note('scroll',Math.round(scrollY)));
+</script>
+HTML
+python3 -m http.server 8765 --bind 127.0.0.1 --directory "$work/site" 2> "$out/requests.log" &
+server=$!
+
+picture() { screencapture -x "$out/$1.png" || echo "no picture of $1"; }
+
+"$app/Contents/MacOS/warp-oss" > "$out/app.log" 2>&1 &
+pid=$!
+finish() {
+  kill "$pid" "$server" 2>/dev/null || true
+  cp "$HOME/Library/Logs/"*arp*.log "$out/" 2>/dev/null || true
+  find "$HOME/Library/Logs/DiagnosticReports" -name '*arp*' -exec cp {} "$out/" \; 2>/dev/null || true
+}
+trap finish EXIT
+
+kikito() {
+  printf '%s\n%s\n%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"check","version":"1"}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" |
+    "$app/Contents/Resources/bin/kikito-browser" mcp | tail -1
+}
+
+for _ in $(seq 30); do
+  sleep 2
+  kill -0 "$pid" || { echo "the app ended by itself"; tail -40 "$out/app.log"; exit 1; }
+  kikito kikito_status '{}' | tee "$out/status.json" | grep -q instance_id && break
+done
+picture 1-opened
+kikito kikito_action '{"action":"surface.browser.open","params":{"query":"http://127.0.0.1:8765/"}}' |
+  tee "$out/open.json"
+echo
+sleep 6
+picture 2-page
+
+# The page fills most of the right side of the window; the script finds its middle from the window.
+osascript -l JavaScript - "$pid" > "$out/input.log" 2>&1 <<'JXA' || true
+ObjC.import('CoreGraphics'); ObjC.import('AppKit');
+function run(argv) {
+  const pid = Number(argv[0]);
+  const list = ObjC.deepUnwrap($.CFBridgingRelease($.CGWindowListCopyWindowInfo(1, 0))) || [];
+  const windows = list.filter(w => w.kCGWindowOwnerPID === pid && w.kCGWindowLayer === 0)
+    .map(w => w.kCGWindowBounds).sort((a, b) => b.Width * b.Height - a.Width * a.Height);
+  if (!windows.length) return 'no window of the app: ' + JSON.stringify(list.map(w => [w.kCGWindowOwnerName, w.kCGWindowBounds]));
+  const w = windows[0];
+  const point = (x, y) => $.CGPointMake(w.X + w.Width * x, w.Y + w.Height * y);
+  const mouse = (type, p) => { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), type, p, 0)); delay(0.15); };
+  const click = p => { mouse(5, p); mouse(1, p); mouse(2, p); delay(0.6); };
+  click(point(0.75, 0.32));
+  click(point(0.75, 0.55));
+  for (const code of [40, 34, 40, 34, 17, 31]) {
+    for (const down of [true, false]) { $.CGEventPost(0, $.CGEventCreateKeyboardEvent($(), code, down)); delay(0.05); }
+  }
+  delay(0.5);
+  const scroll = $.CGEventCreateScrollWheelEvent($(), 0, 1, -300);
+  $.CGEventPost(0, scroll);
+  return JSON.stringify(w);
+}
+JXA
+cat "$out/input.log"
+sleep 3
+picture 3-used
+kill -0 "$pid" || { echo "the app ended while the page was used"; tail -40 "$out/app.log"; exit 1; }
+
+seen="$(grep -o 'seen?[^ ]*' "$out/requests.log" | tail -1 | python3 -c 'import sys,urllib.parse as u; print(u.unquote(sys.stdin.read()))')"
+echo "the page saw: $seen"
+missing=0
+for word in clicks typed scroll; do
+  [[ "$seen" == *"\"$word\""* ]] || { echo "::error::the page did not get: $word"; missing=1; }
+done
+exit "$missing"
