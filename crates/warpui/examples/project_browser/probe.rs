@@ -14,7 +14,7 @@ use warpui::elements::{
 use warpui::fonts::FamilyId;
 use warpui::geometry::rect::RectF;
 use warpui::geometry::vector::vec2f;
-use warpui::windowing::winit::browser::{
+use warpui::windowing::browser::{
     BrowserHosting, BrowserInputSurface, BrowserNavigationStatus, BrowserPage, NativeBrowserRuntime,
 };
 use warpui::{

@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use futures::future::{Either, select};
 use futures_timer::Delay;
-use warpui::windowing::winit::browser::{
+use warpui::windowing::browser::{
     BrowserNavigationObserver, BrowserNavigationState, BrowserNavigationStatus, BrowserPage,
 };
 

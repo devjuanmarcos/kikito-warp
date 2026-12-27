@@ -222,7 +222,11 @@ impl TerminalPane {
     }
 
     /// Nobody is left to close the browser tabs of an agent once its terminal is gone.
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     fn close_agent_browser_tabs(&self, ctx: &mut ViewContext<PaneGroup>) {
         use crate::browser::view::BrowserView;
 
@@ -432,7 +436,11 @@ impl PaneContent for TerminalPane {
                 );
             });
             self.delete_blocks(ctx);
-            #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+            #[cfg(all(
+                any(windows, target_os = "macos"),
+                feature = "local_fs",
+                feature = "project-browser"
+            ))]
             self.close_agent_browser_tabs(ctx);
         }
 

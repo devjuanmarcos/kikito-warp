@@ -109,7 +109,11 @@ pub fn init(app: &mut AppContext) {
     global_actions::init_global_actions(app);
     notebooks::init(app);
     code::init(app);
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     crate::browser::view::init(app);
     #[cfg(not(target_family = "wasm"))]
     crate::api_client::init(app);

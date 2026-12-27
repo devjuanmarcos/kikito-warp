@@ -9,7 +9,7 @@ use warp_core::ui::theme::WarpTheme;
 use warpui::elements::{Container, Element, Flex, ParentElement, SavePosition, Stack};
 use warpui::geometry::rect::RectF;
 use warpui::keymap::EditableBinding;
-use warpui::windowing::winit::browser::BrowserPage;
+use warpui::windowing::browser::BrowserPage;
 use warpui::{AppContext, SingletonEntity, ViewContext, ViewHandle};
 
 use super::super::responsive::{self, ResponsiveState};

@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use warpui::windowing::winit::browser::{EXTENSIONS_DIR, extension_folders};
+use warpui::windowing::browser::{EXTENSIONS_DIR, extension_folders};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BrowserExtension {

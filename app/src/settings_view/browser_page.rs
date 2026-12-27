@@ -130,10 +130,10 @@ impl SettingsPageMeta for BrowserPageView {
         self.page.update_filter(query, ctx)
     }
 
-    // The browser pane only exists in Windows builds with the project browser compiled in.
+    // The browser pane only exists in Windows and macOS builds with the project browser compiled in.
     fn should_render(&self, _ctx: &AppContext) -> bool {
         cfg!(all(
-            windows,
+            any(windows, target_os = "macos"),
             feature = "local_fs",
             feature = "project-browser"
         ))

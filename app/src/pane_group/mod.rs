@@ -194,7 +194,11 @@ pub use pane::ai_document_pane::AIDocumentPane;
 pub use pane::ai_fact_pane::AIFactPane;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use pane::api_client_pane::ApiClientPane;
-#[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+#[cfg(all(
+    any(windows, target_os = "macos"),
+    feature = "local_fs",
+    feature = "project-browser"
+))]
 pub(crate) use pane::browser_pane::BrowserPane;
 pub use pane::code_diff_pane::CodeDiffPane;
 pub use pane::code_pane::CodePane;
@@ -7972,7 +7976,11 @@ impl PaneGroup {
     }
 
     /// Browser views of panes that aren't hidden for undo-close.
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     pub(crate) fn browser_views(
         &self,
         ctx: &AppContext,

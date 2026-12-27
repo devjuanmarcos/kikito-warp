@@ -9,23 +9,23 @@ use warpui::{Entity, SingletonEntity};
 
 use crate::persistence::{self, ModelEvent};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod extensions;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod native;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod picker;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod responsive;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod split;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod view;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod view_menu;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod view_responsive;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod view_split;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +63,7 @@ pub struct BrowserCoordinator {
     pending_tab: Option<BrowserTabId>,
     creating_tab: bool,
     metadata_error: Option<String>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     native: native::NativeState,
 }
 
@@ -85,7 +85,7 @@ impl BrowserCoordinator {
             pending_tab: None,
             creating_tab: false,
             metadata_error: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             native: native::NativeState::default(),
         }
     }

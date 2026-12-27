@@ -143,6 +143,8 @@ fn compile_objc_lib() {
     println!("cargo:rustc-link-lib=framework=ServiceManagement");
     println!("cargo:rerun-if-changed=src/platform/mac/objc/app.h");
     println!("cargo:rerun-if-changed=src/platform/mac/objc/app.m");
+    println!("cargo:rerun-if-changed=src/platform/mac/objc/browser.h");
+    println!("cargo:rerun-if-changed=src/platform/mac/objc/browser.m");
     println!("cargo:rerun-if-changed=src/platform/mac/objc/keycode.m");
     println!("cargo:rerun-if-changed=src/platform/mac/objc/host_view.m");
     println!("cargo:rerun-if-changed=src/platform/mac/objc/host_view.h");
@@ -183,6 +185,14 @@ fn compile_objc_lib() {
         .file("src/platform/mac/objc/fullscreen_queue.m")
         .file("src/platform/mac/objc/window_blur.m")
         .compile("warp_objc");
+
+    if env::var("CARGO_FEATURE_PROJECT_BROWSER").is_ok() {
+        println!("cargo:rustc-link-lib=framework=WebKit");
+        cc::Build::new()
+            .file("src/platform/mac/objc/browser.m")
+            .flag("-fobjc-arc")
+            .compile("warp_objc_browser");
+    }
 }
 
 /// Determine the path containing the macOS standard libraries by querying

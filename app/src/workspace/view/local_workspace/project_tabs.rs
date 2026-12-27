@@ -374,7 +374,11 @@ fn panel_buttons(
 ) -> Vec<Box<dyn Element>> {
     let theme = appearance.theme();
     let mut buttons = Vec::new();
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     buttons.push(header_button(
         appearance,
         Icon::Globe,

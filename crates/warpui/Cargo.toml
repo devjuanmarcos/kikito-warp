@@ -97,6 +97,7 @@ core-text = "21.0.0"
 dispatch = "0.2.0"
 font-kit.workspace = true
 foreign-types = "0.5"
+serde_json = { workspace = true, optional = true }
 libc.workspace = true
 objc.workspace = true
 objc2.workspace = true

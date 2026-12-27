@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 use anyhow::Result;
@@ -18,70 +17,10 @@ use webview2_com::{
 use windows::core::{BOOL, PWSTR};
 
 use super::BrowserPage;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BrowserNavigationStatus {
-    Starting {
-        id: u64,
-    },
-    Completed {
-        id: u64,
-        success: bool,
-        web_error: i32,
-    },
-}
-
-/// A process the page cannot live without ended by itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BrowserProcessFailure {
-    /// Only this page's content is gone; reloading starts it again.
-    Renderer,
-    /// Every page of the browser is gone, and their controllers no longer work.
-    Browser,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BrowserNavigationState {
-    pub document_revision: u64,
-    pub source_revision: u64,
-    pub url: String,
-    pub title: String,
-    pub can_go_back: bool,
-    pub can_go_forward: bool,
-    pub navigation: Option<BrowserNavigationStatus>,
-    /// The page asked to close its window (`window.close()`); the host should close the tab.
-    pub close_requested: bool,
-    /// Cleared by the next navigation.
-    pub failure: Option<BrowserProcessFailure>,
-}
-
-impl BrowserNavigationState {
-    fn complete(&mut self, id: u64, success: bool, web_error: i32) -> bool {
-        let current = match self.navigation {
-            Some(BrowserNavigationStatus::Starting { id })
-            | Some(BrowserNavigationStatus::Completed { id, .. }) => Some(id),
-            None => None,
-        };
-        if current.is_some_and(|current| current != id) {
-            return false;
-        }
-        self.navigation = Some(BrowserNavigationStatus::Completed {
-            id,
-            success,
-            web_error,
-        });
-        true
-    }
-}
-
-struct Mailbox {
-    state: BrowserNavigationState,
-    latest: Result<BrowserNavigationState, String>,
-    wake: mpsc::Sender<()>,
-    awaiting_source: bool,
-    /// Addresses the page asked to open in new windows, oldest first.
-    new_windows: VecDeque<String>,
-}
+use super::navigation::{
+    BrowserNavigationState, BrowserNavigationStatus, BrowserProcessFailure, Document,
+    DocumentEvent, Mailbox, opens_as_tab,
+};
 
 /// The address of a request for a new window that can open as a tab instead. Windows with their own
 /// size are left alone: sign-in pop-ups talk back to the page that opened them.
@@ -98,81 +37,38 @@ fn new_tab_address(
     }
 }
 
-/// Other schemes, such as `blob:` and `about:blank`, only work in the window the page itself opens.
-fn opens_as_tab(address: &str) -> bool {
-    ["http://", "https://"].iter().any(|scheme| {
-        address
-            .get(..scheme.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
-    })
-}
-
-enum DocumentEvent {
-    Source,
-    Title,
-    Other,
-}
-
-impl Mailbox {
-    fn publish(&mut self, webview: &ICoreWebView2, event: DocumentEvent) {
-        self.note_document_event(event);
-        self.latest = self
-            .read_document(webview)
-            .map(|()| self.state.clone())
-            .map_err(|error| error.to_string());
-        // A queued wake already covers the latest state; event bursts must not grow a GUI backlog.
-        let _ = self.wake.try_send(());
-    }
-
-    /// Reports the last known document, because a dead process answers nothing about it.
-    fn publish_failure(&mut self, kind: COREWEBVIEW2_PROCESS_FAILED_KIND) {
-        let failure = match kind {
-            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
-                BrowserProcessFailure::Renderer
-            }
-            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
-                BrowserProcessFailure::Browser
-            }
-            // The browser restarts its helper processes on its own.
-            _ => return,
-        };
-        self.state.failure = Some(failure);
-        self.latest = Ok(self.state.clone());
-        let _ = self.wake.try_send(());
-    }
-
-    fn note_document_event(&mut self, event: DocumentEvent) {
-        match event {
-            DocumentEvent::Source => {
-                self.awaiting_source = false;
-                self.state.document_revision = self.state.document_revision.saturating_add(1);
-                self.state.source_revision = self.state.source_revision.saturating_add(1);
-            }
-            DocumentEvent::Title => {
-                if !self.awaiting_source {
-                    self.state.document_revision = self.state.document_revision.saturating_add(1);
-                }
-            }
-            DocumentEvent::Other => {}
-        }
-    }
-
-    fn read_document(&mut self, webview: &ICoreWebView2) -> windows::core::Result<()> {
+fn read_document(webview: &ICoreWebView2) -> Result<Document, String> {
+    let read = || -> windows::core::Result<Document> {
         unsafe {
             let mut url = PWSTR::null();
             webview.Source(&mut url)?;
-            self.state.url = take_pwstr(url);
             let mut title = PWSTR::null();
             webview.DocumentTitle(&mut title)?;
-            self.state.title = take_pwstr(title);
             let mut back = BOOL::default();
             let mut forward = BOOL::default();
             webview.CanGoBack(&mut back)?;
             webview.CanGoForward(&mut forward)?;
-            self.state.can_go_back = back.as_bool();
-            self.state.can_go_forward = forward.as_bool();
+            Ok(Document {
+                url: take_pwstr(url),
+                title: take_pwstr(title),
+                can_go_back: back.as_bool(),
+                can_go_forward: forward.as_bool(),
+            })
         }
-        Ok(())
+    };
+    read().map_err(|error| error.to_string())
+}
+
+fn process_failure(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> Option<BrowserProcessFailure> {
+    match kind {
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
+            Some(BrowserProcessFailure::Renderer)
+        }
+        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+            Some(BrowserProcessFailure::Browser)
+        }
+        // The browser restarts its helper processes on its own.
+        _ => None,
     }
 }
 
@@ -245,17 +141,8 @@ impl BrowserPage {
         awaiting_source: bool,
     ) -> Result<BrowserNavigationObserver> {
         anyhow::ensure!(!self.is_closed(), "browser page is closed");
-        let (wake, receiver) = mpsc::channel(1);
-        let mailbox = Rc::new(RefCell::new(Mailbox {
-            state: BrowserNavigationState {
-                document_revision: u64::from(!awaiting_source),
-                ..Default::default()
-            },
-            latest: Ok(BrowserNavigationState::default()),
-            wake,
-            awaiting_source,
-            new_windows: VecDeque::new(),
-        }));
+        let (mailbox, receiver) = Mailbox::new(awaiting_source);
+        let mailbox = Rc::new(RefCell::new(mailbox));
         let mut observer = BrowserNavigationObserver {
             webview: self.webview.clone(),
             registrations: Vec::new(),
@@ -266,7 +153,9 @@ impl BrowserPage {
             let state = mailbox.clone();
             let handler = SourceChangedEventHandler::create(Box::new(move |sender, _args| {
                 if let Some(webview) = sender {
-                    state.borrow_mut().publish(&webview, DocumentEvent::Source);
+                    state
+                        .borrow_mut()
+                        .publish(read_document(&webview), DocumentEvent::Source);
                 }
                 Ok(())
             }));
@@ -278,7 +167,9 @@ impl BrowserPage {
             let handler =
                 DocumentTitleChangedEventHandler::create(Box::new(move |sender, _args| {
                     if let Some(webview) = sender {
-                        state.borrow_mut().publish(&webview, DocumentEvent::Title);
+                        state
+                            .borrow_mut()
+                            .publish(read_document(&webview), DocumentEvent::Title);
                     }
                     Ok(())
                 }));
@@ -289,7 +180,9 @@ impl BrowserPage {
             let state = mailbox.clone();
             let handler = HistoryChangedEventHandler::create(Box::new(move |sender, _args| {
                 if let Some(webview) = sender {
-                    state.borrow_mut().publish(&webview, DocumentEvent::Other);
+                    state
+                        .borrow_mut()
+                        .publish(read_document(&webview), DocumentEvent::Other);
                 }
                 Ok(())
             }));
@@ -304,7 +197,7 @@ impl BrowserPage {
                     let mut state = state.borrow_mut();
                     state.state.navigation = Some(BrowserNavigationStatus::Starting { id });
                     state.state.failure = None;
-                    state.publish(&webview, DocumentEvent::Other);
+                    state.publish(read_document(&webview), DocumentEvent::Other);
                 }
                 Ok(())
             }));
@@ -322,7 +215,7 @@ impl BrowserPage {
                     args.WebErrorStatus(&mut error)?;
                     let mut state = state.borrow_mut();
                     if state.state.complete(id, success.as_bool(), error.0) {
-                        state.publish(&webview, DocumentEvent::Other);
+                        state.publish(read_document(&webview), DocumentEvent::Other);
                     }
                 }
                 Ok(())
@@ -336,7 +229,7 @@ impl BrowserPage {
                     if let Some(webview) = sender {
                         let mut state = state.borrow_mut();
                         state.state.close_requested = true;
-                        state.publish(&webview, DocumentEvent::Other);
+                        state.publish(read_document(&webview), DocumentEvent::Other);
                     }
                     Ok(())
                 }));
@@ -349,7 +242,9 @@ impl BrowserPage {
                 if let Some(args) = args {
                     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
                     args.ProcessFailedKind(&mut kind)?;
-                    state.borrow_mut().publish_failure(kind);
+                    if let Some(failure) = process_failure(kind) {
+                        state.borrow_mut().publish_failure(failure);
+                    }
                 }
                 Ok(())
             }));
@@ -362,9 +257,7 @@ impl BrowserPage {
                     && let Some(address) = new_tab_address(&args)?
                 {
                     args.SetHandled(true)?;
-                    let mut state = state.borrow_mut();
-                    state.new_windows.push_back(address);
-                    let _ = state.wake.try_send(());
+                    state.borrow_mut().open_window(address);
                 }
                 Ok(())
             }));
@@ -373,7 +266,7 @@ impl BrowserPage {
         }
         mailbox
             .borrow_mut()
-            .publish(&self.webview, DocumentEvent::Other);
+            .publish(read_document(&self.webview), DocumentEvent::Other);
         Ok(observer)
     }
 }

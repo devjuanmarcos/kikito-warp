@@ -6,6 +6,7 @@
 
 #import "alert.h"
 #import "app.h"
+#import "browser.h"
 #import "fullscreen_queue.h"
 #import "host_view.h"
 #import "window_blur.h"
@@ -543,6 +544,14 @@ void init_warp_nswindow(NSWindow<WarpWindowProtocol> *window, bool testMode, boo
     // We need to bypass the default performKeyEquivalent implementation which, in the case of
     // having keybinding conflicts with MacOS itself, yields priority to the OS.
     if ([event type] == NSEventTypeKeyDown) {
+        if ([self.firstResponder conformsToProtocol:@protocol(WarpKeyboardOwner)]) {
+            if (![(id<WarpKeyboardOwner>)self.firstResponder leavesKeyToApp:event]) {
+                return [super performKeyEquivalent:event];
+            }
+            return [[NSApp mainMenu] performKeyEquivalent:event] ||
+                   [self.contentView keyDownImpl:event];
+        }
+
         // Skip the key-equivalent priority path while the IME has marked text. Arrow keys carry
         // NSEventModifierFlagFunction, so AppKit delivers them here before keyDown:. If we call
         // keyDownImpl and Rust suppresses the keystroke (composing mode), we return NO, and AppKit

@@ -1,9 +1,14 @@
 #[cfg(winit)]
 pub mod winit;
 
+/// The engine of the project browser: WebView2 on Windows, WebKit on macOS.
+#[cfg(all(target_os = "macos", feature = "project-browser"))]
+pub use crate::platform::mac::browser;
 pub use warpui_core::windowing::*;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub use winit::WindowingSystem;
+#[cfg(all(windows, feature = "project-browser"))]
+pub use winit::browser;
 
 /// The minimum width a window can be resized to.
 /// TODO(CORE-1891) Instead of being hard-coded, this should be configurable by the user via

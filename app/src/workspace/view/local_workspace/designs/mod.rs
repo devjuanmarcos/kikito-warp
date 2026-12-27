@@ -431,7 +431,7 @@ impl DesignsPanel {
             DesignsAction::Open(url) => {
                 self.selected = Some(url.clone());
                 if cfg!(all(
-                    windows,
+                    any(windows, target_os = "macos"),
                     feature = "local_fs",
                     feature = "project-browser"
                 )) {
@@ -521,7 +521,11 @@ impl DesignsPanel {
     }
 }
 
-#[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+#[cfg(all(
+    any(windows, target_os = "macos"),
+    feature = "local_fs",
+    feature = "project-browser"
+))]
 fn open_artifact_pages(ctx: &AppContext) -> Vec<(String, String)> {
     use crate::browser::view::BrowserView;
 
@@ -532,7 +536,11 @@ fn open_artifact_pages(ctx: &AppContext) -> Vec<(String, String)> {
         .collect()
 }
 
-#[cfg(not(all(windows, feature = "local_fs", feature = "project-browser")))]
+#[cfg(not(all(
+    any(windows, target_os = "macos"),
+    feature = "local_fs",
+    feature = "project-browser"
+)))]
 fn open_artifact_pages(_: &AppContext) -> Vec<(String, String)> {
     Vec::new()
 }

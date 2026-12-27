@@ -51,15 +51,17 @@ pub use host::{BrowserHosting, NativeBrowserRuntime, NativePageOutcome};
 mod cursor;
 #[path = "browser_events.rs"]
 mod events;
-pub use events::{
-    BrowserNavigationObserver, BrowserNavigationState, BrowserNavigationStatus,
-    BrowserProcessFailure,
-};
+pub use events::BrowserNavigationObserver;
+#[path = "browser_navigation.rs"]
+mod navigation;
+pub use navigation::{BrowserNavigationState, BrowserNavigationStatus, BrowserProcessFailure};
+#[path = "browser_shortcuts.rs"]
+mod shortcuts;
+pub use shortcuts::set_browser_accelerators;
 #[path = "browser_accelerators.rs"]
 mod accelerators;
 #[path = "browser_canvas.rs"]
 mod canvas;
-pub use accelerators::set_browser_accelerators;
 pub(super) use accelerators::set_event_proxy;
 
 /// How long a newly shown page may stay off screen while waiting for its first frame.

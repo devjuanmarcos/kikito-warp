@@ -671,6 +671,12 @@ impl Window {
         NSApplication::sharedApplication(mtm).keyWindow()
     }
 
+    /// The view that draws the window, while it is open.
+    #[cfg(feature = "project-browser")]
+    pub(super) fn host_view(&self) -> Option<Retained<NSView>> {
+        self.0.window().contentView()
+    }
+
     pub fn active_window_id() -> Option<WindowId> {
         let native_window = Self::key_window()?;
         // SAFETY: `is_warp_window` and the window-state ivar accessor are FFI calls

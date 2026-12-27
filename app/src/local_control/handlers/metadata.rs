@@ -378,12 +378,12 @@ pub(crate) fn surface_unavailable_reason(
         SurfaceDestination::AgentManagement => None,
         SurfaceDestination::Browser
             if !cfg!(all(
-                windows,
+                any(windows, target_os = "macos"),
                 feature = "local_fs",
                 feature = "project-browser"
             )) =>
         {
-            Some("the project browser is only available in the Windows desktop app")
+            Some("the project browser is only available in the Windows and macOS desktop apps")
         }
         SurfaceDestination::Browser => None,
     }

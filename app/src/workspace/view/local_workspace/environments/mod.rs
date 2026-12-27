@@ -1951,7 +1951,7 @@ impl EnvironmentsPanel {
             EnvironmentsAction::ShowLogs(key) => self.show(key, Showing::Logs, ctx),
             EnvironmentsAction::OpenAddress(address) => {
                 if cfg!(all(
-                    windows,
+                    any(windows, target_os = "macos"),
                     feature = "local_fs",
                     feature = "project-browser"
                 )) {

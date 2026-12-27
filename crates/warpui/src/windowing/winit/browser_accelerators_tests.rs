@@ -1,4 +1,5 @@
-use super::{Modifiers, keystroke_for_virtual_key, should_intercept};
+use super::super::shortcuts::should_intercept;
+use super::{Modifiers, keystroke_for_virtual_key};
 use crate::keymap::Keystroke;
 
 const TAB: u32 = 0x09;

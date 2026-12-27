@@ -1,6 +1,10 @@
 pub(crate) mod agent_cli_launch_modal;
 pub(crate) mod auto_handoff_sleep_modal;
-#[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+#[cfg(all(
+    any(windows, target_os = "macos"),
+    feature = "local_fs",
+    feature = "project-browser"
+))]
 mod browser_shortcuts;
 mod build_plan_migration_modal;
 pub(crate) mod chatgpt_plan_modal;
@@ -1862,7 +1866,11 @@ impl Workspace {
     }
 
     /// Shows the tab of a DevTools target when its browser is in this window.
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     pub(crate) fn select_local_browser_target(
         &mut self,
         target_id: &str,
@@ -2131,7 +2139,11 @@ impl Workspace {
         }
         ctx.clipboard()
             .write(ClipboardContent::plain_text(text.to_owned()));
-        #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+        #[cfg(all(
+            any(windows, target_os = "macos"),
+            feature = "local_fs",
+            feature = "project-browser"
+        ))]
         {
             let project = self
                 .local_workspace
@@ -4857,7 +4869,11 @@ impl Workspace {
     }
 
     /// Opens the project browser pane for the selected local project, reusing an open one.
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     fn open_local_browser(
         &mut self,
         address: Option<&str>,
@@ -4911,7 +4927,11 @@ impl Workspace {
     }
 
     /// The attached browser of `project` and the window it is in.
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     fn attached_browser(
         project: project_browser::ProjectId,
         app: &AppContext,
@@ -4936,7 +4956,11 @@ impl Workspace {
 
     /// Opens `address` in the browser of the project `terminal_session` belongs to, without
     /// changing the project, tab or focus the user is on.
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     pub(crate) fn open_local_browser_in_background(
         &mut self,
         address: &str,
@@ -4977,7 +5001,11 @@ impl Workspace {
     }
 
     /// Adds a tab to `project` at the end of the bar, leaving the active tab as it is.
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     fn add_background_tab(
         &mut self,
         pane: Box<dyn AnyPaneContent>,
@@ -7591,7 +7619,11 @@ impl Workspace {
         ctx.subscribe_to_model(&bindings_notifier, |me, _, event, ctx| {
             me.handle_keybinding_changed(event, ctx);
         });
-        #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+        #[cfg(all(
+            any(windows, target_os = "macos"),
+            feature = "local_fs",
+            feature = "project-browser"
+        ))]
         browser_shortcuts::sync(ctx);
 
         let state_handle = WindowManager::handle(ctx);
@@ -10511,7 +10543,11 @@ impl Workspace {
         }
     }
 
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     fn sync_browsers_on_screen(&self, ctx: &mut ViewContext<Self>) {
         let browsers: Vec<_> = self
             .tabs
@@ -10554,7 +10590,11 @@ impl Workspace {
         };
         self.active_tab_index = index;
         self.sync_terminals_on_screen(ctx);
-        #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+        #[cfg(all(
+            any(windows, target_os = "macos"),
+            feature = "local_fs",
+            feature = "project-browser"
+        ))]
         self.sync_browsers_on_screen(ctx);
 
         // The range selection's anchor is the active tab, so any change to
@@ -24408,7 +24448,11 @@ impl Workspace {
                     *keystroke = new_trigger_option.as_ref().map(|key| key.displayed())
                 }),
         };
-        #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+        #[cfg(all(
+            any(windows, target_os = "macos"),
+            feature = "local_fs",
+            feature = "project-browser"
+        ))]
         browser_shortcuts::sync(ctx);
         ctx.notify()
     }
@@ -30533,16 +30577,28 @@ impl TypedActionView for Workspace {
                 let _ = (repository, path, before, after);
             }
             OpenLocalBrowser => {
-                #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+                #[cfg(all(
+                    any(windows, target_os = "macos"),
+                    feature = "local_fs",
+                    feature = "project-browser"
+                ))]
                 self.open_local_browser(None, None, ctx);
             }
             OpenLocalBrowserAt {
                 address,
                 terminal_session,
             } => {
-                #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+                #[cfg(all(
+                    any(windows, target_os = "macos"),
+                    feature = "local_fs",
+                    feature = "project-browser"
+                ))]
                 self.open_local_browser(address.as_deref(), *terminal_session, ctx);
-                #[cfg(not(all(windows, feature = "local_fs", feature = "project-browser")))]
+                #[cfg(not(all(
+                    any(windows, target_os = "macos"),
+                    feature = "local_fs",
+                    feature = "project-browser"
+                )))]
                 let _ = (address, terminal_session);
             }
             OpenLocalApiClient => {

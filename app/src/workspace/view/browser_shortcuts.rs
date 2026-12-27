@@ -1,5 +1,5 @@
 use warpui::AppContext;
-use warpui::windowing::winit::browser::set_browser_accelerators;
+use warpui::windowing::browser::set_browser_accelerators;
 
 use crate::util::bindings::{CustomAction, custom_tag_to_keystroke, keybinding_name_to_keystroke};
 

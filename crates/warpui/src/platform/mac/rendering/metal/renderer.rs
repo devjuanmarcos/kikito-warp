@@ -27,7 +27,7 @@ use warpui_core::fonts::{self, RasterizedGlyph, SubpixelAlignment, canvas};
 use warpui_core::platform::CapturedFrame;
 use warpui_core::rendering::texture_cache::TextureCache;
 use warpui_core::rendering::{self};
-use warpui_core::scene::{CornerRadius, GlyphFade, GlyphKey, Icon, Image, Layer, Scene};
+use warpui_core::scene::{CornerRadius, GlyphFade, GlyphKey, Icon, Image, Layer, Rect, Scene};
 
 use super::frame_capture::capture_frame;
 use crate::platform::mac::rendering::renderer::Device;
@@ -139,6 +139,8 @@ impl Drop for RenderPass<'_> {
 /// A set of resources necessary for rendering that retain state across frames.
 struct Resources {
     draw_rects_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// Replaces what is below a rectangle instead of blending with it.
+    clear_rects_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     draw_images_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     draw_glyphs_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     quad_vertices: Retained<ProtocolObject<dyn MTLBuffer>>,
@@ -190,6 +192,12 @@ impl Renderer {
             &rect_fragment_shader,
         );
         let draw_rects_pipeline_state = device
+            .newRenderPipelineStateWithDescriptor_error(&rect_pipeline)
+            .unwrap();
+        // SAFETY: index 0 is always a valid color attachment slot for a render pipeline.
+        unsafe { rect_pipeline.colorAttachments().objectAtIndexedSubscript(0) }
+            .setBlendingEnabled(false);
+        let clear_rects_pipeline_state = device
             .newRenderPipelineStateWithDescriptor_error(&rect_pipeline)
             .unwrap();
 
@@ -244,6 +252,7 @@ impl Renderer {
         Self {
             resources: Resources {
                 draw_rects_pipeline_state,
+                clear_rects_pipeline_state,
                 draw_images_pipeline_state,
                 draw_glyphs_pipeline_state,
                 quad_vertices,
@@ -368,7 +377,16 @@ impl<'a> Frame<'a> {
                     height: self.ctx.drawable_size.y() as usize,
                 });
             }
-            self.draw_rects(layer);
+            if let Some(bounds) = layer.native_surface_bounds {
+                let mut hole = Layer::default();
+                hole.rects.push(Rect {
+                    bounds,
+                    background: ColorU::transparent_black().into(),
+                    ..Default::default()
+                });
+                self.draw_rects(&hole, &self.resources.clear_rects_pipeline_state);
+            }
+            self.draw_rects(layer, &self.resources.draw_rects_pipeline_state);
             self.draw_images(layer);
             self.draw_glyphs(layer);
         }
@@ -546,14 +564,17 @@ impl<'a> Frame<'a> {
         }
     }
 
-    fn draw_rects(&self, layer: &Layer) {
+    fn draw_rects(
+        &self,
+        layer: &Layer,
+        pipeline_state: &ProtocolObject<dyn MTLRenderPipelineState>,
+    ) {
         if layer.rects.is_empty() {
             // It's a mac assertion error to create an empty metal buffer, so exit early
             return;
         }
 
-        self.command_encoder
-            .setRenderPipelineState(&self.resources.draw_rects_pipeline_state);
+        self.command_encoder.setRenderPipelineState(pipeline_state);
         // SAFETY: index 0 binds the shared quad vertex buffer, which outlives the draw call.
         unsafe {
             self.command_encoder.setVertexBuffer_offset_atIndex(

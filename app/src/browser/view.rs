@@ -24,7 +24,7 @@ use warpui::elements::{
 use warpui::geometry::rect::RectF;
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
-use warpui::windowing::winit::browser::BrowserInputSurface;
+use warpui::windowing::browser::BrowserInputSurface;
 use warpui::{
     AppContext, Entity, EntityId, EventContext, ModelHandle, SingletonEntity, TypedActionView,
     View, ViewContext, ViewHandle, WindowId,
@@ -298,7 +298,12 @@ impl BrowserView {
             page_error: None,
             menu_open: false,
             tab_menu: None,
-            extensions: super::extensions::installed(&super::native::browser_data_dir()),
+            // WebKit cannot load Chrome extensions.
+            extensions: if cfg!(windows) {
+                super::extensions::installed(&super::native::browser_data_dir())
+            } else {
+                Vec::new()
+            },
             panels: HashMap::new(),
             page_area_id: format!("project-browser-page-area-{}", ctx.view_id()),
             attached: None,

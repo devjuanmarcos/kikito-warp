@@ -12,7 +12,11 @@ pub(super) mod ai_document_pane;
 pub(super) mod ai_fact_pane;
 #[cfg(not(target_family = "wasm"))]
 pub(super) mod api_client_pane;
-#[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+#[cfg(all(
+    any(windows, target_os = "macos"),
+    feature = "local_fs",
+    feature = "project-browser"
+))]
 pub(super) mod browser_pane;
 pub(super) mod code_diff_pane;
 pub(super) mod code_diff_pane_model;
@@ -204,14 +208,22 @@ impl PaneId {
         Self::new(IPaneType::GitDiff, view)
     }
 
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     pub(crate) fn from_browser_pane_ctx(
         ctx: &ViewContext<PaneView<crate::browser::view::BrowserView>>,
     ) -> Self {
         Self::new_from_ctx(IPaneType::Browser, ctx)
     }
 
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     pub(crate) fn from_browser_pane_view(
         view: &ViewHandle<PaneView<crate::browser::view::BrowserView>>,
     ) -> Self {
@@ -526,14 +538,22 @@ impl PaneId {
             IPaneType::GitDiff => {
                 ChildView::<PaneView<GitDiffView>>::with_id(self.0.pane_view_id).finish()
             }
-            #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+            #[cfg(all(
+                any(windows, target_os = "macos"),
+                feature = "local_fs",
+                feature = "project-browser"
+            ))]
             IPaneType::Browser => {
                 ChildView::<PaneView<crate::browser::view::BrowserView>>::with_id(
                     self.0.pane_view_id,
                 )
                 .finish()
             }
-            #[cfg(not(all(windows, feature = "local_fs", feature = "project-browser")))]
+            #[cfg(not(all(
+                any(windows, target_os = "macos"),
+                feature = "local_fs",
+                feature = "project-browser"
+            )))]
             IPaneType::Browser => warpui::elements::Empty::new().finish(),
             #[cfg(not(target_family = "wasm"))]
             IPaneType::ApiClient => {

@@ -9,7 +9,7 @@ use project_browser::{BrowserTabId, ProjectId, RuntimeAttachment, RuntimeBinding
 use warpui::r#async::Timer;
 use warpui::r#async::executor::ForegroundTask;
 use warpui::geometry::rect::RectF;
-use warpui::windowing::winit::browser::{
+use warpui::windowing::browser::{
     BrowserHosting, BrowserPage, NativeBrowserRuntime, NativePageOutcome,
 };
 use warpui::{AppContext, ModelContext, ModelHandle, SingletonEntity, WindowId};

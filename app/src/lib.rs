@@ -1699,7 +1699,11 @@ pub(crate) fn initialize_app(
                 model
             })
     });
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     if matches!(persisted_data_scope, persistence::PersistedDataScope::Full) {
         browser::BrowserCoordinator::handle(ctx).update(ctx, |coordinator, ctx| {
             coordinator.observe_workspace(local_workspace.clone(), ctx);

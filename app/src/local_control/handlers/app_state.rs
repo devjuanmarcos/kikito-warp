@@ -42,7 +42,11 @@ use crate::util::file::external_editor::EditorSettings;
 use crate::util::openable_file_type::{EditorLayout, resolve_file_target_to_open_in_warp};
 #[cfg(feature = "local_fs")]
 use crate::workspace::PaneViewLocator;
-#[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+#[cfg(all(
+    any(windows, target_os = "macos"),
+    feature = "local_fs",
+    feature = "project-browser"
+))]
 use crate::workspace::Workspace;
 use crate::workspace::{CommandSearchOptions, InitContent, WorkspaceAction};
 
@@ -135,7 +139,11 @@ pub(crate) fn handle(
                         "background needs a query with the address to open",
                     )
                 })?;
-                #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+                #[cfg(all(
+                    any(windows, target_os = "macos"),
+                    feature = "local_fs",
+                    feature = "project-browser"
+                ))]
                 workspace.update(ctx, |workspace, ctx| {
                     workspace.open_local_browser_in_background(
                         &address,
@@ -144,7 +152,11 @@ pub(crate) fn handle(
                         ctx,
                     )
                 });
-                #[cfg(not(all(windows, feature = "local_fs", feature = "project-browser")))]
+                #[cfg(not(all(
+                    any(windows, target_os = "macos"),
+                    feature = "local_fs",
+                    feature = "project-browser"
+                )))]
                 let _ = (address, request);
                 return Ok(ack(instance_id, action));
             }
@@ -377,7 +389,11 @@ fn uuid_param(name: &str, value: Option<String>) -> Result<Option<uuid::Uuid>, C
 }
 
 /// Keeps a page running off screen and reports where to find it.
-#[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+#[cfg(all(
+    any(windows, target_os = "macos"),
+    feature = "local_fs",
+    feature = "project-browser"
+))]
 fn wake_browser_page(
     instance_id: &Option<InstanceId>,
     selector: crate::browser::view::PageSelector,
@@ -416,7 +432,11 @@ fn browser_select(
     ensure_surface_available(action, SurfaceDestination::Browser, ctx)?;
     if background {
         let request = uuid_param("request", request)?;
-        #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+        #[cfg(all(
+            any(windows, target_os = "macos"),
+            feature = "local_fs",
+            feature = "project-browser"
+        ))]
         let page = {
             use crate::browser::view::PageSelector;
 
@@ -425,7 +445,11 @@ fn browser_select(
                 .or(target_id.map(PageSelector::Target))
                 .and_then(|selector| wake_browser_page(instance_id, selector, ctx))
         };
-        #[cfg(not(all(windows, feature = "local_fs", feature = "project-browser")))]
+        #[cfg(not(all(
+            any(windows, target_os = "macos"),
+            feature = "local_fs",
+            feature = "project-browser"
+        )))]
         let page = {
             let _ = request;
             None
@@ -439,7 +463,11 @@ fn browser_select(
     }
     let target_id = target_id
         .ok_or_else(|| ControlError::new(ErrorCode::InvalidParams, "target_id is required"))?;
-    #[cfg(all(windows, feature = "local_fs", feature = "project-browser"))]
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    ))]
     let found = ctx
         .window_ids()
         .collect::<Vec<_>>()
@@ -452,7 +480,11 @@ fn browser_select(
                 workspace.select_local_browser_target(&target_id, ctx)
             })
         });
-    #[cfg(not(all(windows, feature = "local_fs", feature = "project-browser")))]
+    #[cfg(not(all(
+        any(windows, target_os = "macos"),
+        feature = "local_fs",
+        feature = "project-browser"
+    )))]
     let found = false;
     if found {
         return Ok(ack(instance_id, action));

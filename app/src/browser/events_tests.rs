@@ -407,7 +407,7 @@ fn a_dead_browser_releases_its_pages_and_only_the_first_crash_recovers_alone() {
         let (coordinator, _workspace, _session, binding) = fixture(&mut app);
         coordinator.update(&mut app, |coordinator, ctx| {
             coordinator.native.runtime = Some(
-                warpui::windowing::winit::browser::NativeBrowserRuntime::new(r"C:\profile".into()),
+                warpui::windowing::browser::NativeBrowserRuntime::new(r"C:\profile".into()),
             );
             let event = BrowserNavigationState {
                 failure: Some(BrowserProcessFailure::Browser),

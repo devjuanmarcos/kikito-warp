@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use url::Url;
-use warpui::windowing::winit::browser::BrowserPage;
+use warpui::windowing::browser::BrowserPage;
 
 const PICK: &str = include_str!("picker.js");
 const ORIGINS: &str = include_str!("picker_origins.js");

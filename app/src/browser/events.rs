@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use project_browser::{BrowserTabId, RuntimeBinding};
 use warpui::r#async::executor::ForegroundTask;
-use warpui::windowing::winit::browser::{
+use warpui::windowing::browser::{
     BrowserNavigationObserver, BrowserNavigationState, BrowserPage, BrowserProcessFailure,
 };
 use warpui::{AppContext, ModelContext};

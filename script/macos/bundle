@@ -631,6 +631,11 @@ if [[ "$ARTIFACT" == "app" ]]; then
   # Once support has been rolled out for a sufficient amount of time we (and ChatGPT) can remove this.
   plutil -insert SUPPORTS_CHAT_GPT_WORK_WITH_APPS -bool true "$BUNDLE_DIR/$WARP_APP_NAME.app"/Contents/Info.plist
 
+  # The project browser opens any address, including development servers without TLS.
+  if [[ $RELEASE_CHANNEL = oss ]]; then
+    plutil -insert NSAppTransportSecurity -xml "<dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/><key>NSAllowsLocalNetworking</key><true/></dict>" "$BUNDLE_DIR/$WARP_APP_NAME.app"/Contents/Info.plist
+  fi
+
   # Add LSBackgroundOnly key and set it to false since we need a UI app
   plutil -insert LSBackgroundOnly -bool false "$BUNDLE_DIR/$WARP_APP_NAME.app"/Contents/Info.plist
 
