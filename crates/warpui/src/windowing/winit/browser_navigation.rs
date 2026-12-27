@@ -77,6 +77,7 @@ pub(super) fn opens_as_tab(address: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum DocumentEvent {
     Source,
     Title,
