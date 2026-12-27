@@ -42,8 +42,10 @@ server=$!
 
 picture() { screencapture -x "$out/$1.png" || echo "no picture of $1"; }
 
-"$app/Contents/MacOS/warp-oss" > "$out/app.log" 2>&1 &
-pid=$!
+launch() {
+  "$app/Contents/MacOS/warp-oss" >> "$out/app.log" 2>&1 &
+  pid=$!
+}
 finish() {
   kill "$pid" "$server" 2>/dev/null || true
   cp "$HOME/Library/Logs/"*arp*.log "$out/" 2>/dev/null || true
@@ -59,11 +61,33 @@ kikito() {
     "$app/Contents/Resources/bin/kikito-browser" mcp | tail -1
 }
 
-for _ in $(seq 30); do
-  sleep 2
-  kill -0 "$pid" || { echo "the app ended by itself"; tail -40 "$out/app.log"; exit 1; }
-  kikito kikito_status '{}' | tee "$out/status.json" | grep -q instance_id && break
-done
+wait_until_ready() {
+  for _ in $(seq 30); do
+    sleep 2
+    kill -0 "$pid" || { echo "the app ended by itself"; tail -40 "$out/app.log"; exit 1; }
+    if kikito kikito_status '{}' | tee "$out/status.json" | grep -q instance_id; then return; fi
+  done
+  echo "the app did not answer"
+  exit 1
+}
+
+# The browser belongs to a project, and creating one needs the system's folder picker, so the first
+# run creates the database and the project is written into it.
+launch
+wait_until_ready
+sleep 5
+kill "$pid"
+wait "$pid" 2>/dev/null || true
+database="$(find "$HOME/Library" -name warp.sqlite 2>/dev/null | head -1)"
+echo "database: $database"
+sqlite3 "$database" "
+  INSERT INTO local_workspace_organizations (id, name, sort_order) VALUES (1, 'Teste', 0);
+  INSERT INTO local_workspace_projects (id, organization_id, name, path, path_key, sort_order)
+    VALUES (1, 1, 'site', '$work/site', '$work/site', 0);
+  UPDATE local_workspace_state SET selected_organization_id = 1, selected_project_id = 1;"
+launch
+wait_until_ready
+sleep 5
 picture 1-opened
 kikito kikito_action '{"action":"surface.browser.open","params":{"query":"http://127.0.0.1:8765/"}}' |
   tee "$out/open.json"
@@ -72,29 +96,35 @@ sleep 6
 picture 2-page
 
 # The page fills most of the right side of the window; the script finds its middle from the window.
-osascript -l JavaScript - "$pid" > "$out/input.log" 2>&1 <<'JXA' || true
-ObjC.import('CoreGraphics'); ObjC.import('AppKit');
-function run(argv) {
-  const pid = Number(argv[0]);
-  const list = ObjC.deepUnwrap($.CFBridgingRelease($.CGWindowListCopyWindowInfo(1, 0))) || [];
-  const windows = list.filter(w => w.kCGWindowOwnerPID === pid && w.kCGWindowLayer === 0)
-    .map(w => w.kCGWindowBounds).sort((a, b) => b.Width * b.Height - a.Width * a.Height);
-  if (!windows.length) return 'no window of the app: ' + JSON.stringify(list.map(w => [w.kCGWindowOwnerName, w.kCGWindowBounds]));
-  const w = windows[0];
-  const point = (x, y) => $.CGPointMake(w.X + w.Width * x, w.Y + w.Height * y);
-  const mouse = (type, p) => { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), type, p, 0)); delay(0.15); };
-  const click = p => { mouse(5, p); mouse(1, p); mouse(2, p); delay(0.6); };
-  click(point(0.75, 0.32));
-  click(point(0.75, 0.55));
-  for (const code of [40, 34, 40, 34, 17, 31]) {
-    for (const down of [true, false]) { $.CGEventPost(0, $.CGEventCreateKeyboardEvent($(), code, down)); delay(0.05); }
-  }
-  delay(0.5);
-  const scroll = $.CGEventCreateScrollWheelEvent($(), 0, 1, -300);
-  $.CGEventPost(0, scroll);
-  return JSON.stringify(w);
+cat > "$work/use.swift" <<'SWIFT'
+import AppKit
+let pid = Int(CommandLine.arguments[1])!
+let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as! [[String: Any]]
+let windows = list
+  .filter { $0["kCGWindowOwnerPID"] as? Int == pid && $0["kCGWindowLayer"] as? Int == 0 }
+  .map { CGRect(dictionaryRepresentation: $0["kCGWindowBounds"] as! CFDictionary)! }
+guard let window = windows.max(by: { $0.width * $0.height < $1.width * $1.height }) else {
+  print("no window of the app"); exit(1)
 }
-JXA
+print("window \(window), screen \(CGDisplayBounds(CGMainDisplayID())), may post \(CGPreflightPostEventAccess())")
+func post(_ event: CGEvent?) { event?.post(tap: .cghidEventTap); usleep(150_000) }
+func click(_ x: CGFloat, _ y: CGFloat) {
+  let point = CGPoint(x: window.minX + window.width * x, y: window.minY + window.height * y)
+  for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+    post(CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left))
+  }
+  usleep(600_000)
+}
+click(0.75, 0.32)
+click(0.75, 0.55)
+for code: CGKeyCode in [40, 34, 40, 34, 17, 31] {
+  post(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+  post(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false))
+}
+usleep(500_000)
+post(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -300, wheel2: 0, wheel3: 0))
+SWIFT
+swift "$work/use.swift" "$pid" > "$out/input.log" 2>&1 || true
 cat "$out/input.log"
 sleep 3
 picture 3-used
