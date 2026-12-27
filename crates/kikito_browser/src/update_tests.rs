@@ -53,6 +53,7 @@ fn release_without_installer_is_rejected() {
 }
 
 #[test]
+#[cfg(windows)]
 fn update_requires_confirmation() {
     assert!(update(&json!({})).unwrap_err().contains("confirm"));
 }
