@@ -2,7 +2,7 @@
 #
 # Opens the packaged app on a machine without a developer, loads a page in the project browser,
 # uses it with a real mouse and keyboard, and keeps pictures of the screen for a person to judge.
-# Fails when the page did not receive the click, the text or the scroll.
+# Fails when the page did not receive the click, the text, the scroll or the copy shortcut.
 #
 # usage: check_browser_on_screen <disk image> <folder for the pictures>
 
@@ -123,16 +123,28 @@ for code: CGKeyCode in [40, 34, 40, 34, 17, 31] {
 }
 usleep(500_000)
 post(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -300, wheel2: 0, wheel3: 0))
+for code: CGKeyCode in [0, 8] {
+  for down in [true, false] {
+    let key = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+    key?.flags = .maskCommand
+    post(key)
+  }
+}
 SWIFT
+printf before | pbcopy
 swift "$work/use.swift" "$pid" > "$out/input.log" 2>&1 || true
 cat "$out/input.log"
 sleep 3
 picture 3-used
+copied="$(pbpaste)"
+echo "copied: $copied"
 kill -0 "$pid" || { echo "the app ended while the page was used"; tail -40 "$out/app.log"; exit 1; }
 
-seen="$(grep -o 'seen?[^ ]*' "$out/requests.log" | tail -1 | python3 -c 'import sys,urllib.parse as u; print(u.unquote(sys.stdin.read()))')"
+# The requests may arrive out of order, so every one of them counts.
+seen="$(grep -o 'seen?[^ ]*' "$out/requests.log" | python3 -c 'import sys,urllib.parse as u; print(u.unquote(sys.stdin.read()))')"
 echo "the page saw: $seen"
 missing=0
+[[ "$(tr '[:upper:]' '[:lower:]' <<< "$copied")" == kikito ]] || { echo "::error::Command+C did not copy the text"; missing=1; }
 for word in clicks typed scroll; do
   [[ "$seen" == *"\"$word\""* ]] || { echo "::error::the page did not get: $word"; missing=1; }
 done
