@@ -134,8 +134,11 @@ fn owner_key(repository: &Repository) -> String {
     format!("{}/{}", repository.host, repository.owner).to_lowercase()
 }
 
+/// The app and an agent may reach the same folder through different links.
 fn folder_key(folder: &Path) -> String {
-    let text = folder.to_string_lossy().replace('\\', "/");
+    let real = folder.canonicalize();
+    let text = real.as_deref().unwrap_or(folder).to_string_lossy();
+    let text = text.trim_start_matches(r"\\?\").replace('\\', "/");
     let text = text.trim_end_matches('/');
     if cfg!(windows) {
         text.to_lowercase()

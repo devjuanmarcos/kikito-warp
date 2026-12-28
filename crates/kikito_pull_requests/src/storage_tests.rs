@@ -63,3 +63,16 @@ fn a_broken_file_is_not_overwritten() {
     assert!(Store::update(&path, |store| store.link(folder.path(), &reference(1))).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "{ quebrado");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_project_reached_through_a_link_is_the_same_project() {
+    let folder = tempfile::tempdir().unwrap();
+    let real = folder.path().join("loja");
+    let shortcut = folder.path().join("atalho");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &shortcut).unwrap();
+    let mut store = Store::default();
+    store.link(&real, &reference(1));
+    assert_eq!(store.links(&shortcut), [reference(1)]);
+}

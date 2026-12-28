@@ -48,7 +48,7 @@ pub(crate) use tasks::{TaskLaunch, TasksPanel};
 
 /// Window border (both sides), organization rail and project sidebar, in pixels.
 const WINDOW_BORDERS_WIDTH: f32 = 2.;
-const RAIL_TOTAL_WIDTH: f32 = 65.;
+const RAIL_TOTAL_WIDTH: f32 = org_rail::RAIL_WIDTH + 1.;
 const SIDEBAR_TOTAL_WIDTH: f32 = 249.;
 
 /// Room right of the organization rail and the project sidebar.
@@ -70,8 +70,8 @@ use pathfinder_color::ColorU;
 use pathfinder_geometry::rect::RectF;
 use warpui::ViewHandle;
 use warpui::elements::{
-    Align, ClippedScrollStateHandle, ConstrainedBox, Container, CrossAxisAlignment, Element, Empty,
-    Flex, MainAxisSize, ParentElement, SavePosition, Shrinkable, Stack, Text,
+    Align, Clipped, ClippedScrollStateHandle, ConstrainedBox, Container, CrossAxisAlignment,
+    Element, Empty, Flex, MainAxisSize, ParentElement, SavePosition, Shrinkable, Stack, Text,
 };
 
 use super::TAB_CONTENT_POSITION_ID;
@@ -299,7 +299,7 @@ pub(crate) fn render(
     containers: Option<Box<dyn Element>>,
     designs: Option<Box<dyn Element>>,
     environments: Option<Box<dyn Element>>,
-    usage: Option<Box<dyn Element>>,
+    pull_requests: Option<Box<dyn Element>>,
     archive: Option<Box<dyn Element>>,
     copies: Option<Box<dyn Element>>,
     tasks: Option<Box<dyn Element>>,
@@ -356,7 +356,7 @@ pub(crate) fn render(
                 designs.is_some(),
                 environments.is_some() || workbench.is_some(),
                 environment_signal(project_id),
-                usage.is_some(),
+                pull_requests.is_some(),
                 archive.is_some(),
                 tasks.is_some(),
                 database.is_some(),
@@ -416,7 +416,7 @@ pub(crate) fn render(
                 (None, containers) => containers
                     .or(designs)
                     .or(environments)
-                    .or(usage)
+                    .or(pull_requests)
                     .or(archive)
                     .or(copies)
                     .or(tasks)
@@ -427,7 +427,9 @@ pub(crate) fn render(
                 Some(side_panel) => Flex::row()
                     .with_main_axis_size(MainAxisSize::Max)
                     .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .with_child(Shrinkable::new(1., project_content).finish())
+                    .with_child(
+                        Shrinkable::new(1., Clipped::new(project_content).finish()).finish(),
+                    )
                     .with_child(side_panel)
                     .finish(),
                 None => project_content,

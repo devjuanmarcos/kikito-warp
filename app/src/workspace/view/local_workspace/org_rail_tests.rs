@@ -1,8 +1,7 @@
-use super::{ORGANIZATION_TILE_SIZE, RAIL_HEADER_HEIGHT, RAIL_WIDTH, organization_marker_height};
+use super::{ORGANIZATION_TILE_SIZE, RAIL_HEADER_HEIGHT, organization_marker_height};
 
 #[test]
 fn organization_rail_matches_reference_dimensions() {
-    assert_eq!(RAIL_WIDTH, 64.);
     assert_eq!(RAIL_HEADER_HEIGHT, 34.);
     assert_eq!(ORGANIZATION_TILE_SIZE, 36.);
 }

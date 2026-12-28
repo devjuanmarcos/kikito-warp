@@ -141,7 +141,7 @@ pub(super) fn add_page(
     if page.summary.lifecycle == Lifecycle::Open {
         let hint = widgets::label(
             appearance,
-            "Escreve o pedido; você confere e envia.",
+            "Vai para o agente aberto, ou abre o Claude.",
             11.,
             muted,
         );

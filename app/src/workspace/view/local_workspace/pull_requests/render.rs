@@ -23,6 +23,8 @@ use crate::appearance::Appearance;
 
 const HEADER_HEIGHT: f32 = 40.;
 const MINIMUM_WIDTH: f32 = 380.;
+/// Keeps part of the terminal in sight beside the project list.
+const ROOM_FOR_THE_REST: f32 = 520.;
 const PURPLE_DOT: ColorU = ColorU {
     r: 0x8B,
     g: 0x6F,
@@ -72,7 +74,7 @@ pub(super) fn render(
     .with_dragbar_side(DragBarSide::Left)
     .on_resize(|ctx, _| ctx.notify())
     .with_bounds_callback(Box::new(|window| {
-        let maximum = (window.x() - 300.).max(MINIMUM_WIDTH);
+        let maximum = (window.x() - ROOM_FOR_THE_REST).max(MINIMUM_WIDTH);
         (MINIMUM_WIDTH, maximum)
     }))
     .finish()
@@ -564,13 +566,13 @@ fn card(
     let situation = pull_request.situation();
     let (dot, tone) = colors(situation, muted);
     let facts = format!(
-        "{} → {} · +{} −{} · {} · {}",
-        pull_request.head,
-        pull_request.base,
+        "{} · {} · +{} −{} · {} → {}",
+        ago(pull_request.updated_at, Utc::now()),
+        pull_request.author,
         pull_request.additions,
         pull_request.deletions,
-        pull_request.author,
-        ago(pull_request.updated_at, Utc::now()),
+        pull_request.head,
+        pull_request.base,
     );
     let number = format!("#{}", pull_request.reference.number);
     let title = pull_request.title.clone();

@@ -39,8 +39,9 @@ const BAR_SPACING: f32 = 8.;
 const BUTTON_WIDTH: f32 = 24.;
 const SCROLLBAR_WIDTH: f32 = 3.;
 const TAB_MAX_WIDTH: f32 = 220.;
-/// Space the native window controls occupy at the top-right of the client area.
-pub(super) const WINDOW_CONTROLS_INSET: f32 = 138.;
+/// Space the native window controls occupy at the top-right of the client area. macOS has them at
+/// the top-left, over the organization rail.
+pub(super) const WINDOW_CONTROLS_INSET: f32 = if cfg!(target_os = "macos") { 0. } else { 138. };
 /// Width of the notifications and settings buttons left of the window controls.
 pub(super) const WINDOW_BUTTONS_WIDTH: f32 = 52.;
 

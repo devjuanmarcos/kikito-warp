@@ -21,7 +21,8 @@ use warpui::elements::{
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
 
-pub(super) const RAIL_WIDTH: f32 = 64.;
+/// The window controls of macOS sit on the rail and need a little more room.
+pub(super) const RAIL_WIDTH: f32 = if cfg!(target_os = "macos") { 72. } else { 64. };
 const RAIL_HEADER_HEIGHT: f32 = 34.;
 pub(super) const ORGANIZATION_TILE_SIZE: f32 = 36.;
 const ACTIVE_MARKER_HEIGHT: f32 = 28.;
