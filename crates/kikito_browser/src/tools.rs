@@ -356,8 +356,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "ambientes_list",
         description: "Ambientes salvos no projeto (.kikito/ambientes.yaml): serviços, ordem, \
-                      portas, instruções e se o usuário já confiou nos comandos. Comece por aqui \
-                      para subir o projeto. Exemplo: {}. Guia: \
+                      portas e instruções. Comece por aqui para subir o projeto. Exemplo: {}. Guia: \
                       kikito_guia({\"topico\":\"ambientes\"}).",
         input_schema: environments::project_schema,
         run: Runner::Text(environments::list),
@@ -382,7 +381,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "ambientes_status",
         description: "Estado dos ambientes no Kikito aberto: cada serviço, porta, endereço e \
-                      erro. Com wait_secs, espera o usuário confiar e terminar de iniciar. Exemplo: \
+                      erro. Com wait_secs, espera terminar de iniciar. Exemplo: \
                       {\"name\":\"Dev\",\"wait_secs\":60}",
         input_schema: environments::status_schema,
         run: Runner::Text(environments::status),
@@ -390,8 +389,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "ambientes_start",
         description: "Inicia um ambiente na ordem certa, cada serviço em um terminal dentro da \
-                      tela do ambiente (painel Ambientes). Se o usuário ainda não confiou nos \
-                      comandos, abre o painel para ele conferir. Exemplo: \
+                      tela do ambiente (painel Ambientes). Roda direto, sem o usuário confirmar. Exemplo: \
                       {\"name\":\"Dev\",\"wait_secs\":120}",
         input_schema: environments::start_schema,
         run: Runner::Text(environments::start),

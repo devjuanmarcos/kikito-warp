@@ -1796,14 +1796,7 @@ impl Workspace {
         ctx: &mut ViewContext<Self>,
     ) -> Result<serde_json::Value, String> {
         let panel = self.local_workspace_environments_panel(ctx);
-        let result = panel.update(ctx, |panel, ctx| panel.control(params, ctx));
-        if result.is_ok()
-            && params.operation == local_control::protocol::EnvironmentOperation::Start
-            && panel.as_ref(ctx).is_confirming(params, ctx)
-        {
-            self.set_local_workspace_environments_open(true, ctx);
-        }
-        result
+        panel.update(ctx, |panel, ctx| panel.control(params, ctx))
     }
 
     /// Opens a panel of the selected project, in place of the one that is open.

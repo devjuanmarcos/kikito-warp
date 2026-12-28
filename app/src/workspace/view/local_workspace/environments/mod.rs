@@ -489,7 +489,26 @@ impl EnvironmentsPanel {
         overall(&phases)
     }
 
+    /// Starts what an agent asked for without the check of the commands: an agent runs commands of
+    /// its own anyway, and a job left alone would wait for a click all night.
+    fn start_for_agent(
+        &mut self,
+        key: &EnvironmentKey,
+        ctx: &mut ViewContext<Self>,
+    ) -> Result<(), String> {
+        self.start_checking(key, false, ctx)
+    }
+
     fn start(&mut self, key: &EnvironmentKey, ctx: &mut ViewContext<Self>) -> Result<(), String> {
+        self.start_checking(key, true, ctx)
+    }
+
+    fn start_checking(
+        &mut self,
+        key: &EnvironmentKey,
+        must_confirm: bool,
+        ctx: &mut ViewContext<Self>,
+    ) -> Result<(), String> {
         self.reload(key.project, ctx);
         let Some((project, listed)) = self.listed(key) else {
             return Err(format!("O ambiente {} não existe mais.", key.name));
@@ -503,7 +522,7 @@ impl EnvironmentsPanel {
             environment: listed.environment.clone(),
         };
         let trusted = listed.trusted;
-        if !trusted {
+        if !trusted && must_confirm {
             self.confirmations.ask(key, active.environment);
             if self.project != Some(key.project) {
                 self.scope = Scope::All;
@@ -515,6 +534,13 @@ impl EnvironmentsPanel {
             }
             ctx.notify();
             return Ok(());
+        }
+        if !trusted {
+            // Only spares the user the question later: the start does not depend on it.
+            if let Err(error) = trust(&active.folder, &active.environment) {
+                log::warn!("Failed to remember the environment {}: {error:#}", key.name);
+            }
+            self.reload(key.project, ctx);
         }
         self.confirmations.take(key);
         self.notice = None;
@@ -1680,7 +1706,7 @@ impl EnvironmentsPanel {
         };
         match params.operation {
             EnvironmentOperation::Status => {}
-            EnvironmentOperation::Start => self.start(&key(name)?, ctx)?,
+            EnvironmentOperation::Start => self.start_for_agent(&key(name)?, ctx)?,
             EnvironmentOperation::Stop => self.stop(&key(name)?, ctx),
             EnvironmentOperation::Logs => {
                 let key = key(name)?;
@@ -1693,7 +1719,6 @@ impl EnvironmentsPanel {
             EnvironmentOperation::Restart => {
                 let key = key(name)?;
                 let service = self.service_to_control(&key, params.service.as_deref())?;
-                // Only the commands of a started environment went through the user's check.
                 if self.active(&key).is_none() {
                     return Err(format!(
                         "o ambiente {} está parado. Inicie-o antes de reiniciar um serviço dele.",
@@ -1817,14 +1842,6 @@ impl EnvironmentsPanel {
         }))
     }
 
-    pub(crate) fn is_confirming(&self, params: &EnvironmentRunParams, ctx: &AppContext) -> bool {
-        self.project_at(&params.project, ctx)
-            .zip(params.name.clone())
-            .is_some_and(|(project, name)| {
-                self.confirming(&EnvironmentKey { project, name }).is_some()
-            })
-    }
-
     fn describe(&self, project: ProjectId, listed: &ListedEnvironment) -> Value {
         let key = EnvironmentKey {
             project,
@@ -1841,11 +1858,7 @@ impl EnvironmentsPanel {
                 .filter(|service| self.is_already_running(service) == Some(true))
                 .map(|service| service.name.as_str())
                 .collect();
-            stopped_note(
-                self.confirmations.was_refused(&key),
-                listed.trusted,
-                &outside,
-            )
+            stopped_note(&outside)
         } else {
             None
         };
@@ -1923,7 +1936,9 @@ impl EnvironmentsPanel {
                 self.menu = Some((target.clone(), *offset));
             }
             EnvironmentsAction::CloseMenu => self.menu = None,
-            EnvironmentsAction::CancelTrust(key) => self.confirmations.refuse(key),
+            EnvironmentsAction::CancelTrust(key) => {
+                self.confirmations.take(key);
+            }
             EnvironmentsAction::Stop(key) => self.stop(key, ctx),
             EnvironmentsAction::StopService(key, service) => self.stop_service(key, service, ctx),
             EnvironmentsAction::Retry(key, service) => {

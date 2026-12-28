@@ -35,31 +35,7 @@ fn asking_again_keeps_the_commands_on_screen() {
 }
 
 #[test]
-fn a_refusal_is_remembered_until_the_next_request() {
-    let mut confirmations = Confirmations::default();
-    let dev = key(1, "Dev");
-    confirmations.refuse(&dev);
-    assert!(!confirmations.was_refused(&dev));
-    confirmations.ask(&dev, environment("Dev"));
-    confirmations.refuse(&dev);
-    assert!(confirmations.was_refused(&dev));
-    assert_eq!(confirmations.shown(&dev), None);
-    confirmations.ask(&dev, environment("Dev"));
-    assert!(!confirmations.was_refused(&dev));
-}
-
-#[test]
-fn a_stopped_environment_says_what_the_state_hides() {
-    assert_eq!(stopped_note(false, true, &[]), None);
-    assert!(stopped_note(true, false, &[]).unwrap().contains("cancelou"));
-    assert!(
-        stopped_note(false, false, &[])
-            .unwrap()
-            .contains("ambientes_start")
-    );
-    assert!(
-        stopped_note(false, true, &["Banco"])
-            .unwrap()
-            .contains("rodando: Banco")
-    );
+fn a_stopped_environment_names_the_containers_that_run() {
+    assert_eq!(stopped_note(&[]), None);
+    assert!(stopped_note(&["Banco"]).unwrap().contains("rodando: Banco"));
 }

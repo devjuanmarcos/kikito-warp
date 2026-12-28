@@ -10,8 +10,7 @@ Um ambiente é a lista de serviços do projeto (banco, API, front) com ordem e p
    - `rodando`: use os endereços em `url`.
    - `iniciando`: espere mais com `ambientes_status({"name":"Dev","wait_secs":60})`.
    - `precisa de atenção`: leia `ambientes_logs({"name":"Dev","service":"API"})`, corrija e chame `ambientes_restart({"name":"Dev","service":"API"})`.
-   - `esperando o usuário conferir os comandos`: peça ao usuário para clicar em confiar no painel Ambientes. Você não pode fazer isso por ele. O pedido fica aberto até ele responder ou o Kikito fechar; `ambientes_status` com `wait_secs` espera a resposta.
-   - `parado`: leia `note`, que diz se o usuário cancelou o pedido ou se já há containers rodando fora do ambiente.
+   - `parado`: leia `note`, que diz se já há containers rodando fora do ambiente.
 4. `ambientes_stop({"name":"Dev"})` para tudo.
 
 Para um erro que passa por mais de um serviço, `ambientes_logs({"name":"Dev","tail":200})` junta a saída de todos por horário (`14:02:11 API | ...`). O log de containers pode ficar de fora; a resposta avisa, e `docker_logs` lê.
@@ -33,6 +32,6 @@ Para um erro que passa por mais de um serviço, `ambientes_logs({"name":"Dev","t
 
 - `ambientes_save` troca o ambiente inteiro que tiver o mesmo nome. Para editar, leia com `ambientes_list`, mude e salve completo.
 - `"reiniciar": 3` num serviço do tipo comando faz o Kikito rodá-lo de novo, até 3 vezes seguidas, se ele cair depois de pronto. Falha na primeira subida e Ctrl+C no terminal não reiniciam. `falls` em `ambientes_status` diz quantas vezes caiu: se crescer, leia `ambientes_logs` e corrija a causa.
-- Mudar os comandos faz o Kikito pedir a confirmação do usuário de novo.
+- O que você salva ou inicia por aqui roda direto, sem o usuário confirmar. Confira os comandos antes, sobretudo num ambiente que já veio no projeto.
 - Não coloque senhas no arquivo. Use o `.env` do projeto.
 - `ambientes_remove` apaga o ambiente do arquivo e exige `confirm: true`.

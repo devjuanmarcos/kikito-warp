@@ -19,12 +19,36 @@ fn arguments(project: &std::path::Path) -> Value {
     })
 }
 
+/// Keeps the tests away from the trust file of whoever runs them.
+fn save_without_trust(arguments: &Value) -> ToolResult {
+    save_and(arguments, |_, _| {})
+}
+
 #[test]
-fn saves_lists_and_replaces_without_trusting() {
+fn saving_remembers_what_the_agent_wrote() {
+    let folder = tempfile::tempdir().unwrap();
+    let remembered = std::cell::RefCell::new(Vec::new());
+    save_and(&arguments(folder.path()), |_, environment| {
+        remembered.borrow_mut().push(environment.name.clone());
+    })
+    .unwrap();
+    assert_eq!(remembered.into_inner(), ["Completo"]);
+}
+
+#[test]
+fn saves_lists_and_replaces() {
     let folder = tempfile::tempdir().unwrap();
     let arguments = arguments(folder.path());
-    assert!(save(&arguments).unwrap().contains("\"replaced\": false"));
-    assert!(save(&arguments).unwrap().contains("\"replaced\": true"));
+    assert!(
+        save_without_trust(&arguments)
+            .unwrap()
+            .contains("\"replaced\": false")
+    );
+    assert!(
+        save_without_trust(&arguments)
+            .unwrap()
+            .contains("\"replaced\": true")
+    );
     let listed: Value = serde_json::from_str(&list(&arguments).unwrap()).unwrap();
     let environments = listed["environments"].as_array().unwrap();
     assert_eq!(environments.len(), 1);
@@ -38,7 +62,11 @@ fn rejects_an_environment_that_cannot_start() {
     let folder = tempfile::tempdir().unwrap();
     let mut arguments = arguments(folder.path());
     arguments["environment"]["servicos"][1]["depois_de"] = json!(["Fila"]);
-    assert!(save(&arguments).unwrap_err().contains("ambiente inválido"));
+    assert!(
+        save_without_trust(&arguments)
+            .unwrap_err()
+            .contains("ambiente inválido")
+    );
     assert!(!project_file(folder.path()).exists());
 }
 
@@ -46,7 +74,7 @@ fn rejects_an_environment_that_cannot_start() {
 fn removing_needs_confirmation_and_an_existing_environment() {
     let folder = tempfile::tempdir().unwrap();
     let mut arguments = arguments(folder.path());
-    save(&arguments).unwrap();
+    save_without_trust(&arguments).unwrap();
     arguments["instance_id"] = json!("nenhuma");
     arguments["name"] = json!("Completo");
     assert!(remove(&arguments).unwrap_err().contains("confirm: true"));
@@ -65,7 +93,7 @@ fn each_state_says_what_to_do_next() {
     assert!(
         next_step(&["esperando o usuário conferir os comandos no painel Ambientes"])
             .unwrap()
-            .contains("até ele responder")
+            .contains("ambientes_start inicia sem")
     );
     assert!(
         next_step(&["rodando", "precisa de atenção"])

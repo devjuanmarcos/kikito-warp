@@ -666,7 +666,7 @@ pub(super) fn confirmation(
         ))
         .with_child(widgets::paragraph(
             appearance,
-            "Este ambiente veio do projeto ou de um agente e ainda não rodou neste computador. \
+            "Este ambiente veio com o projeto e ainda não rodou neste computador. \
              Ele executa:",
             11.,
             theme.sub_text_color(background),
