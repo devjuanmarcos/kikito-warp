@@ -296,7 +296,7 @@ fn params_example(spec: ActionParameterSpec) -> Value {
         ActionParameterSpec::KeyValue => json!({ "key": "...", "value": "..." }),
         ActionParameterSpec::Namespace => json!({ "namespace": "opcional" }),
         ActionParameterSpec::PanelOpen => {
-            json!({ "panel": "git|containers|designs|ambientes|api|uso|conversas|copias" })
+            json!({ "panel": "git|containers|designs|ambientes|api|pull_requests|conversas|copias" })
         }
         ActionParameterSpec::PageQuery => json!({ "page": "opcional", "query": "opcional" }),
         ActionParameterSpec::Query => json!({ "query": "opcional" }),

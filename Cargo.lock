@@ -7686,6 +7686,7 @@ dependencies = [
  "kikito_database",
  "kikito_designs",
  "kikito_environments",
+ "kikito_pull_requests",
  "local_control",
  "reqwest",
  "serde_json",
@@ -7777,6 +7778,22 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "toml 0.8.23",
+ "url",
+]
+
+[[package]]
+name = "kikito_pull_requests"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "command",
+ "dirs 6.0.0",
+ "instant",
+ "serde",
+ "serde_json",
+ "serde_yaml 0.8.26",
+ "tempfile",
  "url",
 ]
 
@@ -15915,6 +15932,7 @@ dependencies = [
  "kikito_database",
  "kikito_designs",
  "kikito_environments",
+ "kikito_pull_requests",
  "kmeans_colors",
  "languages",
  "lasso",

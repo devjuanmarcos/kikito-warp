@@ -159,7 +159,7 @@ pub(super) fn run_surface_command(
                     CliProjectPanel::Designs => ProjectPanel::Designs,
                     CliProjectPanel::Ambientes => ProjectPanel::Ambientes,
                     CliProjectPanel::Api => ProjectPanel::Api,
-                    CliProjectPanel::Uso => ProjectPanel::Uso,
+                    CliProjectPanel::PullRequests => ProjectPanel::PullRequests,
                     CliProjectPanel::Conversas => ProjectPanel::Conversas,
                     CliProjectPanel::Copias => ProjectPanel::Copias,
                 },

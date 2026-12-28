@@ -499,7 +499,7 @@ pub enum CliProjectPanel {
     Designs,
     Ambientes,
     Api,
-    Uso,
+    PullRequests,
     Conversas,
     Copias,
 }

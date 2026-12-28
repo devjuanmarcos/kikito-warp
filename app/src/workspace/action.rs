@@ -187,7 +187,7 @@ pub enum WorkspaceAction {
     ToggleLocalWorkspaceContainers,
     ToggleLocalWorkspaceDesigns,
     ToggleLocalWorkspaceEnvironments,
-    ToggleLocalWorkspaceUsage,
+    ToggleLocalWorkspacePullRequests,
     ToggleLocalWorkspaceArchive,
     ToggleLocalWorkspaceCopies,
     ToggleLocalWorkspaceTasks,
@@ -1489,7 +1489,7 @@ impl WorkspaceAction {
             | ToggleLocalWorkspaceContainers
             | ToggleLocalWorkspaceDesigns
             | ToggleLocalWorkspaceEnvironments
-            | ToggleLocalWorkspaceUsage
+            | ToggleLocalWorkspacePullRequests
             | ToggleLocalWorkspaceArchive
             | ToggleLocalWorkspaceCopies
             | ToggleLocalWorkspaceTasks

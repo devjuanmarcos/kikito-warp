@@ -20,6 +20,7 @@ mod guide;
 mod kikito;
 mod many;
 mod mcp;
+mod pull_requests;
 mod tools;
 mod turns;
 mod update;

@@ -30,6 +30,7 @@ fn guides_only_name_tools_that_exist() {
         "designs_",
         "kikito_",
         "api_",
+        "pr_",
     ];
     for (topic, text) in TOPICS {
         for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {

@@ -1013,8 +1013,8 @@ pub enum FeatureFlag {
     /// Saved sets of project services started together.
     KikitoEnvironments,
 
-    /// Gates the Kikito "Uso do Claude" panel: tokens and estimated cost by project.
-    KikitoUsage,
+    /// Gates the Kikito "Pull requests" panel: checks and reviews of the project's pull requests.
+    KikitoPullRequests,
 
     /// Gates the Kikito "Conversas do Claude" panel: search in every conversation.
     KikitoArchive,
@@ -1116,7 +1116,7 @@ pub const DOGFOOD_FLAGS: &[FeatureFlag] = &[
     FeatureFlag::KikitoContainers,
     FeatureFlag::KikitoDesigns,
     FeatureFlag::KikitoEnvironments,
-    FeatureFlag::KikitoUsage,
+    FeatureFlag::KikitoPullRequests,
     FeatureFlag::KikitoArchive,
     FeatureFlag::KikitoCopies,
     FeatureFlag::KikitoTasks,

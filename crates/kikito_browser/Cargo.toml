@@ -21,6 +21,7 @@ kikito_conversation.workspace = true
 kikito_database.workspace = true
 kikito_designs.workspace = true
 kikito_environments.workspace = true
+kikito_pull_requests.workspace = true
 local_control.workspace = true
 hex.workspace = true
 reqwest.workspace = true

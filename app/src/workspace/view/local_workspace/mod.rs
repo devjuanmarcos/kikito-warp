@@ -17,10 +17,10 @@ mod project_folders;
 mod project_sidebar;
 pub(super) mod project_switcher;
 mod project_tabs;
+mod pull_requests;
 mod source_control;
 pub(super) mod tab_cycle;
 mod tasks;
-mod usage;
 mod ws_style;
 pub(crate) use archive::ArchivePanel;
 pub(crate) use containers::ContainersPanel;
@@ -29,6 +29,7 @@ pub(crate) use copies::CopiesPanel;
 pub(crate) use database::DatabasePanel;
 pub(crate) use designs::DesignsPanel;
 pub(crate) use environments::{EnvironmentsEvent, EnvironmentsPanel, ServiceLaunch};
+pub(crate) use pull_requests::PullRequestsPanel;
 #[cfg(not(windows))]
 pub(crate) use source_control::discard_dialog as git_discard_dialog;
 pub(crate) use source_control::{
@@ -44,7 +45,6 @@ pub(crate) use source_control::{
     repository_items as git_repository_menu_items, save_git_panel_preferences,
 };
 pub(crate) use tasks::{TaskLaunch, TasksPanel};
-pub(crate) use usage::UsagePanel;
 
 /// Window border (both sides), organization rail and project sidebar, in pixels.
 const WINDOW_BORDERS_WIDTH: f32 = 2.;

@@ -35,7 +35,7 @@ impl Workspace {
         self.set_local_workspace_containers_open(false, ctx);
         self.set_local_workspace_designs_open(false, ctx);
         self.set_local_workspace_environments_open(false, ctx);
-        self.set_local_workspace_usage_open(false, ctx);
+        self.set_local_workspace_pull_requests_open(false, ctx);
         self.set_local_workspace_archive_open(false, ctx);
         self.set_local_workspace_copies_open(false, ctx);
         self.set_local_workspace_database_open(false, ctx);

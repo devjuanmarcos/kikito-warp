@@ -8,7 +8,7 @@ Esforço: **P** cabe em uma sessão curta, **M** pede tela e testes próprios, *
 
 ### 1. Uso e custo do Claude por projeto
 - **O que é:** tokens e valor estimado por projeto, dia, sessão e modelo, lidos do disco, sem gastar nada.
-- **Situação:** escrito em 2026-12-24 (`crates/kikito_conversation/src/usage/` e painel "Uso do Claude" em `local_workspace/usage/`); compila; o painel abre, falta ver com dados e rodar os testes do app.
+- **Situação:** retirado em 2026-12-28. O valor em dólar simula cobrança por API e confunde quem usa a assinatura; o lugar dele na barra é do painel Pull requests.
 - **Conferência (25/12/2026):** 35 conversas comparadas com o `cost-state` do Claude Code. Com os mesmos tokens, os preços coincidem, menos numa conversa com Opus 5.5 (o Claude Code registrou 5% a mais; causa não apurada). O total do `cost-state` não serve de gabarito: ele deixa de fora respostas que estão no histórico, ao que tudo indica quando o processo termina sem gravar. No trecho gravado por inteiro que foi conferido, os tokens de saída são idênticos (368.076).
 - **Quem faz melhor:** ccusage, `rust/adapters/claude/src/dedupe.rs` e `usage_wire.rs`; desktop-cc-gui, `src-tauri/src/usage_stats/parsers/claude.rs` · MIT, pode adaptar.
 - **Como ficaria:** módulo novo em `kikito_conversation` que lê os históricos, guarda até onde leu em cada arquivo e liga ao projeto pela pasta da sessão. Painel com barras por dia e tabela por projeto.

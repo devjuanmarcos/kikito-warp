@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::turns::Needs;
 use crate::{
     api, api_edit, api_run, arguments, browser, database, designs, docker, environments, guide,
-    kikito, many, update,
+    kikito, many, pull_requests, update,
 };
 
 pub const INSTRUCTIONS: &str = "Kikito Terminal: navegador, ambientes, API, Docker e designs do \
@@ -15,7 +15,7 @@ segundo plano, sem tirar o usuário de onde está) e depois browser_read; subir 
 API, front), ambientes_list e ambientes_start, em vez de rodar cada serviço à mão; pôr as rotas do \
 projeto na aba API (o Postman ou Insomnia do Kikito), api_save com todas de uma vez, ou api_import, e \
 testar, api_run, sem escrever arquivos em .kikito/api à mão; criar ou mudar \
-uma tela, designs_list, que diz qual design system seguir; dados do banco, banco_list; containers, docker_ps; abas, painéis e \
+uma tela, designs_list, que diz qual design system seguir; dados do banco, banco_list; pull requests, pr_list; containers, docker_ps; abas, painéis e \
 arquivos do Kikito, kikito_actions. O que apaga ou fecha algo pede confirm: true: confirme com o \
 usuário antes. Git, arquivos e comandos comuns ficam no seu próprio shell.";
 
@@ -452,6 +452,37 @@ const TOOLS: &[Tool] = &[
         run: Runner::Text(database::query),
     },
     Tool {
+        name: "pr_list",
+        description: "Lista os pull requests abertos nos repositórios do projeto e os vinculados a \
+                      ele: situação, CI, revisão e link. Exemplo: {}. Guia: \
+                      kikito_guia({\"topico\":\"pull_requests\"}).",
+        input_schema: pull_requests::list_schema,
+        run: Runner::Text(pull_requests::list),
+    },
+    Tool {
+        name: "pr_read",
+        description: "Lê um pull request do GitHub: checks que falharam, conversas sem resolver, \
+                      comentários, revisões e arquivos. Exemplo: \
+                      {\"url\":\"https://github.com/dono/repositorio/pull/12\"}",
+        input_schema: pull_requests::read_schema,
+        run: Runner::Text(pull_requests::read),
+    },
+    Tool {
+        name: "pr_link",
+        description: "Vincula um pull request ao projeto, para o usuário acompanhar no painel Pull \
+                      requests. Use ao abrir um. Exemplo: \
+                      {\"url\":\"https://github.com/dono/repositorio/pull/12\"}",
+        input_schema: pull_requests::link_schema,
+        run: Runner::Text(pull_requests::link),
+    },
+    Tool {
+        name: "pr_unlink",
+        description: "Tira um pull request dos vinculados ao projeto, sem mudar nada no GitHub. \
+                      Exemplo: {\"url\":\"https://github.com/dono/repositorio/pull/12\"}",
+        input_schema: pull_requests::link_schema,
+        run: Runner::Text(pull_requests::unlink),
+    },
+    Tool {
         name: "docker_ps",
         description: "Lista os containers: nome, imagem, estado, portas e projeto do Compose. \
                       Use para achar o nome certo. Exemplo: {\"filter\":\"api\"}. Guia: \
@@ -548,6 +579,8 @@ const READ_ONLY: &[&str] = &[
     "banco_list",
     "banco_tables",
     "banco_query",
+    "pr_list",
+    "pr_read",
     "docker_ps",
     "docker_logs",
     "docker_inspect",

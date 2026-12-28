@@ -49,7 +49,7 @@ pub fn init_feature_flags() {
         FeatureFlag::KikitoContainers.set_enabled(true);
         FeatureFlag::KikitoDesigns.set_enabled(true);
         FeatureFlag::KikitoEnvironments.set_enabled(true);
-        FeatureFlag::KikitoUsage.set_enabled(true);
+        FeatureFlag::KikitoPullRequests.set_enabled(true);
         FeatureFlag::KikitoArchive.set_enabled(true);
         FeatureFlag::KikitoCopies.set_enabled(true);
         FeatureFlag::KikitoTasks.set_enabled(true);

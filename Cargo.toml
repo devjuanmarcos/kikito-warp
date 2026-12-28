@@ -60,6 +60,7 @@ kikito_copies = { path = "crates/kikito_copies" }
 kikito_database = { path = "crates/kikito_database" }
 kikito_designs = { path = "crates/kikito_designs" }
 kikito_environments = { path = "crates/kikito_environments" }
+kikito_pull_requests = { path = "crates/kikito_pull_requests" }
 local_control = { path = "crates/local_control" }
 lsp = { path = "crates/lsp" }
 markdown_parser = { path = "crates/markdown_parser" }

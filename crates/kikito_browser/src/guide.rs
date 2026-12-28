@@ -13,6 +13,7 @@ const TOPICS: &[(&str, &str)] = &[
     ("ambientes", include_str!("guides/ambientes.md")),
     ("api", include_str!("guides/api.md")),
     ("banco", include_str!("guides/banco.md")),
+    ("pull_requests", include_str!("guides/pull_requests.md")),
     ("docker", include_str!("guides/docker.md")),
     ("designs", include_str!("guides/designs.md")),
     ("kikito", include_str!("guides/kikito.md")),

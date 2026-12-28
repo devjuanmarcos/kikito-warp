@@ -57,7 +57,7 @@ pub(super) fn render(
     designs_open: bool,
     environments_open: bool,
     environment_signal: Option<ColorU>,
-    usage_open: bool,
+    pull_requests_open: bool,
     archive_open: bool,
     tasks_open: bool,
     database_open: bool,
@@ -79,7 +79,7 @@ pub(super) fn render(
         designs_open,
         environments_open,
         environment_signal,
-        usage_open,
+        pull_requests_open,
         archive_open,
         tasks_open,
         database_open,
@@ -366,7 +366,7 @@ fn panel_buttons(
     designs_open: bool,
     environments_open: bool,
     environment_signal: Option<ColorU>,
-    usage_open: bool,
+    pull_requests_open: bool,
     archive_open: bool,
     tasks_open: bool,
     database_open: bool,
@@ -455,15 +455,15 @@ fn panel_buttons(
             Some(("Conversas do Claude", TooltipSide::BelowRight)),
         ));
     }
-    if FeatureFlag::KikitoUsage.is_enabled() {
+    if FeatureFlag::KikitoPullRequests.is_enabled() {
         buttons.push(naked_icon_button(
             appearance,
-            Icon::PieChart,
+            Icon::GitPullRequest,
             theme.foreground(),
-            usage_open.then(|| fg_overlay(theme, 10)),
-            WorkspaceAction::ToggleLocalWorkspaceUsage,
-            ("tab-usage", 0),
-            Some(("Uso do Claude", TooltipSide::BelowRight)),
+            pull_requests_open.then(|| fg_overlay(theme, 10)),
+            WorkspaceAction::ToggleLocalWorkspacePullRequests,
+            ("tab-pull-requests", 0),
+            Some(("Pull requests", TooltipSide::BelowRight)),
         ));
     }
     if FeatureFlag::KikitoDatabase.is_enabled() {

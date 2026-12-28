@@ -14,7 +14,6 @@ mod screen;
 mod session;
 mod steps;
 mod transcript;
-mod usage;
 mod watch;
 
 pub use account::{Account, accounts};
@@ -31,5 +30,4 @@ pub use session::{
 };
 pub use steps::{Step, StepKind, StepState, summary};
 pub use transcript::{Item, Transcript, model_name};
-pub use usage::{History, Row, Tokens, Total, total, totals_by};
 pub use watch::{Observation, SessionWatch, Situation};

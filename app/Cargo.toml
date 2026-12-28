@@ -275,6 +275,7 @@ kikito_copies.workspace = true
 kikito_database.workspace = true
 kikito_designs.workspace = true
 kikito_environments.workspace = true
+kikito_pull_requests.workspace = true
 local_control.workspace = true
 hashbrown.workspace = true
 rustc-hash.workspace = true

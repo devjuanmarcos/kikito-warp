@@ -406,11 +406,11 @@ pub fn init(app: &mut AppContext) {
     .with_context_predicate(id!("Workspace"))]);
 
     app.register_editable_bindings([EditableBinding::new(
-        "workspace:toggle_usage_panel",
-        "Alternar painel de uso do Claude",
-        WorkspaceAction::ToggleLocalWorkspaceUsage,
+        "workspace:toggle_pull_requests_panel",
+        "Alternar painel de pull requests",
+        WorkspaceAction::ToggleLocalWorkspacePullRequests,
     )
-    .with_enabled(|| FeatureFlag::KikitoUsage.is_enabled())
+    .with_enabled(|| FeatureFlag::KikitoPullRequests.is_enabled())
     .with_group(bindings::BindingGroup::Navigation.as_str())
     .with_context_predicate(id!("Workspace"))]);
 

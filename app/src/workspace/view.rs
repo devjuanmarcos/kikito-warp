@@ -1209,8 +1209,8 @@ pub struct Workspace {
     local_workspace_designs_open: bool,
     local_workspace_environments: Option<ViewHandle<local_workspace::EnvironmentsPanel>>,
     local_workspace_environments_open: bool,
-    local_workspace_usage: Option<ViewHandle<local_workspace::UsagePanel>>,
-    local_workspace_usage_open: bool,
+    local_workspace_pull_requests: Option<ViewHandle<local_workspace::PullRequestsPanel>>,
+    local_workspace_pull_requests_open: bool,
     local_workspace_archive: Option<ViewHandle<local_workspace::ArchivePanel>>,
     local_workspace_archive_open: bool,
     local_workspace_copies: Option<ViewHandle<local_workspace::CopiesPanel>>,
@@ -1483,9 +1483,9 @@ impl Workspace {
         ctx.notify();
     }
 
-    /// Shows or hides the panel with the usage of Claude, in place of the one that is open.
-    fn set_local_workspace_usage_open(&mut self, open: bool, ctx: &mut ViewContext<Self>) {
-        let open = open && FeatureFlag::KikitoUsage.is_enabled();
+    /// Shows or hides the panel with the pull requests, in place of the one that is open.
+    fn set_local_workspace_pull_requests_open(&mut self, open: bool, ctx: &mut ViewContext<Self>) {
+        let open = open && FeatureFlag::KikitoPullRequests.is_enabled();
         if open {
             self.set_local_workspace_source_control_open(false, ctx);
             self.set_local_workspace_containers_open(false, ctx);
@@ -1494,15 +1494,15 @@ impl Workspace {
             self.set_local_workspace_archive_open(false, ctx);
             self.set_local_workspace_copies_open(false, ctx);
             self.set_local_workspace_database_open(false, ctx);
-            if self.local_workspace_usage.is_none() {
+            if self.local_workspace_pull_requests.is_none() {
                 let model = self.local_workspace.clone();
-                self.local_workspace_usage = Some(
-                    ctx.add_typed_action_view(|ctx| local_workspace::UsagePanel::new(model, ctx)),
-                );
+                self.local_workspace_pull_requests = Some(ctx.add_typed_action_view(|ctx| {
+                    local_workspace::PullRequestsPanel::new(model, ctx)
+                }));
             }
         }
-        self.local_workspace_usage_open = open;
-        if let Some(panel) = &self.local_workspace_usage {
+        self.local_workspace_pull_requests_open = open;
+        if let Some(panel) = &self.local_workspace_pull_requests {
             panel.update(ctx, |panel, ctx| panel.set_visible(open, ctx));
         }
         ctx.notify();
@@ -1516,7 +1516,7 @@ impl Workspace {
             self.set_local_workspace_containers_open(false, ctx);
             self.set_local_workspace_designs_open(false, ctx);
             self.set_local_workspace_environments_open(false, ctx);
-            self.set_local_workspace_usage_open(false, ctx);
+            self.set_local_workspace_pull_requests_open(false, ctx);
             self.set_local_workspace_copies_open(false, ctx);
             self.set_local_workspace_database_open(false, ctx);
             if self.local_workspace_archive.is_none() {
@@ -1544,7 +1544,7 @@ impl Workspace {
             self.set_local_workspace_containers_open(false, ctx);
             self.set_local_workspace_designs_open(false, ctx);
             self.set_local_workspace_environments_open(false, ctx);
-            self.set_local_workspace_usage_open(false, ctx);
+            self.set_local_workspace_pull_requests_open(false, ctx);
             self.set_local_workspace_archive_open(false, ctx);
             self.set_local_workspace_database_open(false, ctx);
             if self.local_workspace_copies.is_none() {
@@ -1570,7 +1570,7 @@ impl Workspace {
             self.set_local_workspace_containers_open(false, ctx);
             self.set_local_workspace_designs_open(false, ctx);
             self.set_local_workspace_environments_open(false, ctx);
-            self.set_local_workspace_usage_open(false, ctx);
+            self.set_local_workspace_pull_requests_open(false, ctx);
             self.set_local_workspace_archive_open(false, ctx);
             self.set_local_workspace_copies_open(false, ctx);
             if self.local_workspace_database.is_none() {
@@ -1777,7 +1777,7 @@ impl Workspace {
             self.set_local_workspace_source_control_open(false, ctx);
             self.set_local_workspace_containers_open(false, ctx);
             self.set_local_workspace_designs_open(false, ctx);
-            self.set_local_workspace_usage_open(false, ctx);
+            self.set_local_workspace_pull_requests_open(false, ctx);
             self.set_local_workspace_archive_open(false, ctx);
             self.set_local_workspace_copies_open(false, ctx);
             self.set_local_workspace_database_open(false, ctx);
@@ -1829,7 +1829,7 @@ impl Workspace {
             ProjectPanel::Designs => FeatureFlag::KikitoDesigns.is_enabled(),
             ProjectPanel::Ambientes => FeatureFlag::KikitoEnvironments.is_enabled(),
             ProjectPanel::Api => FeatureFlag::KikitoApiClient.is_enabled(),
-            ProjectPanel::Uso => FeatureFlag::KikitoUsage.is_enabled(),
+            ProjectPanel::PullRequests => FeatureFlag::KikitoPullRequests.is_enabled(),
             ProjectPanel::Conversas => FeatureFlag::KikitoArchive.is_enabled(),
             ProjectPanel::Copias => FeatureFlag::KikitoCopies.is_enabled(),
         };
@@ -1842,7 +1842,7 @@ impl Workspace {
                 self.set_local_workspace_source_control_open(false, ctx);
                 self.set_local_workspace_designs_open(false, ctx);
                 self.set_local_workspace_environments_open(false, ctx);
-                self.set_local_workspace_usage_open(false, ctx);
+                self.set_local_workspace_pull_requests_open(false, ctx);
                 self.set_local_workspace_archive_open(false, ctx);
                 self.set_local_workspace_copies_open(false, ctx);
                 self.set_local_workspace_containers_open(true, ctx);
@@ -1851,14 +1851,14 @@ impl Workspace {
                 self.set_local_workspace_source_control_open(false, ctx);
                 self.set_local_workspace_containers_open(false, ctx);
                 self.set_local_workspace_environments_open(false, ctx);
-                self.set_local_workspace_usage_open(false, ctx);
+                self.set_local_workspace_pull_requests_open(false, ctx);
                 self.set_local_workspace_archive_open(false, ctx);
                 self.set_local_workspace_copies_open(false, ctx);
                 self.set_local_workspace_designs_open(true, ctx);
             }
             ProjectPanel::Ambientes => self.set_local_workspace_environments_open(true, ctx),
             ProjectPanel::Api => self.open_local_api_client(ctx),
-            ProjectPanel::Uso => self.set_local_workspace_usage_open(true, ctx),
+            ProjectPanel::PullRequests => self.set_local_workspace_pull_requests_open(true, ctx),
             ProjectPanel::Conversas => self.set_local_workspace_archive_open(true, ctx),
             ProjectPanel::Copias => self.set_local_workspace_copies_open(true, ctx),
         }
@@ -2197,6 +2197,9 @@ impl Workspace {
             panel.update(ctx, |panel, ctx| panel.set_notice(notice, ctx));
         }
         if let Some(panel) = &self.local_workspace_environments {
+            panel.update(ctx, |panel, ctx| panel.set_notice(notice, ctx));
+        }
+        if let Some(panel) = &self.local_workspace_pull_requests {
             panel.update(ctx, |panel, ctx| panel.set_notice(notice, ctx));
         }
     }
@@ -3571,7 +3574,7 @@ impl Workspace {
             self.set_local_workspace_containers_open(false, ctx);
             self.set_local_workspace_designs_open(false, ctx);
             self.set_local_workspace_environments_open(false, ctx);
-            self.set_local_workspace_usage_open(false, ctx);
+            self.set_local_workspace_pull_requests_open(false, ctx);
             self.set_local_workspace_archive_open(false, ctx);
             self.set_local_workspace_copies_open(false, ctx);
             self.set_local_workspace_database_open(false, ctx);
@@ -8192,8 +8195,8 @@ impl Workspace {
             local_workspace_designs_open: false,
             local_workspace_environments: None,
             local_workspace_environments_open: false,
-            local_workspace_usage: None,
-            local_workspace_usage_open: false,
+            local_workspace_pull_requests: None,
+            local_workspace_pull_requests_open: false,
             local_workspace_archive: None,
             local_workspace_archive_open: false,
             local_workspace_copies: None,
@@ -29595,7 +29598,7 @@ impl TypedActionView for Workspace {
                     self.set_local_workspace_source_control_open(false, ctx);
                     self.set_local_workspace_designs_open(false, ctx);
                     self.set_local_workspace_environments_open(false, ctx);
-                    self.set_local_workspace_usage_open(false, ctx);
+                    self.set_local_workspace_pull_requests_open(false, ctx);
                     self.set_local_workspace_archive_open(false, ctx);
                     self.set_local_workspace_copies_open(false, ctx);
                 }
@@ -29607,7 +29610,7 @@ impl TypedActionView for Workspace {
                     self.set_local_workspace_source_control_open(false, ctx);
                     self.set_local_workspace_containers_open(false, ctx);
                     self.set_local_workspace_environments_open(false, ctx);
-                    self.set_local_workspace_usage_open(false, ctx);
+                    self.set_local_workspace_pull_requests_open(false, ctx);
                     self.set_local_workspace_archive_open(false, ctx);
                     self.set_local_workspace_copies_open(false, ctx);
                 }
@@ -29642,8 +29645,11 @@ impl TypedActionView for Workspace {
             } => {
                 self.reopen_claude_conversation(claude, session, folder, ctx);
             }
-            ToggleLocalWorkspaceUsage => {
-                self.set_local_workspace_usage_open(!self.local_workspace_usage_open, ctx);
+            ToggleLocalWorkspacePullRequests => {
+                self.set_local_workspace_pull_requests_open(
+                    !self.local_workspace_pull_requests_open,
+                    ctx,
+                );
             }
             OpenLocalEnvironmentService(launch) => {
                 self.open_local_environment_service(launch, ctx);
@@ -33826,9 +33832,9 @@ impl View for Workspace {
                         self.local_workspace_environments_open && !panel.as_ref(app).has_screen()
                     })
                     .map(|panel| ChildView::new(panel).finish()),
-                self.local_workspace_usage
+                self.local_workspace_pull_requests
                     .as_ref()
-                    .filter(|_| self.local_workspace_usage_open)
+                    .filter(|_| self.local_workspace_pull_requests_open)
                     .map(|panel| ChildView::new(panel).finish()),
                 self.local_workspace_archive
                     .as_ref()

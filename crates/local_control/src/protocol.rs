@@ -201,7 +201,7 @@ pub enum ProjectPanel {
     Designs,
     Ambientes,
     Api,
-    Uso,
+    PullRequests,
     Conversas,
     Copias,
 }
