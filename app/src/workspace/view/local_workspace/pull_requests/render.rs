@@ -6,12 +6,12 @@ use kikito_pull_requests::{
 use pathfinder_color::ColorU;
 use warp_core::ui::Icon;
 use warp_core::ui::theme::Fill;
+use warpui::AppContext;
 use warpui::elements::{
     Align, Border, ConstrainedBox, Container, CrossAxisAlignment, DragBarSide, Element, Expanded,
     Flex, Hoverable, MainAxisSize, ParentElement, Resizable, Wrap,
 };
 use warpui::platform::Cursor;
-use warpui::{AppContext, SingletonEntity as _};
 
 use super::super::environments::{GRAY_DOT, RED_DOT};
 use super::super::panel_widgets::{
