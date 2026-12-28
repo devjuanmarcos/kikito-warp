@@ -1,5 +1,6 @@
 //! The project's "Ambientes" side panel: saved sets of services started together.
 
+mod confirmations;
 mod logs;
 mod logs_render;
 mod menu;
@@ -37,6 +38,7 @@ use warpui::{
     ViewHandle,
 };
 
+use self::confirmations::{Confirmations, stopped_note};
 use self::logs::{EnvironmentLogs, KEPT_LINES, LogsEvent, ServiceLog, joined_text};
 pub(super) use self::render::{GRAY_DOT, RED_DOT};
 pub(crate) use self::run::ServiceLaunch;
@@ -79,7 +81,7 @@ pub(crate) enum EnvironmentsAction {
     Back,
     Start(EnvironmentKey),
     TrustAndStart(EnvironmentKey),
-    CancelTrust,
+    CancelTrust(EnvironmentKey),
     Stop(EnvironmentKey),
     StopService(EnvironmentKey, String),
     Retry(EnvironmentKey, String),
@@ -138,12 +140,6 @@ struct ProjectEnvironments {
     error: Option<String>,
 }
 
-/// Commands on screen, waiting for the user to agree with them.
-struct Confirming {
-    key: EnvironmentKey,
-    environment: Environment,
-}
-
 /// Port chosen for now, kept out of the project's file.
 struct PortOverride {
     project: ProjectId,
@@ -186,7 +182,7 @@ pub(crate) struct EnvironmentsPanel {
     projects: Vec<ProjectEnvironments>,
     project: Option<ProjectId>,
     scope: Scope,
-    confirming: Option<Confirming>,
+    confirmations: Confirmations,
     port_edit: Option<PortEdit>,
     /// Row whose menu is open, and the menu's offset from it.
     menu: Option<(MenuTarget, Vector2F)>,
@@ -235,7 +231,7 @@ impl EnvironmentsPanel {
             projects: Vec::new(),
             project,
             scope: Scope::Project,
-            confirming: None,
+            confirmations: Confirmations::default(),
             port_edit: None,
             menu: None,
             port_input: Self::port_input(ctx),
@@ -333,7 +329,6 @@ impl EnvironmentsPanel {
         let project = self.workspace_model.as_ref(ctx).selected_project();
         if self.project != project {
             self.project = project;
-            self.confirming = None;
             self.port_edit = None;
             self.set_screen(None, ctx);
             if self.visible {
@@ -459,10 +454,7 @@ impl EnvironmentsPanel {
 
     /// The commands of `key` the user is looking at before agreeing to run them.
     fn confirming(&self, key: &EnvironmentKey) -> Option<&Environment> {
-        self.confirming
-            .as_ref()
-            .filter(|confirming| confirming.key == *key)
-            .map(|confirming| &confirming.environment)
+        self.confirmations.shown(key)
     }
 
     fn run_of(&self, project: ProjectId, service: &Service) -> Option<&ServiceRun> {
@@ -512,13 +504,7 @@ impl EnvironmentsPanel {
         };
         let trusted = listed.trusted;
         if !trusted {
-            // An agent that starts it again must not swap the commands under the user's eyes.
-            if self.confirming(key).is_none() {
-                self.confirming = Some(Confirming {
-                    key: key.clone(),
-                    environment: active.environment,
-                });
-            }
+            self.confirmations.ask(key, active.environment);
             if self.project != Some(key.project) {
                 self.scope = Scope::All;
             }
@@ -530,7 +516,7 @@ impl EnvironmentsPanel {
             ctx.notify();
             return Ok(());
         }
-        self.confirming = None;
+        self.confirmations.take(key);
         self.notice = None;
         self.active.retain(|other| {
             other.project != key.project || other.environment.name != active.environment.name
@@ -981,6 +967,7 @@ impl EnvironmentsPanel {
     }
 
     fn stop(&mut self, key: &EnvironmentKey, ctx: &mut ViewContext<Self>) {
+        self.confirmations.take(key);
         let Some(position) = self.active.iter().position(|active| {
             active.project == key.project && active.environment.name == key.name
         }) else {
@@ -1830,8 +1817,12 @@ impl EnvironmentsPanel {
         }))
     }
 
-    pub(crate) fn is_confirming(&self) -> bool {
-        self.confirming.is_some()
+    pub(crate) fn is_confirming(&self, params: &EnvironmentRunParams, ctx: &AppContext) -> bool {
+        self.project_at(&params.project, ctx)
+            .zip(params.name.clone())
+            .is_some_and(|(project, name)| {
+                self.confirming(&EnvironmentKey { project, name }).is_some()
+            })
     }
 
     fn describe(&self, project: ProjectId, listed: &ListedEnvironment) -> Value {
@@ -1841,8 +1832,25 @@ impl EnvironmentsPanel {
         };
         let environment = self.environment(&key).unwrap_or(&listed.environment);
         let ports = self.ports(project, environment);
-        let state = match self.overall(&key) {
-            Overall::Stopped if self.confirming(&key).is_some() => {
+        let overall = self.overall(&key);
+        let is_waiting = self.confirming(&key).is_some();
+        let note = if overall == Overall::Stopped && !is_waiting {
+            let outside: Vec<&str> = environment
+                .services
+                .iter()
+                .filter(|service| self.is_already_running(service) == Some(true))
+                .map(|service| service.name.as_str())
+                .collect();
+            stopped_note(
+                self.confirmations.was_refused(&key),
+                listed.trusted,
+                &outside,
+            )
+        } else {
+            None
+        };
+        let state = match overall {
+            Overall::Stopped if is_waiting => {
                 "esperando o usuário conferir os comandos no painel Ambientes"
             }
             overall => overall_state(overall),
@@ -1870,6 +1878,7 @@ impl EnvironmentsPanel {
         json!({
             "name": environment.name,
             "state": state,
+            "note": note,
             "trusted": listed.trusted,
             "problem": listed.problem,
             "services": services,
@@ -1894,14 +1903,14 @@ impl EnvironmentsPanel {
             EnvironmentsAction::TrustAndStart(key) => {
                 // Only what the user read on screen gets trusted; `start` reads the file again.
                 if let Some((_, folder)) = self.project_folder(key.project, ctx)
-                    && let Some(shown) = self.confirming.take_if(|shown| shown.key == *key)
+                    && let Some(shown) = self.confirmations.take(key)
                 {
-                    if let Err(error) = trust(&folder, &shown.environment) {
+                    if let Err(error) = trust(&folder, &shown) {
                         self.notice = Some(format!("Não salvou: {error:#}"));
-                        self.confirming = Some(shown);
+                        self.confirmations.ask(key, shown);
                     } else if let Err(problem) = self.start(key, ctx) {
                         self.notice = Some(problem);
-                    } else if self.confirming.take().is_some() {
+                    } else if self.confirmations.take(key).is_some() {
                         self.notice = Some(
                             "Os comandos mudaram no arquivo depois que você conferiu. Inicie de \
                              novo para conferir a versão atual."
@@ -1914,7 +1923,7 @@ impl EnvironmentsPanel {
                 self.menu = Some((target.clone(), *offset));
             }
             EnvironmentsAction::CloseMenu => self.menu = None,
-            EnvironmentsAction::CancelTrust => self.confirming = None,
+            EnvironmentsAction::CancelTrust(key) => self.confirmations.refuse(key),
             EnvironmentsAction::Stop(key) => self.stop(key, ctx),
             EnvironmentsAction::StopService(key, service) => self.stop_service(key, service, ctx),
             EnvironmentsAction::Retry(key, service) => {

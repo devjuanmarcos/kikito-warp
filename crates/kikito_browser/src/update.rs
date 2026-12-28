@@ -74,6 +74,7 @@ pub(crate) fn check(_arguments: &Value) -> ToolResult {
         "installer": release.asset_name,
         "installer_bytes": release.asset_size,
         "update_available": available,
+        "summary": summary(&release.tag, installed.as_deref()),
         "notes": release.notes,
     });
     serde_json::to_string_pretty(&report).map_err(|error| error.to_string())
@@ -370,6 +371,20 @@ pub(crate) fn version_numbers(tag: &str) -> Vec<u64> {
             digits.parse().ok()
         })
         .collect()
+}
+
+pub(crate) fn summary(latest: &str, installed: Option<&str>) -> String {
+    match installed {
+        None => format!("Não achei a versão instalada. A última publicada é {latest}."),
+        Some(installed) if is_newer(latest, installed) => {
+            format!("Há atualização: {latest} (instalada: {installed}).")
+        }
+        Some(installed) if is_newer(installed, latest) => format!(
+            "A instalada ({installed}) é mais nova que a última publicada ({latest}). Nada a \
+             atualizar."
+        ),
+        Some(installed) => format!("O Kikito já está na última versão publicada ({installed})."),
+    }
 }
 
 /// Whether `latest` is a newer release than the `installed` version.

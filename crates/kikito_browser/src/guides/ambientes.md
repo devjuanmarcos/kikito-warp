@@ -10,7 +10,8 @@ Um ambiente é a lista de serviços do projeto (banco, API, front) com ordem e p
    - `rodando`: use os endereços em `url`.
    - `iniciando`: espere mais com `ambientes_status({"name":"Dev","wait_secs":60})`.
    - `precisa de atenção`: leia `ambientes_logs({"name":"Dev","service":"API"})`, corrija e chame `ambientes_restart({"name":"Dev","service":"API"})`.
-   - `esperando o usuário conferir os comandos`: peça ao usuário para clicar em confiar no painel Ambientes. Você não pode fazer isso por ele.
+   - `esperando o usuário conferir os comandos`: peça ao usuário para clicar em confiar no painel Ambientes. Você não pode fazer isso por ele. O pedido fica aberto até ele responder ou o Kikito fechar; `ambientes_status` com `wait_secs` espera a resposta.
+   - `parado`: leia `note`, que diz se o usuário cancelou o pedido ou se já há containers rodando fora do ambiente.
 4. `ambientes_stop({"name":"Dev"})` para tudo.
 
 Para um erro que passa por mais de um serviço, `ambientes_logs({"name":"Dev","tail":200})` junta a saída de todos por horário (`14:02:11 API | ...`). O log de containers pode ficar de fora; a resposta avisa, e `docker_logs` lê.

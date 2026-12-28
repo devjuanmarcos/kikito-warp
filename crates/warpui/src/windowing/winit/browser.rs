@@ -30,8 +30,8 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR};
 use winit::window::CursorIcon;
 
 use super::window::Window;
-use super::windows::browser_composition::BrowserVisual;
-use crate::r#async::FutureExt as _;
+use super::windows::browser_composition::{BrowserComposition, BrowserVisual};
+use crate::r#async::{FutureExt as _, Timer};
 use crate::geometry::rect::RectF;
 use crate::geometry::vector::Vector2F;
 use crate::platform;
@@ -64,6 +64,9 @@ mod accelerators;
 mod canvas;
 pub(super) use accelerators::set_event_proxy;
 
+/// How long a window may take to change its renderer to DX12 before a page opens.
+const RENDERER_CHANGE_TIMEOUT: Duration = Duration::from_secs(3);
+const RENDERER_CHANGE_INTERVAL: Duration = Duration::from_millis(100);
 /// How long a newly shown page may stay off screen while waiting for its first frame.
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_millis(750);
 
@@ -233,7 +236,7 @@ impl BrowserEnvironment {
             .downcast_ref::<Window>()
             .context("browser requires a native WarpUI window")?;
         let hwnd = window.browser_parent()?;
-        let composition = window.browser_composition()?;
+        let composition = composition_of(window).await?;
         let environment: ICoreWebView2Environment3 = self.inner.cast()?;
         let (tx, rx) = oneshot::channel();
         let handler = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(
@@ -960,6 +963,20 @@ impl BrowserPage {
             .await
             .with_context(|| format!("browser {method} callback dropped"))??)
     }
+}
+
+/// Where the window draws its pages, after changing its renderer to DX12 if it uses another one.
+async fn composition_of(window: &Window) -> Result<Rc<BrowserComposition>> {
+    let mut composition = window.browser_composition();
+    if composition.is_err() && window.request_dx12_renderer() {
+        let mut waited = Duration::ZERO;
+        while composition.is_err() && waited < RENDERER_CHANGE_TIMEOUT {
+            Timer::after(RENDERER_CHANGE_INTERVAL).await;
+            waited += RENDERER_CHANGE_INTERVAL;
+            composition = window.browser_composition();
+        }
+    }
+    composition
 }
 
 fn parse_target_id(response: &str) -> Result<String> {

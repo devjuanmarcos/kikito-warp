@@ -1799,7 +1799,7 @@ impl Workspace {
         let result = panel.update(ctx, |panel, ctx| panel.control(params, ctx));
         if result.is_ok()
             && params.operation == local_control::protocol::EnvironmentOperation::Start
-            && panel.as_ref(ctx).is_confirming()
+            && panel.as_ref(ctx).is_confirming(params, ctx)
         {
             self.set_local_workspace_environments_open(true, ctx);
         }

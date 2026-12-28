@@ -635,6 +635,7 @@ pub(super) fn confirmation(
     let theme = appearance.theme();
     let background = theme.surface_1();
     let ports = panel.ports(key.project, environment);
+    let id = format!("{}:{}", key.project, key.name);
     let mut commands = column(3.);
     for service in environment.start_order().unwrap_or_default() {
         let folder = match service.folder.as_str() {
@@ -677,7 +678,7 @@ pub(super) fn confirmation(
                 None,
                 "Confiar e iniciar",
                 ButtonVariant::Primary,
-                panel.mouse("trust", "yes"),
+                panel.mouse("trust-yes", &id),
                 EnvironmentsAction::TrustAndStart(key.clone()),
             ),
             widgets::button(
@@ -685,7 +686,7 @@ pub(super) fn confirmation(
                 None,
                 "Editar",
                 ButtonVariant::Outline,
-                panel.mouse("trust", "edit"),
+                panel.mouse("trust-edit", &id),
                 EnvironmentsAction::Edit(key.clone()),
             ),
             widgets::button(
@@ -693,8 +694,8 @@ pub(super) fn confirmation(
                 None,
                 "Cancelar",
                 ButtonVariant::Naked,
-                panel.mouse("trust", "no"),
-                EnvironmentsAction::CancelTrust,
+                panel.mouse("trust-no", &id),
+                EnvironmentsAction::CancelTrust(key.clone()),
             ),
         ]))
         .finish();

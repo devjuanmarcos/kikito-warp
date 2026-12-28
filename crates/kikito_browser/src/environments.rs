@@ -21,6 +21,8 @@ const MAX_LOG_LINES: u64 = 2000;
 /// State the open Kikito reports while services are still getting ready.
 const STARTING: &str = "iniciando";
 const STOPPED: &str = "parado";
+/// Start of the state of an environment whose commands the user has not agreed with yet.
+const WAITING_FOR_USER: &str = "esperando";
 
 fn project_property() -> Value {
     json!({
@@ -275,13 +277,16 @@ pub(crate) fn parse_environment(arguments: &Value) -> Result<Environment, String
 
 pub(crate) fn status(arguments: &Value) -> ToolResult {
     let state = control(arguments, "status")?;
-    settle(arguments, state)
+    settle(arguments, state, |state| {
+        state == STARTING || state.starts_with(WAITING_FOR_USER)
+    })
 }
 
 pub(crate) fn start(arguments: &Value) -> ToolResult {
     required_string(arguments, "name")?;
     let state = control(arguments, "start")?;
-    settle(arguments, state)
+    // The agent has to tell the user about the request before waiting for the answer.
+    settle(arguments, state, |state| state == STARTING)
 }
 
 pub(crate) fn stop(arguments: &Value) -> ToolResult {
@@ -314,7 +319,7 @@ pub(crate) fn restart(arguments: &Value) -> ToolResult {
     required_string(arguments, "name")?;
     required_string(arguments, "service")?;
     let state = control(arguments, "restart")?;
-    settle(arguments, state)
+    settle(arguments, state, |state| state == STARTING)
 }
 
 pub(crate) fn remove(arguments: &Value) -> ToolResult {
@@ -380,8 +385,8 @@ fn states(report: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// Asks again until nothing is starting any more or `wait_secs` runs out.
-fn settle(arguments: &Value, state: Value) -> ToolResult {
+/// Asks again until no state is one to wait for or `wait_secs` runs out.
+fn settle(arguments: &Value, state: Value, is_pending: impl Fn(&str) -> bool) -> ToolResult {
     const INTERVAL: Duration = Duration::from_secs(1);
     let wait = arguments["wait_secs"]
         .as_u64()
@@ -389,7 +394,7 @@ fn settle(arguments: &Value, state: Value) -> ToolResult {
         .min(MAX_WAIT_SECS);
     let deadline = Instant::now() + Duration::from_secs(wait);
     let mut state = state;
-    while states(&state).contains(&STARTING) && Instant::now() < deadline {
+    while states(&state).into_iter().any(&is_pending) && Instant::now() < deadline {
         thread::sleep(INTERVAL);
         state = control(arguments, "status")?;
     }
@@ -400,10 +405,14 @@ fn settle(arguments: &Value, state: Value) -> ToolResult {
 }
 
 fn next_step(states: &[&str]) -> Option<&'static str> {
-    if states.iter().any(|state| state.starts_with("esperando")) {
+    if states
+        .iter()
+        .any(|state| state.starts_with(WAITING_FOR_USER))
+    {
         Some(
             "Peça ao usuário para conferir os comandos no painel Ambientes, que está aberto, e \
-             clicar em confiar. Depois, rode ambientes_status com wait_secs.",
+             clicar em confiar. O pedido fica aberto até ele responder. Depois, rode \
+             ambientes_status com wait_secs para esperar a resposta.",
         )
     } else if states.contains(&"precisa de atenção") {
         Some("Leia ambientes_logs do serviço com problema, corrija e use ambientes_restart.")

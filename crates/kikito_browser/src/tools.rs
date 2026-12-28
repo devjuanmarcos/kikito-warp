@@ -382,7 +382,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "ambientes_status",
         description: "Estado dos ambientes no Kikito aberto: cada serviço, porta, endereço e \
-                      erro. Com wait_secs, espera terminar de iniciar. Exemplo: \
+                      erro. Com wait_secs, espera o usuário confiar e terminar de iniciar. Exemplo: \
                       {\"name\":\"Dev\",\"wait_secs\":60}",
         input_schema: environments::status_schema,
         run: Runner::Text(environments::status),

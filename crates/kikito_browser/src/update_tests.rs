@@ -22,6 +22,15 @@ fn newer_release_is_detected() {
 }
 
 #[test]
+fn summary_explains_an_installed_version_newer_than_the_release() {
+    let ahead = summary("v2026.12.23.2", Some("v2026.12.26.0"));
+    assert!(ahead.contains("mais nova que a última publicada"));
+    assert!(summary("v2026.12.23.2", Some("v2026.12.23.2")).contains("última versão publicada"));
+    assert!(summary("v2026.12.26.0", Some("v2026.12.23.2")).contains("Há atualização"));
+    assert!(summary("v2026.12.26.0", None).contains("Não achei"));
+}
+
+#[test]
 fn release_uses_installer_asset_and_its_digest() {
     let body = json!({
         "tag_name": "v2026.12.19.1",

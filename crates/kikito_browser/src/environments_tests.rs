@@ -65,7 +65,7 @@ fn each_state_says_what_to_do_next() {
     assert!(
         next_step(&["esperando o usuário conferir os comandos no painel Ambientes"])
             .unwrap()
-            .contains("Peça ao usuário")
+            .contains("até ele responder")
     );
     assert!(
         next_step(&["rodando", "precisa de atenção"])

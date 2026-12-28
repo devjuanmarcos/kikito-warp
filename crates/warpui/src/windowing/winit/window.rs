@@ -677,6 +677,10 @@ struct Inner {
     #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
     gpu_power_preference: GPUPowerPreference,
     backend_preference: Option<wgpu::Backend>,
+    /// The next frame gives up this renderer, and the event loop makes one with the preferred
+    /// backend.
+    #[cfg(all(windows, feature = "project-browser"))]
+    must_replace_renderer: bool,
     rendering_resources: Option<RenderingResources>,
     /// Callback that reports when a GPU device is selected. We need to store this on the window
     /// because we may attempt to recreate resources (which in turns reselects a GPU device) to
@@ -760,6 +764,29 @@ impl Window {
         Ok(composition)
     }
 
+    /// Asks for a DX12 renderer in place of another backend, which a computer short of memory may
+    /// have fallen back to. It takes effect on the next frame.
+    #[cfg(all(windows, feature = "project-browser"))]
+    pub(super) fn request_dx12_renderer(&self) -> bool {
+        let mut inner = self.inner.borrow_mut();
+        let Some(inner) = inner.as_mut() else {
+            return false;
+        };
+        let Some(RenderingResources { resources, .. }) = &inner.rendering_resources else {
+            return false;
+        };
+        if resources.adapter.get_info().backend == wgpu::Backend::Dx12
+            || !resources.supported_backends.contains(&wgpu::Backend::Dx12)
+        {
+            return false;
+        }
+        log::info!("Changing the renderer to DX12 for the browser");
+        inner.backend_preference = Some(wgpu::Backend::Dx12);
+        inner.must_replace_renderer = true;
+        inner.window.request_redraw();
+        true
+    }
+
     #[cfg(all(windows, feature = "project-browser"))]
     pub(super) fn browser_parent(&self) -> Result<windows::Win32::Foundation::HWND> {
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -833,6 +860,8 @@ impl Window {
             is_cloaked: true,
             gpu_power_preference,
             backend_preference,
+            #[cfg(all(windows, feature = "project-browser"))]
+            must_replace_renderer: false,
             rendering_resources: Some(RenderingResources {
                 resources,
                 renderer,
@@ -910,6 +939,11 @@ impl Window {
             log::warn!("Tried to render a window before it had been fully initialized");
             return Ok(());
         };
+
+        #[cfg(all(windows, feature = "project-browser"))]
+        if std::mem::take(&mut inner.must_replace_renderer) {
+            return Err(renderer::Error::DeviceLost);
+        }
 
         let Some(RenderingResources {
             resources,
