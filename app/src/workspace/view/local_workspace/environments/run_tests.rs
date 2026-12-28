@@ -180,7 +180,7 @@ fn run_with(restarts: u32) -> ServiceRun {
     service.restarts = restarts;
     ServiceRun {
         id: 1,
-        project: 1,
+        place: 1_u64.into(),
         service,
         phase: Phase::Starting,
         ports: Ports::new(),
@@ -264,9 +264,9 @@ fn goes_back_to_the_folder_of_the_service() {
 #[test]
 fn an_environment_uses_only_the_same_definition() {
     let api = service(ServiceKind::Command, Ready::Port);
-    let project = 1;
+    let place = Place::from(1_u64);
     let active = ActiveEnvironment {
-        project,
+        place,
         folder: PathBuf::new(),
         environment: Environment {
             services: vec![api.clone()],
@@ -275,11 +275,11 @@ fn an_environment_uses_only_the_same_definition() {
     };
     let mut other_port = api.clone();
     other_port.port = Some(4000);
-    assert!(active.uses(project, &other_port));
+    assert!(active.uses(place, &other_port));
     let mut other_command = api.clone();
     other_command.command = "npm start".to_owned();
-    assert!(!active.uses(project, &other_command));
-    assert!(!active.uses(2, &api));
+    assert!(!active.uses(place, &other_command));
+    assert!(!active.uses(2_u64.into(), &api));
 }
 
 #[test]

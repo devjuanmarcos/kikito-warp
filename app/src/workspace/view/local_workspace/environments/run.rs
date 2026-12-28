@@ -13,9 +13,9 @@ use kikito_environments::{
 use warpui::r#async::Timer;
 use warpui::{AppContext, ViewHandle, WeakViewHandle};
 
+use super::Place;
 use crate::containers::docker::{self, DockerStatus};
 use crate::containers::{ContainerSummary, Health, health_from_status};
-use crate::local_workspace::model::ProjectId;
 use crate::pane_group::PaneGroup;
 use crate::terminal::model::RespectObfuscatedSecrets;
 use crate::terminal::model::block::BlockId;
@@ -126,11 +126,11 @@ pub struct ServiceLaunch {
     pub variables: BTreeMap<String, String>,
 }
 
-/// A service of one or more started environments of the same project.
+/// A service of one or more started environments of the same place.
 pub(super) struct ServiceRun {
     /// Tells answers about an earlier attempt from the current one.
     pub id: u64,
-    pub project: ProjectId,
+    pub place: Place,
     pub service: Service,
     pub phase: Phase,
     pub ports: Ports,
@@ -204,14 +204,14 @@ impl ServiceRun {
 
 /// An environment the user started, as it was at that moment.
 pub(super) struct ActiveEnvironment {
-    pub project: ProjectId,
+    pub place: Place,
     pub folder: PathBuf,
     pub environment: Environment,
 }
 
 impl ActiveEnvironment {
-    pub(super) fn uses(&self, project: ProjectId, service: &Service) -> bool {
-        self.project == project
+    pub(super) fn uses(&self, place: Place, service: &Service) -> bool {
+        self.place == place
             && self
                 .environment
                 .services

@@ -55,7 +55,7 @@ pub(super) fn render(
                     key,
                     environment,
                     services: ordered(environment),
-                    ports: panel.ports(key.project, environment),
+                    ports: panel.ports(key.place, environment),
                     showing,
                     appearance,
                     app,
@@ -178,7 +178,7 @@ impl EnvironmentView<'_> {
     }
 
     fn id(&self, service: &Service) -> String {
-        format!("{}\n{}\n{}", self.key.project, self.key.name, service.name)
+        format!("{}\n{}\n{}", self.key.place, self.key.name, service.name)
     }
 
     fn header(&self, is_narrow: bool) -> Box<dyn Element> {
@@ -530,7 +530,7 @@ impl EnvironmentView<'_> {
         }
         let terminal = phase
             .as_ref()
-            .and_then(|_| self.panel.run_of(self.key.project, service))
+            .and_then(|_| self.panel.run_of(self.key.place, service))
             .and_then(|run| run.terminal.as_ref());
         let body = match terminal {
             Some(terminal) => ChildView::new(&terminal.pane_group).finish(),
@@ -602,7 +602,7 @@ impl EnvironmentView<'_> {
             ));
         }
         if let Some(port) = self.ports.get(&service.name) {
-            if self.panel.override_of(self.key.project, service).is_some() {
+            if self.panel.override_of(self.key.place, service).is_some() {
                 line.add_child(widgets::tag(self.appearance, "só agora", Tone::Warn, false));
             }
             line.add_child(widgets::button(
@@ -665,7 +665,7 @@ impl EnvironmentView<'_> {
         let id = self.id(service);
         let has_terminal = self
             .panel
-            .run_of(self.key.project, service)
+            .run_of(self.key.place, service)
             .is_some_and(|run| run.terminal.is_some());
         let text = phase_label(service, phase);
         let (text, mark, color) = match phase {

@@ -123,7 +123,7 @@ fn header(panel: &EnvironmentsPanel, appearance: &Appearance) -> Box<dyn Element
     let running = panel
         .active
         .iter()
-        .filter(|active| panel.scope == Scope::All || Some(active.project) == panel.project)
+        .filter(|active| panel.scope == Scope::All || Some(active.place.project) == panel.project)
         .count();
     let (label, tone) = match running {
         0 => ("nenhum ativo".to_owned(), Tone::Neutral),
@@ -170,7 +170,7 @@ fn body(panel: &EnvironmentsPanel, appearance: &Appearance) -> Box<dyn Element> 
     let shown: Vec<&ProjectEnvironments> = panel
         .projects
         .iter()
-        .filter(|project| panel.scope == Scope::All || Some(project.id) == panel.project)
+        .filter(|project| panel.scope == Scope::All || Some(project.place.project) == panel.project)
         .collect();
     let mut page = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
@@ -387,7 +387,7 @@ pub(super) fn toggle_button(
     stop_label: &str,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
-    let id = format!("{}\n{}", key.project, key.name);
+    let id = format!("{}\n{}", key.place, key.name);
     let (icon, label, action) = match overall {
         Overall::Stopped => (
             Icon::Play,
@@ -424,10 +424,10 @@ fn card(
     let theme = appearance.theme();
     let background = theme.surface_1();
     let key = EnvironmentKey {
-        project: project.id,
+        place: project.place,
         name: listed.environment.name.clone(),
     };
-    let id = format!("{}\n{}", key.project, key.name);
+    let id = format!("{}\n{}", key.place, key.name);
     let overall = panel.overall(&key);
     let environment = panel.environment(&key).unwrap_or(&listed.environment);
     let services = ordered(environment);
@@ -437,7 +437,7 @@ fn card(
             overall_label(overall, listed)
         }
     };
-    if panel.scope == Scope::All {
+    if panel.scope == Scope::All || project.place.is_inner() {
         subtitle = format!("{} · {subtitle}", project.name);
     }
     let subtitle_color = match overall {
@@ -634,8 +634,8 @@ pub(super) fn confirmation(
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
     let background = theme.surface_1();
-    let ports = panel.ports(key.project, environment);
-    let id = format!("{}:{}", key.project, key.name);
+    let ports = panel.ports(key.place, environment);
+    let id = format!("{}:{}", key.place, key.name);
     let mut commands = column(3.);
     for service in environment.start_order().unwrap_or_default() {
         let folder = match service.folder.as_str() {

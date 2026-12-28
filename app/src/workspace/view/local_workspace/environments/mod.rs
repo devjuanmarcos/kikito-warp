@@ -4,6 +4,7 @@ mod confirmations;
 mod logs;
 mod logs_render;
 mod menu;
+mod place;
 mod render;
 mod run;
 mod screen;
@@ -40,6 +41,8 @@ use warpui::{
 
 use self::confirmations::{Confirmations, stopped_note};
 use self::logs::{EnvironmentLogs, KEPT_LINES, LogsEvent, ServiceLog, joined_text};
+pub(crate) use self::place::Place;
+use self::place::{InnerFolders, linked_worktree};
 pub(super) use self::render::{GRAY_DOT, RED_DOT};
 pub(crate) use self::run::ServiceLaunch;
 use self::run::{
@@ -50,11 +53,12 @@ pub(super) use self::run::{CommandProgress, command_progress, commands_in, last_
 use self::screen::{Screen, Showing};
 pub(super) use self::screen::{close as close_terminal, interrupt as interrupt_terminal};
 use self::workbench::{EnvironmentWorkbench, WorkbenchEvent};
+use super::project_folders::{folder_label, owner, project_folders};
 use crate::appearance::Appearance;
 use crate::containers::docker::{self, ContainerAction};
 use crate::containers::{ContainerSummary, Scope};
 use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
-use crate::local_workspace::model::{ProjectId, WorkspaceModel, normalize_path_key};
+use crate::local_workspace::model::{ProjectId, WorkspaceModel};
 use crate::workspace::action::WorkspaceAction;
 
 /// How often the open panel rereads the files, which agents and Git change too.
@@ -120,7 +124,7 @@ pub(crate) enum MenuTarget {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct EnvironmentKey {
-    pub project: ProjectId,
+    pub place: Place,
     pub name: String,
 }
 
@@ -133,7 +137,7 @@ struct ListedEnvironment {
 
 #[derive(Clone, Debug, PartialEq)]
 struct ProjectEnvironments {
-    id: ProjectId,
+    place: Place,
     name: String,
     folder: PathBuf,
     environments: Vec<ListedEnvironment>,
@@ -142,7 +146,7 @@ struct ProjectEnvironments {
 
 /// Port chosen for now, kept out of the project's file.
 struct PortOverride {
-    project: ProjectId,
+    place: Place,
     service: Service,
     port: u16,
 }
@@ -180,6 +184,7 @@ pub(crate) struct EnvironmentsPanel {
     visible: bool,
     loaded: bool,
     projects: Vec<ProjectEnvironments>,
+    inner_folders: InnerFolders,
     project: Option<ProjectId>,
     scope: Scope,
     confirmations: Confirmations,
@@ -229,6 +234,7 @@ impl EnvironmentsPanel {
             visible: false,
             loaded: false,
             projects: Vec::new(),
+            inner_folders: InnerFolders::default(),
             project,
             scope: Scope::Project,
             confirmations: Confirmations::default(),
@@ -341,16 +347,18 @@ impl EnvironmentsPanel {
     // ---- Files --------------------------------------------------------------------------------
 
     fn refresh(&mut self, ctx: &mut ViewContext<Self>) {
-        let folders: Vec<(ProjectId, String, PathBuf)> = self
+        let app: &AppContext = ctx;
+        let folders: Vec<(Place, String, PathBuf)> = self
             .workspace_model
-            .as_ref(ctx)
+            .as_ref(app)
             .projects()
-            .map(|project| {
-                (
-                    project.id,
-                    project.name.clone(),
-                    PathBuf::from(&project.path),
-                )
+            .flat_map(|project| {
+                std::iter::once(Place::from(project.id))
+                    .chain(self.inner_folders.places_in(project.id))
+            })
+            .filter_map(|place| {
+                let (name, folder) = self.folder_of(place, app)?;
+                Some((place, name, folder))
             })
             .collect();
         for task in [self.poll_task.take(), self.refresh_task.take()]
@@ -363,7 +371,7 @@ impl EnvironmentsPanel {
             async move {
                 folders
                     .into_iter()
-                    .map(|(id, name, folder)| read_project(id, name, folder))
+                    .map(|(place, name, folder)| read_project(place, name, folder))
                     .collect::<Vec<_>>()
             },
             |me, projects, ctx| {
@@ -386,20 +394,25 @@ impl EnvironmentsPanel {
         ));
     }
 
-    fn project_folder(&self, id: ProjectId, ctx: &AppContext) -> Option<(String, PathBuf)> {
-        self.workspace_model
-            .as_ref(ctx)
-            .project(id)
-            .map(|project| (project.name.clone(), PathBuf::from(&project.path)))
+    /// Name and folder of `place`.
+    fn folder_of(&self, place: Place, ctx: &AppContext) -> Option<(String, PathBuf)> {
+        let project = self.workspace_model.as_ref(ctx).project(place.project)?;
+        Some(match self.inner_folders.folder(place) {
+            Some(folder) => (
+                format!("{} / {}", project.name, folder_label(folder)),
+                folder.to_path_buf(),
+            ),
+            None => (project.name.clone(), PathBuf::from(&project.path)),
+        })
     }
 
-    /// Reads one project now, for actions that must not use a stale list.
-    fn reload(&mut self, id: ProjectId, ctx: &AppContext) {
-        let Some((name, folder)) = self.project_folder(id, ctx) else {
+    /// Reads one place now, for actions that must not use a stale list.
+    fn reload(&mut self, place: Place, ctx: &AppContext) {
+        let Some((name, folder)) = self.folder_of(place, ctx) else {
             return;
         };
-        let project = read_project(id, name, folder);
-        match self.projects.iter_mut().find(|known| known.id == id) {
+        let project = read_project(place, name, folder);
+        match self.projects.iter_mut().find(|known| known.place == place) {
             Some(known) => *known = project,
             None => self.projects.push(project),
         }
@@ -409,7 +422,7 @@ impl EnvironmentsPanel {
         let project = self
             .projects
             .iter()
-            .find(|project| project.id == key.project)?;
+            .find(|project| project.place == key.place)?;
         let listed = project
             .environments
             .iter()
@@ -422,7 +435,7 @@ impl EnvironmentsPanel {
     fn active(&self, key: &EnvironmentKey) -> Option<&ActiveEnvironment> {
         self.active
             .iter()
-            .find(|active| active.project == key.project && active.environment.name == key.name)
+            .find(|active| active.place == key.place && active.environment.name == key.name)
     }
 
     /// The definition that is running, or the saved one.
@@ -436,18 +449,18 @@ impl EnvironmentsPanel {
         self.environment(key)?.service(name).cloned()
     }
 
-    fn override_of(&self, project: ProjectId, service: &Service) -> Option<u16> {
+    fn override_of(&self, place: Place, service: &Service) -> Option<u16> {
         self.overrides
             .iter()
-            .find(|known| known.project == project && known.service.runs_like(service))
+            .find(|known| known.place == place && known.service.runs_like(service))
             .map(|known| known.port)
     }
 
-    fn ports(&self, project: ProjectId, environment: &Environment) -> Ports {
+    fn ports(&self, place: Place, environment: &Environment) -> Ports {
         let overrides = environment
             .services
             .iter()
-            .filter_map(|service| Some((service.name.clone(), self.override_of(project, service)?)))
+            .filter_map(|service| Some((service.name.clone(), self.override_of(place, service)?)))
             .collect();
         environment.ports(&overrides)
     }
@@ -457,22 +470,21 @@ impl EnvironmentsPanel {
         self.confirmations.shown(key)
     }
 
-    fn run_of(&self, project: ProjectId, service: &Service) -> Option<&ServiceRun> {
+    fn run_of(&self, place: Place, service: &Service) -> Option<&ServiceRun> {
         self.runs
             .iter()
-            .find(|run| run.project == project && run.service.runs_like(service))
+            .find(|run| run.place == place && run.service.runs_like(service))
     }
 
     fn phase_of(&self, key: &EnvironmentKey, service: &Service) -> Option<Phase> {
         self.active(key)?;
-        self.run_of(key.project, service)
-            .map(|run| run.phase.clone())
+        self.run_of(key.place, service).map(|run| run.phase.clone())
     }
 
     /// How many times the service fell after being ready, since the environment started.
     fn falls(&self, key: &EnvironmentKey, service: &Service) -> u32 {
         self.active(key)
-            .and_then(|_| self.run_of(key.project, service))
+            .and_then(|_| self.run_of(key.place, service))
             .map_or(0, |run| run.restarts.falls)
     }
 
@@ -509,22 +521,27 @@ impl EnvironmentsPanel {
         must_confirm: bool,
         ctx: &mut ViewContext<Self>,
     ) -> Result<(), String> {
-        self.reload(key.project, ctx);
+        self.reload(key.place, ctx);
         let Some((project, listed)) = self.listed(key) else {
-            return Err(format!("O ambiente {} não existe mais.", key.name));
+            let folder = self.folder_of(key.place, ctx).map(|(_, folder)| folder);
+            return Err(format!(
+                "Não há um ambiente chamado {} em {}.",
+                key.name,
+                folder.unwrap_or_default().display()
+            ));
         };
         if let Some(problem) = &listed.problem {
             return Err(format!("Não dá para iniciar: {problem}"));
         }
         let active = ActiveEnvironment {
-            project: key.project,
+            place: key.place,
             folder: project.folder.clone(),
             environment: listed.environment.clone(),
         };
         let trusted = listed.trusted;
         if !trusted && must_confirm {
             self.confirmations.ask(key, active.environment);
-            if self.project != Some(key.project) {
+            if self.project != Some(key.place.project) {
                 self.scope = Scope::All;
             }
             // The commands are shown in the environment's own screen or in the list.
@@ -540,18 +557,18 @@ impl EnvironmentsPanel {
             if let Err(error) = trust(&active.folder, &active.environment) {
                 log::warn!("Failed to remember the environment {}: {error:#}", key.name);
             }
-            self.reload(key.project, ctx);
+            self.reload(key.place, ctx);
         }
         self.confirmations.take(key);
         self.notice = None;
         self.active.retain(|other| {
-            other.project != key.project || other.environment.name != active.environment.name
+            other.place != key.place || other.environment.name != active.environment.name
         });
         for service in &active.environment.services {
             if let Some(index) = self
                 .runs
                 .iter()
-                .position(|run| run.project == key.project && run.service.runs_like(service))
+                .position(|run| run.place == key.place && run.service.runs_like(service))
                 && (self.runs[index].phase.needs_attention()
                     || self.runs[index].phase == Phase::Stopped)
             {
@@ -560,15 +577,15 @@ impl EnvironmentsPanel {
         }
         // What an earlier start wrote only confuses this one.
         self.logs.retain(|log| {
-            !active.uses(log.project, &log.service)
+            !active.uses(log.place, &log.service)
                 || self
                     .runs
                     .iter()
-                    .any(|run| run.project == log.project && run.service.runs_like(&log.service))
+                    .any(|run| run.place == log.place && run.service.runs_like(&log.service))
         });
         let folder = active.folder.clone();
         self.active.push(active);
-        self.close_unused(key.project, &folder, ctx);
+        self.close_unused(key.place, &folder, ctx);
         self.advance(ctx);
         self.ensure_ticking(ctx);
         ctx.notify();
@@ -579,9 +596,9 @@ impl EnvironmentsPanel {
     fn advance(&mut self, ctx: &mut ViewContext<Self>) {
         let mut launches = Vec::new();
         for active in &self.active {
-            let ports = self.ports(active.project, &active.environment);
+            let ports = self.ports(active.place, &active.environment);
             for service in &active.environment.services {
-                let run = self.run_of(active.project, service);
+                let run = self.run_of(active.place, service);
                 if run.is_some_and(|run| run.phase != Phase::Waiting) {
                     continue;
                 }
@@ -592,11 +609,11 @@ impl EnvironmentsPanel {
                 let ready = !is_stopping
                     && can_start(service, |name| {
                         let other = active.environment.service(name)?;
-                        self.run_of(active.project, other)
+                        self.run_of(active.place, other)
                             .map(|run| run.phase.clone())
                     });
                 launches.push((
-                    active.project,
+                    active.place,
                     active.folder.clone(),
                     service.clone(),
                     ports.clone(),
@@ -604,11 +621,11 @@ impl EnvironmentsPanel {
                 ));
             }
         }
-        for (project, folder, service, ports, ready) in launches {
+        for (place, folder, service, ports, ready) in launches {
             let index = match self
                 .runs
                 .iter()
-                .position(|run| run.project == project && run.service.runs_like(&service))
+                .position(|run| run.place == place && run.service.runs_like(&service))
             {
                 Some(index) => index,
                 None => {
@@ -616,7 +633,7 @@ impl EnvironmentsPanel {
                     self.next_run_id += 1;
                     self.runs.push(ServiceRun {
                         id,
-                        project,
+                        place,
                         service: service.clone(),
                         phase: Phase::Waiting,
                         ports: ports.clone(),
@@ -692,7 +709,7 @@ impl EnvironmentsPanel {
         let environment = self
             .active
             .iter()
-            .find(|active| active.uses(run.project, &run.service));
+            .find(|active| active.uses(run.place, &run.service));
         match environment {
             Some(active) => format!("{} ({})", run.service.name, active.environment.name),
             None => run.service.name.clone(),
@@ -770,7 +787,7 @@ impl EnvironmentsPanel {
         run.previous_block = last_run(terminal.as_ref(ctx), &command);
         run.phase = Phase::Starting;
         run.started = Instant::now();
-        log_of(&mut self.logs, run.project, &run.service)
+        log_of(&mut self.logs, run.place, &run.service)
             .note(Local::now(), "rodando de novo sozinho");
         let current = terminal.as_ref(ctx).pwd_if_local(ctx);
         let commands = commands_in(folder, current.as_deref(), command);
@@ -808,7 +825,9 @@ impl EnvironmentsPanel {
         let is_listed = || {
             self.projects
                 .iter()
-                .filter(|project| self.scope == Scope::All || self.project == Some(project.id))
+                .filter(|project| {
+                    self.scope == Scope::All || self.project == Some(project.place.project)
+                })
                 .flat_map(|project| &project.environments)
                 .flat_map(|listed| &listed.environment.services)
                 .any(|service| !service.containers().is_empty())
@@ -900,7 +919,7 @@ impl EnvironmentsPanel {
             let folder = self
                 .active
                 .iter()
-                .find(|active| active.project == run.project)
+                .find(|active| active.place == run.place)
                 .map(|active| run.service.working_folder(&active.folder))
                 .unwrap_or_default();
             let waited = run.started.elapsed();
@@ -928,7 +947,7 @@ impl EnvironmentsPanel {
                         || last_run(terminal, &command)
                             .is_some_and(|block| terminal.was_interrupted(&block));
                     run.fall(failure, interrupted);
-                    log_of(&mut self.logs, run.project, &run.service)
+                    log_of(&mut self.logs, run.place, &run.service)
                         .note(Local::now(), &render::phase_label(&run.service, &run.phase));
                     has_new_lines = true;
                     changed = true;
@@ -994,16 +1013,18 @@ impl EnvironmentsPanel {
 
     fn stop(&mut self, key: &EnvironmentKey, ctx: &mut ViewContext<Self>) {
         self.confirmations.take(key);
-        let Some(position) = self.active.iter().position(|active| {
-            active.project == key.project && active.environment.name == key.name
-        }) else {
+        let Some(position) = self
+            .active
+            .iter()
+            .position(|active| active.place == key.place && active.environment.name == key.name)
+        else {
             return;
         };
         let stopped = self.active.remove(position);
         let kept: Vec<String> = self
             .runs
             .iter()
-            .filter(|run| self.is_used(run) && stopped.uses(run.project, &run.service))
+            .filter(|run| self.is_used(run) && stopped.uses(run.place, &run.service))
             .map(|run| run.service.name.clone())
             .collect();
         self.notice = (!kept.is_empty()).then(|| {
@@ -1012,7 +1033,7 @@ impl EnvironmentsPanel {
                 kept.join(", ")
             )
         });
-        self.close_unused(key.project, &stopped.folder, ctx);
+        self.close_unused(key.place, &stopped.folder, ctx);
         self.refresh_signals(ctx);
         ctx.notify();
     }
@@ -1020,15 +1041,15 @@ impl EnvironmentsPanel {
     fn is_used(&self, run: &ServiceRun) -> bool {
         self.active
             .iter()
-            .any(|active| active.uses(run.project, &run.service))
+            .any(|active| active.uses(run.place, &run.service))
     }
 
-    /// Ends what no started environment of the project has anymore.
-    fn close_unused(&mut self, project: ProjectId, folder: &Path, ctx: &mut ViewContext<Self>) {
+    /// Ends what no started environment of the place has anymore.
+    fn close_unused(&mut self, place: Place, folder: &Path, ctx: &mut ViewContext<Self>) {
         while let Some(index) = self
             .runs
             .iter()
-            .position(|run| run.project == project && !self.is_used(run))
+            .position(|run| run.place == place && !self.is_used(run))
         {
             self.stop_container(index, folder, ctx);
             self.close_run(index, ctx);
@@ -1060,14 +1081,14 @@ impl EnvironmentsPanel {
         let about_to_start: Vec<&Service> = self
             .active
             .iter()
-            .filter(|active| active.project == run.project)
+            .filter(|active| active.place == run.place)
             .flat_map(|active| &active.environment.services)
             .filter(|service| {
                 service.runs_as() == ServiceKind::Container
                     && service.containers().is_empty()
                     && service.working_folder(project) == run.service.working_folder(project)
                     && !self
-                        .run_of(run.project, service)
+                        .run_of(run.place, service)
                         .is_some_and(|run| run.phase.is_ready())
             })
             .collect();
@@ -1175,7 +1196,7 @@ impl EnvironmentsPanel {
     /// Runs one service again, after what it waits for.
     fn restart(
         &mut self,
-        project: ProjectId,
+        place: Place,
         service: &Service,
         install_first: Option<String>,
         ctx: &mut ViewContext<Self>,
@@ -1183,7 +1204,7 @@ impl EnvironmentsPanel {
         while let Some(index) = self
             .runs
             .iter()
-            .position(|run| run.project == project && run.service.runs_like(service))
+            .position(|run| run.place == place && run.service.runs_like(service))
         {
             self.close_run(index, ctx);
         }
@@ -1191,7 +1212,7 @@ impl EnvironmentsPanel {
         if let Some(run) = self
             .runs
             .iter_mut()
-            .find(|run| run.project == project && run.service.runs_like(service))
+            .find(|run| run.place == place && run.service.runs_like(service))
         {
             run.install_first = install_first;
         }
@@ -1203,11 +1224,11 @@ impl EnvironmentsPanel {
         let Some(service) = self.service(key, name) else {
             return;
         };
-        let project = key.project;
+        let place = key.place;
         let Some(run) = self
             .runs
             .iter_mut()
-            .find(|run| run.project == project && run.service.runs_like(&service))
+            .find(|run| run.place == place && run.service.runs_like(&service))
         else {
             return;
         };
@@ -1229,7 +1250,7 @@ impl EnvironmentsPanel {
                 match result {
                     Ok(()) => {
                         me.last_closed = Some(Instant::now());
-                        me.restart(project, &service, None, ctx);
+                        me.restart(place, &service, None, ctx);
                     }
                     Err(error) => {
                         run.phase = Phase::Failed {
@@ -1249,7 +1270,7 @@ impl EnvironmentsPanel {
     fn edit_port(&mut self, key: &EnvironmentKey, service: &str, ctx: &mut ViewContext<Self>) {
         let port = self
             .environment(key)
-            .map(|environment| self.ports(key.project, environment))
+            .map(|environment| self.ports(key.place, environment))
             .and_then(|ports| ports.get(service).copied());
         self.port_edit = Some(PortEdit {
             key: key.clone(),
@@ -1273,7 +1294,7 @@ impl EnvironmentsPanel {
         };
         let current = self
             .environment(&edit.key)
-            .map(|environment| self.ports(edit.key.project, environment))
+            .map(|environment| self.ports(edit.key.place, environment))
             .unwrap_or_default();
         let unchanged = typed.is_some() && typed == current.get(&edit.service).copied();
         let sibling = current
@@ -1366,7 +1387,7 @@ impl EnvironmentsPanel {
             )
             .collect();
         if save {
-            let Some((_, folder)) = self.project_folder(key.project, ctx) else {
+            let Some((_, folder)) = self.folder_of(key.place, ctx) else {
                 return;
             };
             if let Err(error) = save_port(&folder, &environment, service, port) {
@@ -1374,32 +1395,32 @@ impl EnvironmentsPanel {
                 ctx.notify();
                 return;
             }
-            self.forget_override(key.project, &changed);
+            self.forget_override(key.place, &changed);
             for active in &mut self.active {
-                if active.project == key.project {
+                if active.place == key.place {
                     set_port(&mut active.environment, &environment, service, port);
                 }
             }
-            self.reload(key.project, ctx);
+            self.reload(key.place, ctx);
         } else {
-            self.forget_override(key.project, &changed);
+            self.forget_override(key.place, &changed);
             self.overrides.push(PortOverride {
-                project: key.project,
+                place: key.place,
                 service: changed,
                 port,
             });
         }
         if self.active(key).is_some() {
             for service in affected {
-                self.restart(key.project, &service, None, ctx);
+                self.restart(key.place, &service, None, ctx);
             }
         }
         ctx.notify();
     }
 
-    fn forget_override(&mut self, project: ProjectId, service: &Service) {
+    fn forget_override(&mut self, place: Place, service: &Service) {
         self.overrides
-            .retain(|known| known.project != project || !known.service.runs_like(service));
+            .retain(|known| known.place != place || !known.service.runs_like(service));
     }
 
     // ---- Logs ---------------------------------------------------------------------------------
@@ -1421,7 +1442,7 @@ impl EnvironmentsPanel {
             return false;
         }
         let now = Local::now();
-        let log = log_of(&mut self.logs, run.project, &run.service);
+        let log = log_of(&mut self.logs, run.place, &run.service);
         for line in &lines {
             log.write(now, line);
         }
@@ -1440,7 +1461,7 @@ impl EnvironmentsPanel {
             .filter_map(|service| {
                 self.logs
                     .iter()
-                    .find(|log| log.project == key.project && log.service.runs_like(service))
+                    .find(|log| log.place == key.place && log.service.runs_like(service))
             })
             .collect();
         let names = services
@@ -1541,7 +1562,7 @@ impl EnvironmentsPanel {
             };
             if !is_past_start
                 || run.service.runs_as() != ServiceKind::Container
-                || !active.uses(run.project, &run.service)
+                || !active.uses(run.place, &run.service)
             {
                 continue;
             }
@@ -1563,23 +1584,18 @@ impl EnvironmentsPanel {
                     None => true,
                 };
                 if is_new {
-                    found.push((
-                        run.project,
-                        run.service.clone(),
-                        container.id.clone(),
-                        label,
-                    ));
+                    found.push((run.place, run.service.clone(), container.id.clone(), label));
                 }
             }
         }
-        for (project, service, id, label) in found {
-            self.follow_container(project, service, id, label, ctx);
+        for (place, service, id, label) in found {
+            self.follow_container(place, service, id, label, ctx);
         }
     }
 
     fn follow_container(
         &mut self,
-        project: ProjectId,
+        place: Place,
         service: Service,
         id: String,
         label: Option<String>,
@@ -1587,7 +1603,7 @@ impl EnvironmentsPanel {
     ) {
         self.followed.retain(|known| known.id != id);
         // Docker sends its history again.
-        log_of(&mut self.logs, project, &service).forget_container(&id);
+        log_of(&mut self.logs, place, &service).forget_container(&id);
         let generation = self.follow_generation;
         let (sender, receiver) = async_channel::unbounded();
         let ended = id.clone();
@@ -1609,7 +1625,7 @@ impl EnvironmentsPanel {
                     return;
                 }
                 let now = Local::now();
-                let log = log_of(&mut me.logs, project, &service);
+                let log = log_of(&mut me.logs, place, &service);
                 for line in &lines {
                     log.write_from_container(&writer, label.as_deref(), line, now);
                 }
@@ -1628,15 +1644,15 @@ impl EnvironmentsPanel {
 
     fn open_workbench(
         &mut self,
-        project: ProjectId,
+        place: Place,
         environment: Option<Environment>,
         ctx: &mut ViewContext<Self>,
     ) {
-        let Some((name, folder)) = self.project_folder(project, ctx) else {
+        let Some((name, folder)) = self.folder_of(place, ctx) else {
             return;
         };
         let workbench = ctx.add_typed_action_view(|ctx| {
-            EnvironmentWorkbench::new(project, name, folder, environment, ctx)
+            EnvironmentWorkbench::new(place, name, folder, environment, ctx)
         });
         ctx.subscribe_to_view(&workbench, |me, _, event, ctx| match event {
             WorkbenchEvent::Closed => me.leave_workbench(None, ctx),
@@ -1670,19 +1686,15 @@ impl EnvironmentsPanel {
 
     // ---- Control by agents --------------------------------------------------------------------
 
-    /// Project whose folder is `folder` or the closest one around it.
-    fn project_at(&self, folder: &str, ctx: &AppContext) -> Option<ProjectId> {
-        let key = normalize_path_key(folder).ok()?;
-        self.workspace_model
-            .as_ref(ctx)
-            .projects()
-            .filter_map(|project| Some((project.id, normalize_path_key(&project.path).ok()?)))
-            .filter(|(_, project)| {
-                key.strip_prefix(project.as_str())
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['\\', '/']))
-            })
-            .max_by_key(|(_, project)| project.len())
-            .map(|(id, _)| id)
+    /// Where the environments for work done in `folder` are.
+    fn place_at(&mut self, folder: &Path, ctx: &AppContext) -> Option<Place> {
+        let projects = project_folders(self.workspace_model.as_ref(ctx));
+        let project = owner(folder, &projects)
+            .or_else(|| owner(&linked_worktree(folder)?.main, &projects))?;
+        Some(
+            self.inner_folders
+                .place_of(project.id, &project.folder, folder),
+        )
     }
 
     pub(crate) fn control(
@@ -1692,14 +1704,14 @@ impl EnvironmentsPanel {
     ) -> Result<Value, String> {
         let folder = &params.project;
         let name = params.name.as_deref();
-        let project = self
-            .project_at(folder, ctx)
+        let place = self
+            .place_at(Path::new(folder), ctx)
             .ok_or_else(|| format!("nenhum projeto do Kikito contém a pasta {folder}"))?;
-        self.reload(project, ctx);
+        self.reload(place, ctx);
         ctx.notify();
         let key = |name: Option<&str>| {
             name.map(|name| EnvironmentKey {
-                project,
+                place,
                 name: name.to_owned(),
             })
             .ok_or_else(|| "informe o nome do ambiente".to_owned())
@@ -1725,16 +1737,16 @@ impl EnvironmentsPanel {
                         key.name
                     ));
                 }
-                self.restart(project, &service, None, ctx);
+                self.restart(place, &service, None, ctx);
             }
         }
         let environments: Vec<Value> = self
             .projects
             .iter()
-            .filter(|known| known.id == project)
+            .filter(|known| known.place == place)
             .flat_map(|known| &known.environments)
             .filter(|listed| name.is_none_or(|name| listed.environment.name == name))
-            .map(|listed| self.describe(project, listed))
+            .map(|listed| self.describe(place, listed))
             .collect();
         Ok(json!({ "environments": environments }))
     }
@@ -1770,7 +1782,7 @@ impl EnvironmentsPanel {
         let lines = lines_wanted(tail);
         let run = self
             .active(key)
-            .and_then(|_| self.run_of(key.project, service));
+            .and_then(|_| self.run_of(key.place, service));
         let state = run.map_or_else(
             || "parado".to_owned(),
             |run| render::phase_label(service, &run.phase),
@@ -1842,13 +1854,13 @@ impl EnvironmentsPanel {
         }))
     }
 
-    fn describe(&self, project: ProjectId, listed: &ListedEnvironment) -> Value {
+    fn describe(&self, place: Place, listed: &ListedEnvironment) -> Value {
         let key = EnvironmentKey {
-            project,
+            place,
             name: listed.environment.name.clone(),
         };
         let environment = self.environment(&key).unwrap_or(&listed.environment);
-        let ports = self.ports(project, environment);
+        let ports = self.ports(place, environment);
         let overall = self.overall(&key);
         let is_waiting = self.confirming(&key).is_some();
         let note = if overall == Overall::Stopped && !is_waiting {
@@ -1915,7 +1927,7 @@ impl EnvironmentsPanel {
             }
             EnvironmentsAction::TrustAndStart(key) => {
                 // Only what the user read on screen gets trusted; `start` reads the file again.
-                if let Some((_, folder)) = self.project_folder(key.project, ctx)
+                if let Some((_, folder)) = self.folder_of(key.place, ctx)
                     && let Some(shown) = self.confirmations.take(key)
                 {
                     if let Err(error) = trust(&folder, &shown) {
@@ -1943,7 +1955,7 @@ impl EnvironmentsPanel {
             EnvironmentsAction::StopService(key, service) => self.stop_service(key, service, ctx),
             EnvironmentsAction::Retry(key, service) => {
                 if let Some(service) = self.service(key, service) {
-                    self.restart(key.project, &service, None, ctx);
+                    self.restart(key.place, &service, None, ctx);
                 }
             }
             EnvironmentsAction::TakeOver(key, service) => self.take_over(key, service, ctx),
@@ -1952,7 +1964,7 @@ impl EnvironmentsPanel {
                     return;
                 };
                 let install = self
-                    .run_of(key.project, &service)
+                    .run_of(key.place, &service)
                     .and_then(|run| match &run.phase {
                         Phase::Failed { install, .. } => install.clone(),
                         Phase::Waiting
@@ -1966,7 +1978,7 @@ impl EnvironmentsPanel {
                         | Phase::ContainerStopped { .. }
                         | Phase::Stopped => None,
                     });
-                self.restart(key.project, &service, install, ctx);
+                self.restart(key.place, &service, install, ctx);
             }
             EnvironmentsAction::OpenDocker(key) => self.open_docker(key.clone(), ctx),
             EnvironmentsAction::ShowTerminal(key, service) => {
@@ -2002,16 +2014,16 @@ impl EnvironmentsPanel {
             }
             EnvironmentsAction::New => {
                 if let Some(project) = self.project {
-                    self.open_workbench(project, None, ctx);
+                    self.open_workbench(project.into(), None, ctx);
                 }
             }
             EnvironmentsAction::Edit(key) => {
-                self.reload(key.project, ctx);
+                self.reload(key.place, ctx);
                 let environment = self
                     .listed(key)
                     .map(|(_, listed)| listed.environment.clone());
                 if environment.is_some() {
-                    self.open_workbench(key.project, environment, ctx);
+                    self.open_workbench(key.place, environment, ctx);
                 }
             }
             EnvironmentsAction::ResumeWorkbench => {
@@ -2051,11 +2063,11 @@ impl EnvironmentsPanel {
                 let waiting: Vec<Service> = me
                     .runs
                     .iter()
-                    .filter(|run| run.project == key.project && run.phase == Phase::DockerClosed)
+                    .filter(|run| run.place == key.place && run.phase == Phase::DockerClosed)
                     .map(|run| run.service.clone())
                     .collect();
                 for service in waiting {
-                    me.restart(key.project, &service, None, ctx);
+                    me.restart(key.place, &service, None, ctx);
                 }
                 ctx.notify();
             },
@@ -2066,14 +2078,14 @@ impl EnvironmentsPanel {
 /// The log of a service, started when it has none.
 fn log_of<'a>(
     logs: &'a mut Vec<ServiceLog>,
-    project: ProjectId,
+    place: Place,
     service: &Service,
 ) -> &'a mut ServiceLog {
     let index = logs
         .iter()
-        .position(|log| log.project == project && log.service.runs_like(service))
+        .position(|log| log.place == place && log.service.runs_like(service))
         .unwrap_or_else(|| {
-            logs.push(ServiceLog::new(project, service.clone()));
+            logs.push(ServiceLog::new(place, service.clone()));
             logs.len() - 1
         });
     &mut logs[index]
@@ -2093,7 +2105,7 @@ fn overall_state(overall: Overall) -> &'static str {
     }
 }
 
-fn read_project(id: ProjectId, name: String, folder: PathBuf) -> ProjectEnvironments {
+fn read_project(place: Place, name: String, folder: PathBuf) -> ProjectEnvironments {
     let (environments, error) = match load_project(&folder) {
         Ok(project) => (project.environments, None),
         Err(error) => (Vec::new(), Some(format!("{error:#}"))),
@@ -2110,7 +2122,7 @@ fn read_project(id: ProjectId, name: String, folder: PathBuf) -> ProjectEnvironm
         })
         .collect();
     ProjectEnvironments {
-        id,
+        place,
         name,
         folder,
         environments,

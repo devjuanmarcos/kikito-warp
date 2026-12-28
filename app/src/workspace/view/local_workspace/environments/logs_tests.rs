@@ -4,7 +4,7 @@ use super::*;
 
 fn log(name: &str) -> ServiceLog {
     ServiceLog::new(
-        1,
+        1_u64.into(),
         Service {
             name: name.to_owned(),
             ..Service::default()

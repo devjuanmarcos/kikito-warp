@@ -12,10 +12,9 @@ use warpui::elements::{ClippedScrollStateHandle, Element, MouseStateHandle};
 use warpui::platform::FilePickerConfiguration;
 use warpui::{AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle};
 
-use super::{EnvironmentKey, workbench_render};
+use super::{EnvironmentKey, Place, workbench_render};
 use crate::appearance::Appearance;
 use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
-use crate::local_workspace::model::ProjectId;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Field {
@@ -144,7 +143,7 @@ pub(super) enum Mode {
 }
 
 pub(crate) struct EnvironmentWorkbench {
-    project: ProjectId,
+    place: Place,
     pub(super) project_name: String,
     folder: PathBuf,
     /// The environment being edited, as last seen in the file.
@@ -164,7 +163,7 @@ pub(crate) struct EnvironmentWorkbench {
 
 impl EnvironmentWorkbench {
     pub(super) fn new(
-        project: ProjectId,
+        place: Place,
         project_name: String,
         folder: PathBuf,
         environment: Option<Environment>,
@@ -176,7 +175,7 @@ impl EnvironmentWorkbench {
             .collect();
         let is_new = environment.is_none();
         let mut me = Self {
-            project,
+            place,
             project_name,
             folder,
             original: environment.clone(),
@@ -466,7 +465,7 @@ impl EnvironmentWorkbench {
         .and_then(|()| trust(&self.folder, &environment));
         match saved {
             Ok(()) => ctx.emit(WorkbenchEvent::Saved(EnvironmentKey {
-                project: self.project,
+                place: self.place,
                 name: environment.name,
             })),
             Err(error) => self.error = Some(format!("Não salvou: {error:#}.")),

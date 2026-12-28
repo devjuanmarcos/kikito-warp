@@ -12,11 +12,10 @@ use warpui::clipboard::ClipboardContent;
 use warpui::elements::{ClippedScrollStateHandle, Element, MouseStateHandle};
 use warpui::{AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle};
 
-use super::{EnvironmentKey, logs_render};
+use super::{EnvironmentKey, Place, logs_render};
 use crate::appearance::Appearance;
 use crate::containers::log_matcher;
 use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
-use crate::local_workspace::model::ProjectId;
 
 /// Lines kept for each service, so one that writes a lot doesn't push the others out.
 pub(super) const KEPT_LINES: usize = 2000;
@@ -49,15 +48,15 @@ pub(super) struct LogLine {
 
 /// It outlives the terminal, which closes when the service is run again.
 pub(super) struct ServiceLog {
-    pub project: ProjectId,
+    pub place: Place,
     pub service: Service,
     lines: VecDeque<LogLine>,
 }
 
 impl ServiceLog {
-    pub(super) fn new(project: ProjectId, service: Service) -> Self {
+    pub(super) fn new(place: Place, service: Service) -> Self {
         Self {
-            project,
+            place,
             service,
             lines: VecDeque::new(),
         }

@@ -33,5 +33,6 @@ Para um erro que passa por mais de um serviço, `ambientes_logs({"name":"Dev","t
 - `ambientes_save` troca o ambiente inteiro que tiver o mesmo nome. Para editar, leia com `ambientes_list`, mude e salve completo.
 - `"reiniciar": 3` num serviço do tipo comando faz o Kikito rodá-lo de novo, até 3 vezes seguidas, se ele cair depois de pronto. Falha na primeira subida e Ctrl+C no terminal não reiniciam. `falls` em `ambientes_status` diz quantas vezes caiu: se crescer, leia `ambientes_logs` e corrija a causa.
 - O que você salva ou inicia por aqui roda direto, sem o usuário confirmar. Confira os comandos antes, sobretudo num ambiente que já veio no projeto.
+- Em um worktree ou subpasta, o ambiente salvo ali roda ali, separado do que está na pasta principal do projeto. Se os dois ficarem no ar ao mesmo tempo, use portas diferentes. Sem ambiente salvo na pasta, vale o do projeto.
 - Não coloque senhas no arquivo. Use o `.env` do projeto.
 - `ambientes_remove` apaga o ambiente do arquivo e exige `confirm: true`.

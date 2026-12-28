@@ -102,7 +102,7 @@ impl EnvironmentsPanel {
         };
         let back_to = from.map(|from| saved.cloned().unwrap_or(from));
         if let Some(key) = &back_to {
-            self.reload(key.project, ctx);
+            self.reload(key.place, ctx);
             self.open_environment(key, ctx);
         }
         // It may have been deleted there.
@@ -167,7 +167,7 @@ impl EnvironmentsPanel {
                 showing: Showing::Service(name),
             } => {
                 let service = self.active(key)?.environment.service(name)?;
-                self.run_of(key.project, service)
+                self.run_of(key.place, service)
             }
             Screen::Environment {
                 showing: Showing::Logs,
@@ -219,7 +219,7 @@ impl EnvironmentsPanel {
     }
 
     pub(crate) fn project_of_terminal(&self, pane_group: EntityId) -> Option<ProjectId> {
-        self.run_in(pane_group).map(|run| run.project)
+        self.run_in(pane_group).map(|run| run.place.project)
     }
 
     fn run_in(&self, pane_group: EntityId) -> Option<&ServiceRun> {
@@ -239,7 +239,7 @@ impl EnvironmentsPanel {
         let found = self
             .active
             .iter()
-            .filter(|active| active.project == run.project)
+            .filter(|active| active.place == run.place)
             .find_map(|active| {
                 let service = active
                     .environment
@@ -247,7 +247,7 @@ impl EnvironmentsPanel {
                     .iter()
                     .find(|service| service.runs_like(&run.service))?;
                 let key = EnvironmentKey {
-                    project: active.project,
+                    place: active.place,
                     name: active.environment.name.clone(),
                 };
                 Some((key, Showing::Service(service.name.clone())))
@@ -304,7 +304,7 @@ impl EnvironmentsPanel {
             return;
         };
         let Some(index) = self.runs.iter().position(|run| {
-            run.project == key.project && run.service.runs_like(service) && run.phase.can_stop()
+            run.place == key.place && run.service.runs_like(service) && run.phase.can_stop()
         }) else {
             return;
         };
@@ -332,7 +332,7 @@ impl EnvironmentsPanel {
         run.phase = Phase::Stopped;
         run.ready_since = None;
         let id = run.id;
-        log_of(&mut self.logs, run.project, &run.service).note(
+        log_of(&mut self.logs, run.place, &run.service).note(
             Local::now(),
             &render::phase_label(&run.service, &Phase::Stopped),
         );
@@ -388,10 +388,10 @@ impl EnvironmentsPanel {
             let overall = Overall::most_urgent(
                 self.active
                     .iter()
-                    .filter(|other| other.project == active.project)
+                    .filter(|other| other.place.project == active.place.project)
                     .map(|other| {
                         self.overall(&EnvironmentKey {
-                            project: other.project,
+                            place: other.place,
                             name: other.environment.name.clone(),
                         })
                     }),
@@ -399,7 +399,7 @@ impl EnvironmentsPanel {
             if let Some(overall) = overall
                 && overall != (Overall::Running { total: 0 })
             {
-                signals.insert(active.project, render::overall_dot(overall));
+                signals.insert(active.place.project, render::overall_dot(overall));
             }
         }
         if self.signals != signals {

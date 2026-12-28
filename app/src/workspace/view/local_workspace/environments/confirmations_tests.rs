@@ -2,7 +2,7 @@ use super::*;
 
 fn key(project: u64, name: &str) -> EnvironmentKey {
     EnvironmentKey {
-        project,
+        place: project.into(),
         name: name.to_owned(),
     }
 }
