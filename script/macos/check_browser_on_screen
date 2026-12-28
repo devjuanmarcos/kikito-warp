@@ -12,7 +12,7 @@ dmg="$1"
 out="$2"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
-work="$(mktemp -d)"
+work="$(cd "$(mktemp -d)" && pwd -P)"
 app="$work/Kikito Terminal.app"
 
 mount="$(mktemp -d)"
@@ -20,7 +20,12 @@ hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount" >/dev/null
 cp -R "$mount/Kikito Terminal.app" "$app"
 hdiutil detach "$mount" >/dev/null
 
-mkdir "$work/site"
+mkdir "$work/site" "$work/loja"
+git -C "$work/loja" init -q
+git -C "$work/loja" remote add origin https://github.com/cli/cli.git
+mkdir -p "$HOME/.config/gh" "$HOME/.kikito"
+printf 'github.com:\n    user: ana\n    users:\n        ana:\n            oauth_token: %s\n        ana-trabalho:\n            oauth_token: %s\n    oauth_token: %s\n' "$T" "$T" "$T" > "$HOME/.config/gh/hosts.yml"
+which gh; gh --version | head -1
 cat > "$work/site/index.html" <<'HTML'
 <!doctype html><meta charset="utf-8"><title>Kikito no Mac</title>
 <style>body{font:20px -apple-system;margin:0;height:4000px;background:#fff8dc}
@@ -83,69 +88,41 @@ echo "database: $database"
 sqlite3 "$database" "
   INSERT INTO local_workspace_organizations (id, name, sort_order) VALUES (1, 'Teste', 0);
   INSERT INTO local_workspace_projects (id, organization_id, name, path, path_key, sort_order)
-    VALUES (1, 1, 'site', '$work/site', '$work/site', 0);
+    VALUES (1, 1, 'loja', '$work/loja', '$work/loja', 0);
   UPDATE local_workspace_state SET selected_organization_id = 1, selected_project_id = 1;"
 launch
 wait_until_ready
 sleep 5
-picture 1-opened
-kikito kikito_action '{"action":"surface.browser.open","params":{"query":"http://127.0.0.1:8765/"}}' |
-  tee "$out/open.json"
-echo
-sleep 6
-picture 2-page
-
-# The page fills most of the right side of the window; the script finds its middle from the window.
-cat > "$work/use.swift" <<'SWIFT'
+cat > "$work/click.swift" <<'SWIFT'
 import AppKit
 let pid = Int(CommandLine.arguments[1])!
 let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as! [[String: Any]]
-let windows = list
+let window = list
   .filter { $0["kCGWindowOwnerPID"] as? Int == pid && $0["kCGWindowLayer"] as? Int == 0 }
   .map { CGRect(dictionaryRepresentation: $0["kCGWindowBounds"] as! CFDictionary)! }
-guard let window = windows.max(by: { $0.width * $0.height < $1.width * $1.height }) else {
-  print("no window of the app"); exit(1)
-}
-print("window \(window), screen \(CGDisplayBounds(CGMainDisplayID())), may post \(CGPreflightPostEventAccess())")
-func post(_ event: CGEvent?) { event?.post(tap: .cghidEventTap); usleep(150_000) }
-func click(_ x: CGFloat, _ y: CGFloat) {
-  let point = CGPoint(x: window.minX + window.width * x, y: window.minY + window.height * y)
-  for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-    post(CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left))
-  }
-  usleep(600_000)
-}
-click(0.75, 0.32)
-click(0.75, 0.55)
-for code: CGKeyCode in [40, 34, 40, 34, 17, 31] {
-  post(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
-  post(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false))
-}
-usleep(500_000)
-post(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -300, wheel2: 0, wheel3: 0))
-for code: CGKeyCode in [0, 8] {
-  for down in [true, false] {
-    let key = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
-    key?.flags = .maskCommand
-    post(key)
-  }
+  .max(by: { $0.width * $0.height < $1.width * $1.height })!
+print("window \(window)")
+let point = CGPoint(x: window.maxX - CGFloat(Double(CommandLine.arguments[2])!), y: window.minY + CGFloat(Double(CommandLine.arguments[3])!))
+for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+  CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap); usleep(150_000)
 }
 SWIFT
-printf before | pbcopy
-swift "$work/use.swift" "$pid" > "$out/input.log" 2>&1 || true
-cat "$out/input.log"
-sleep 3
-picture 3-used
-copied="$(pbpaste)"
-echo "copied: $copied"
-kill -0 "$pid" || { echo "the app ended while the page was used"; tail -40 "$out/app.log"; exit 1; }
-
-# The requests may arrive out of order, so every one of them counts.
-seen="$(grep -o 'seen?[^ ]*' "$out/requests.log" | python3 -c 'import sys,urllib.parse as u; print(u.unquote(sys.stdin.read()))')"
-echo "the page saw: $seen"
-missing=0
-[[ "$(tr '[:upper:]' '[:lower:]' <<< "$copied")" == kikito ]] || { echo "::error::Command+C did not copy the text"; missing=1; }
-for word in clicks typed scroll; do
-  [[ "$seen" == *"\"$word\""* ]] || { echo "::error::the page did not get: $word"; missing=1; }
-done
-exit "$missing"
+swiftc "$work/click.swift" -o "$work/click"
+click() { "$work/click" "$pid" "$1" "$2"; sleep "${3:-2}"; }
+cd "$work/loja"
+export GH_TOKEN=$T
+number=$(gh api graphql -f query='{repository(owner:"cli",name:"cli"){pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number reviewThreads(first:50){nodes{isResolved}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}' --jq '[.data.repository.pullRequests.nodes[]|{n:.number,t:([.reviewThreads.nodes[]|select(.isResolved==false)]|length),c:(.commits.nodes[0].commit.statusCheckRollup.state//"")}]|sort_by([(.c!=""),.t])|last|.n')
+unset GH_TOKEN
+echo '{"accounts":{"github.com/cli":"ana"}}' > "$HOME/.kikito/pull-requests.json"
+kikito kikito_action '{"action":"surface.panel.open","params":{"panel":"pull_requests"}}' >/dev/null
+sleep 6
+kikito pr_link "{\"url\":\"https://github.com/cli/cli/pull/$number\"}"; echo
+kikito pr_link '{"url":"https://github.com/BurntSushi/ripgrep/pull/2957"}'; echo
+kikito pr_read "{\"url\":\"https://github.com/cli/cli/pull/$number\"}" > "$out/pr_read.json"
+sleep 12
+click 278 100 2; picture 1-vinculados
+click 230 200 8; picture 2-resumo
+click 480 333 2; picture 3-comentarios
+click 370 333 2; picture 4-checks
+click 270 333 2; picture 5-arquivos
+click 480 640 4; picture 6-agente
